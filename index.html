@@ -1,0 +1,14 @@
+<!doctype html><meta charset="utf-8" /><title>Surface demo</title>
+<main></main>
+<output></output>
+<script type="module">
+  import { apply, render } from "./dist/index.js"
+  import { state, finish } from "./example.mjs"
+  const show = (s) =>
+    render(document.querySelector("main"), s, (id) => {
+      if (id === "more")
+        document.querySelector("output").textContent = "11 am · Cloudy / Noon · Rain"
+    })
+  show(state)
+  setTimeout(() => show(apply(state, finish)), 800)
+</script>
