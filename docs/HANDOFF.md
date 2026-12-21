@@ -10,7 +10,7 @@ A price changes while a user edits a field. Preserve the local draft and focus. 
 
 ## Latest verification
 
-- **Verified implementation commit**: `ec38378` (on branch `agent/open-genui-protocol`, based on `6c2abac`)
+- **Verified implementation commit**: `2cba968` (on branch `agent/open-genui-protocol`, based on `6c2abac`)
 - **Environment**: Linux x86_64 (Debian), Node.js `v24.23.0`, npm `11.21.3`
 - **Commands executed**:
   - `npm run typecheck` — passed (0 errors)
