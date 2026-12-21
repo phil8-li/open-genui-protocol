@@ -15,6 +15,20 @@ A price changes while a user edits a field. Preserve the local draft and focus. 
 
 Validate event size and revision before mutation. Reject duplicate IDs, out-of-range inserts and replacement ID changes. Check that failed patches do not mutate the root.
 
+## Stress tests and performance
+
+`npm test` includes the original 18 cases plus large/deep trees, rollback and reentry, listener accounting over 100,000 focused mount cycles, 1,000 isolated surfaces, 100,000 bounded-history pushes, selector invalidation, UTF-8/JSON parity and adversarial frame validation. These use the [synthetic DOM](../fixtures/dom.mjs), not a browser. Avoid timing thresholds in unit tests; count changed entries, validator calls and remaining handlers instead.
+
+```sh
+npm run build
+node bench.mjs                       # needs Git history containing a27f926
+node --expose-gc bench.mjs            # also stream 50 MiB through a 32-slot ring
+# Alternative for a shallow checkout: supply an existing built baseline
+node bench.mjs /path/to/baseline-checkout
+```
+
+[bench.mjs](../bench.mjs) compares distribution code, not TypeScript sources. It warms both versions, checks result parity and reports median wall times (three timed runs of baseline tree patching, five elsewhere). Tree timings include admission; each uses 200 sequential replacements on 100 groups of 99 leaves. Both the combined and render-only workloads use 128 items, one focused draft and 1,000 price updates; the latter reuses precomputed snapshots. Parsing uses the same updates 50 times. Optional post-GC heap deltas include unrelated V8 collections and are not peak memory or a guaranteed bound.
+
 ## Distribution check
 
 Run `npm pack --dry-run`, inspect the file list, then pack and install the tarball in a clean temporary directory outside this checkout:
@@ -27,6 +41,9 @@ TMP_DIR="$(mktemp -d)"
   cd "$TMP_DIR"
   npm init -y >/dev/null
   npm install "$OLDPWD/$TARBALL"
+  cp "$OLDPWD/fixtures/consumer.mts" .
+  "$OLDPWD/node_modules/.bin/tsc" --strict --module NodeNext --target ES2022 consumer.mts
+  node consumer.mjs
   node --input-type=module -e '
     import assert from "node:assert/strict"
     import { apply, renderText, replay } from "@phil8-li/open-genui-protocol"

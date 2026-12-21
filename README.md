@@ -28,9 +28,9 @@ The package ships three ESM entry points with TypeScript declarations:
 
 | Entry point | Purpose | Key exports |
 | --- | --- | --- |
-| `@phil8-li/open-genui-protocol` (`.`) | State reducer, keyed DOM renderer, plain-text fallback, replay | `apply`, `replay`, `render`, `renderKeyed`, `renderText`, `createDraftScope`, `SurfaceError`, `GENUI_MAX_ITEMS`, plus all `./events` exports |
-| `@phil8-li/open-genui-protocol/events` | Pure envelope, size, depth, ID, and JSON validation (no DOM) | `parseSurfaceEvent`, `parseSurfaceEventResult`, `isSurfaceEventType`, `isNodeId`, `isJsonValue`, `GENUI_STREAM_MAX_EVENT_BYTES`, `GENUI_STREAM_MAX_PATCHES`, `GENUI_STREAM_MAX_DEPTH` |
-| `@phil8-li/open-genui-protocol/tree` | Immutable nested tree indexing and atomic patching | `nodeMap`, `patchTree`, `GENUI_TREE_MAX_DEPTH`, `GENUI_TREE_MAX_NODES` |
+| `@phil8-li/open-genui-protocol` (`.`) | State reducer, keyed DOM renderer, plain-text fallback, replay | `apply`, `replay`, `render`, `renderKeyed`, `renderText`, `createDraftScope`, `disposeKeyed`, `announce`, `createHistoryBuffer`, `createSelector`, `createTreeSession`, `SurfaceError`, `GENUI_MAX_ITEMS`, plus all `./events` exports |
+| `@phil8-li/open-genui-protocol/events` | Pure envelope, size, depth, ID, and JSON validation (no DOM) | `parseSurfaceEvent`, `parseSurfaceEventResult`, `isSurfaceEventType`, `isNodeId`, `isJsonValue`, `encodeSurfaceEventBatch`, `decodeSurfaceEventBatch`, `GENUI_STREAM_MAX_EVENT_BYTES`, `GENUI_STREAM_MAX_PATCHES`, `GENUI_STREAM_MAX_DEPTH` |
+| `@phil8-li/open-genui-protocol/tree` | Immutable nested tree indexing and atomic patching | `nodeMap`, `patchTree`, `createTreeSession`, `GENUI_TREE_MAX_DEPTH`, `GENUI_TREE_MAX_NODES` |
 
 ## Inputs and outputs
 
@@ -44,6 +44,12 @@ The package ships three ESM entry points with TypeScript declarations:
   - `surface.updated` requires `nextRevision === baseRevision + 1` and `1..256` (`GENUI_STREAM_MAX_PATCHES`) valid operations.
   - Identifiers (`surfaceId`, `parentId`, `nodeId`, item `id`, `error.code`) are validated with the shared `isNodeId` rule (`/^[A-Za-z0-9_-][A-Za-z0-9:_-]{0,127}$/`), preserving legacy leading `_`/`-` IDs as well as colon-scoped IDs.
 - **Output**: `parseSurfaceEvent` returns a detached `SurfaceEvent | null`. `parseSurfaceEventResult` returns `{ ok: true, event, byteLength }` or `{ ok: false, code: "event_too_large" | "invalid_event", message }`.
+
+#### Optional compact JSON frames
+
+`encodeSurfaceEventBatch(events)` returns a versioned JSON **string**; `decodeSurfaceEventBatch(wire)` returns detached, validated events. Invalid events or frames return `null`, not a partial batch. Empty batches are supported. This opt-in codec does not change ordinary JSON events, order frames or enforce surface sequencing: run decoded events through `apply` or `replay`. Hosts must bound incoming transport bytes first. A compact frame is limited to 4 MiB and 4,096 events; default per-event limits still apply after expansion.
+
+Version 1 starts with `[1, ...rows]`. Each row is `[tag, surfaceId, revision, payload?]`; `null` repeats the previous surface ID. Tags 0/1/2/3 mean start/update/complete/fail. Updates carry the base revision and an array of `[0, nodeId, node]`, `[1, parentId, index, node]` or `[2, nodeId]` tuples, optionally ending in a transition. Other payloads are the root, no payload or the error respectively.
 
 ### Flat surface state, keyed rendering, and replay (`.`)
 
@@ -76,10 +82,50 @@ console.log(renderText(final, { drafts: draftScopes.forSurface(final.id) }))
 - **Plain-text & unknown-node fallback**: `renderText(state, options?)` renders a complete text representation without a DOM. Unknown item types passed to `renderKeyed`, `render`, or `renderText` degrade to plain text via `textContent` (never `innerHTML`) instead of throwing.
 - **Replay & reconnect**: `replay(events, { initialState?, maxBytes?, maxDepth?, wireBytes? })` returns `{ snapshots, final }`. Reconnecting from any snapshot `k` and replaying `events.slice(k + 1)` with `{ initialState: snapshots[k] }` yields a `deepEqual` final state.
 
+#### Streaming, transitions and bounded history
+
+- Treat `State` and its items as immutable. Replacements share the item ID index, copy the bounded item array and record changed positions. Consecutive same-layout renders check child identity and synchronize unfocused fields with host drafts without rewriting unchanged controls. Structural changes, skipped revisions and callback changes can fall back to full reconciliation. `disposeKeyed(root)` releases input and button handlers without removing the markup. Call it before the host removes or repurposes the root. The renderer cleans up removed children itself.
+- Any item or patch may specify `transition: "none" | "fade" | "slide" | "morph"`. An insert/replace hint overrides the item's hint and becomes `data-transition`; omission on the next replacement removes it. A remove has no remaining DOM element; the host may act on that hint before rendering. The protocol does not run animations. `announce(region, message)` sets `aria-live="polite"`, `aria-atomic="true"` and plain text on a persistent host-owned sibling. Initialize it with `""` before announcements; failures still use `role="alert"`.
+- `createSelector(fn)` reuses the last result on the same state. Supply a second argument listing **all** item IDs the pure selector depends on for cross-revision memoization. It also invalidates on surface, status or error changes. Do not opt into item-based reuse if the selector reads revision, order or other undisclosed inputs.
+- `replay(events, { maxSnapshots: 32 })` retains only the latest 32 snapshots in chronological order; by default it returns all snapshots. Specify a positive safe integer or get `RangeError`. An initial state is not counted. Use the event offset, not a truncated array index, to resume.
+
+```js
+import { createHistoryBuffer, createSelector, replay } from "@phil8-li/open-genui-protocol"
+import { checkoutEvents } from "./fixtures/checkout-replay.mjs"
+
+const history = createHistoryBuffer({ maxSnapshots: 32 }) // default 128
+const price = createSelector(s => s.items.find(i => i.id === "price"), ["price"])
+for (const snapshot of replay(checkoutEvents).snapshots) history.push(snapshot)
+console.log(price(history.current()))
+history.back()              // preceding event, even at the same revision
+history.forward()
+history.jumpToRevision(1)   // latest matching event, or undefined if absent
+```
+
+Navigation and `size` are O(1); `snapshots()` copies the retained timeline. Normal appends are O(1); pushing after undo drops the abandoned future. Push one surface in nondecreasing revision order or get `RangeError`.
+
 ### Nested tree patching (`./tree`)
 
 - `nodeMap(root, { maxDepth?, maxNodes?, validateNode? })` iteratively validates and indexes a tree without recursion (returns `Map<string, N> | null`).
-- `patchTree(root, patches, { maxDepth?, maxNodes?, maxPatches?, validateNode? })` validates `root` (even when `patches` is empty), applies `patches` atomically on a `structuredClone` copy, and revalidates the entire post-patch tree (including mutated parent nodes) before returning. Any invalid root, duplicate ID, out-of-range insert, replacement ID mismatch, depth/node/patch limit overflow, pre- or post-patch `validateNode` failure, or uncloneable value returns `null` without throwing and leaves `root` completely untouched.
+- `patchTree(root, patches, { maxDepth?, maxNodes?, maxPatches?, validateNode? })` admits and detaches a mutable root even for empty batches. Invalid roots, duplicate IDs, bad positions, replacement ID changes, exceeded limits, schema failures and uncloneable payloads return `null` without changing the input. JSON snapshots are **frozen** to safely share unchanged branches. Use `structuredClone(snapshot)` if you need a mutable working copy. A linear chain of returned snapshots transfers its index; older branches, changed limits and custom validators trigger fresh admission.
+- `createTreeSession(root, options?)` (also exported from `.`) returns `null` on invalid input. Keep a session for repeated updates with a pure node-schema hook. Use plain data for node metadata: mutable built-ins such as `Date` and `Map` cannot be frozen safely, so use `patchTree` instead for those values. Validate host schema and payload sizes before admission. Defaults: 64 levels, 10,000 non-root nodes, 256 operations per batch.
+
+```js
+import { createTreeSession } from "@phil8-li/open-genui-protocol/tree"
+
+const root = { id: "order", children: [{ id: "price", type: "text", text: "$5" }] }
+const session = createTreeSession(root, { maxNodes: 50_000 })
+if (!session) throw Error("Invalid root")
+const prior = session.snapshot()
+const next = session.apply([{ op: "replace", nodeId: "price",
+  node: { id: "price", type: "text", text: "$6" } }])
+if (!next) console.assert(session.snapshot() === prior) // atomic rollback
+console.log(session.getNode("price"), session.size, session.stats())
+```
+
+Admission is iterative O(N) for fixed-size node data. Lookup and snapshot retrieval are O(1). Per operation the index work is proportional to changed path depth, added/removed nodes and shifted sibling positions. Copying each ancestor's child array also costs its width; a single extremely broad list is not a constant-time update. `stats()` reports size, commits, rejected batches and changed index entries in the last commit. The session retains no undo history.
+
+See [testing](docs/TESTING.md) for the reproducible 10,000-node comparison and [handoff](docs/HANDOFF.md) for measured results and limitations.
 
 ## Errors and caller recovery
 
@@ -113,7 +159,7 @@ Most existing callers continue working unchanged. Two stricter contracts are wor
    const labels = state.items.map((item) => (item.type === "field" ? item.label : item.text))
    ```
 
-2. **Strict extra keys on envelopes, `root`, and items**: `parseSurfaceEvent` now rejects unknown top-level keys outside `{ type, data }` (and rejects getters/non-enumerable properties), and `apply` rejects unknown keys on `surface.started` `root` (allowed: `children`, optional `id` matching `surfaceId`) and on flat items (allowed: `id`, `type`, `text` for heading/text/button; `id`, `type`, `label`, `value?`, `placeholder?` for field). Move transport metadata (such as SSE sequence numbers or trace IDs) outside the `SurfaceEvent` object before passing it to `parseSurfaceEvent` / `apply`, or use `@phil8-li/open-genui-protocol/tree` with custom `SurfaceNode` subtypes and `validateNode`.
+2. **Strict extra keys on envelopes, `root`, and items**: `parseSurfaceEvent` now rejects unknown top-level keys outside `{ type, data }` (and rejects getters/non-enumerable properties), and `apply` rejects unknown keys on `surface.started` `root` (allowed: `children`, optional `id` matching `surfaceId`) and on flat items (allowed: `id`, `type`, `text` for heading/text/button; `id`, `type`, `label`, `value?`, `placeholder?` for field, and optional `transition` on either). Move transport metadata (such as SSE sequence numbers or trace IDs) outside the `SurfaceEvent` object before passing it to `parseSurfaceEvent` / `apply`, or use `@phil8-li/open-genui-protocol/tree` with custom `SurfaceNode` subtypes and `validateNode`.
 
 ## Security boundary
 

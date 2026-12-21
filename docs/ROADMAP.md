@@ -1,5 +1,12 @@
 # Roadmap
 
+## Indexed streaming and scale
+
+- [Tree engine](../src/tree.ts): indexed sessions, detached immutable snapshots, transactional ancestor copying and iterative validation. [Stress tests](../test.mjs) cover 100,000 nodes, a 50,000-deep path, reentrancy, alias isolation and rollback. Wide child arrays still cost their width to copy.
+- [Events](../src/events.ts): descriptor-based JSON snapshotting, UTF-8 byte accounting, bounded ID validation and optional versioned compact batches. [Tests](../test.mjs) check byte parity, invalid opcodes, aliases and round trips. Hosts own frame limits, sequencing and transport.
+- [Renderer and history](../src/index.ts): item indexes, keyed deltas, explicit disposal, bounded revision navigation, selector memoization, transition hints and a polite live region. [Tests](../test.mjs) cover 100,000 mount cycles and 1,000 isolated surfaces. Browser and screen-reader verification are still manual.
+- [Benchmark](../bench.mjs) compares these changes with the pinned pre-change distribution. Future work: real browser timing across DOM implementations and measured workloads with extremely wide lists. See [handoff](HANDOFF.md).
+
 ## P0 · Before integrating a change
 
 Validate event size and revision before mutation. Reject duplicate IDs, out-of-range inserts and replacement ID changes. Check that failed patches do not mutate the root.
@@ -7,7 +14,7 @@ Validate event size and revision before mutation. Reject duplicate IDs, out-of-r
 - **Implementation**:
   - [src/events.ts](../src/events.ts) — `parseSurfaceEvent`, `parseSurfaceEventResult` (`maxBytes`, `wireBytes`, `maxDepth`), `isNodeId` (preserving legacy `_`/`-` and colon-scoped IDs), strict whole-event iterative `isJsonValue` (rejects unknown top-level keys, `NaN`, `Infinity`, `undefined`, sparse arrays, functions, symbols, non-plain objects, accessors/non-enumerable properties, cycles, excessive depth).
   - [src/index.ts](../src/index.ts) — `SurfaceError` with stable error codes, pre-mutation size check in `apply`, replacement ID integrity check (`replacement_id_mismatch`), `State.error` retention on `surface.failed`.
-  - [src/tree.ts](../src/tree.ts) — iterative `nodeMap` and `patchTree` with `maxDepth` (default 64), `maxNodes`, `maxPatches` (default 256), `validateNode` (including full post-patch parent revalidation), empty-patch root validation, and `try/catch` null safety on invalid/uncloneable inputs.
+  - [src/tree.ts](../src/tree.ts) — iterative `nodeMap` and `patchTree` with `maxDepth` (default 64), `maxNodes`, `maxPatches` (default 256), `validateNode` (including post-patch changed-parent revalidation), empty-patch root validation, and `try/catch` null safety on invalid/uncloneable inputs.
 - **Tests**: [test.mjs](../test.mjs) — `patches are atomic and revisions cannot replay`, `no raw HTML or duplicate ids`, `nested updates commit together and never mutate the input`, `P0: apply rejects replacement changing node id and leaves state untouched`, `P0: apply preserves failure error on surface.failed and disables further updates`, `P0: event size is checked before mutation via maxBytes, wireBytes, and patch count`, `P0: apply rejects out-of-range inserts, duplicate IDs, and batches whose last op targets a missing node`, `P0: events rejects non-JSON values, cyclic graphs, non-plain objects, and excessive nesting depth`, `P0: unified isNodeId agrees cleanly between parseSurfaceEvent and apply`, `P0: tree hardens nodeMap and patchTree against deep nesting, invalid roots, uncloneables, and failed batches`.
 - **Remaining limitations**: Hosts must still enforce transport-level byte limits before calling `JSON.parse` on raw network streams (`wireBytes` enforces the budget once passed by the host).
 

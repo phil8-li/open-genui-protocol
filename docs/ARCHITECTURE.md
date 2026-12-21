@@ -4,7 +4,7 @@
 
 Start in src/events.ts, src/tree.ts, src/index.ts.
 
-The /events entry validates envelopes without loading a renderer. The /tree entry indexes typed nodes and applies nested patch batches on a clone. The default DOM example remains a flat list.
+The /events entry validates envelopes without loading a renderer. The /tree entry detaches mutable input once, indexes typed nodes by ID with parent ID, child position and depth, then path-copies ancestors. A batch overlay holds changed entries and tombstones until final schema checks pass. A failed batch cannot change the live index or root. A weak, single-owner cache lets the stateless API transfer the index along a linear chain of immutable snapshots without linking old revisions. Custom stateless validators always force fresh admission; session validators must be pure and stable. The default DOM example remains a flat list.
 
 ## Consumer boundary
 

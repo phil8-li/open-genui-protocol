@@ -1,6 +1,6 @@
 # Open GenUI Protocol handoff
 
-The `/events` entry validates envelopes without loading a renderer. The `/tree` entry iteratively indexes typed nodes and applies nested patch batches on a clone with depth, node, patch-count, and schema-hook limits. The default entry (`.`) provides atomic revisioned state reduction (`apply`), snapshot replay (`replay`), host-scoped drafts (`createDraftScope`), keyed DOM reconciliation (`renderKeyed` / `render`), and a plain-text fallback (`renderText`).
+The `/events` entry validates envelopes without loading a renderer. The `/tree` entry iteratively indexes typed nodes and applies atomic batches to immutable, structurally shared snapshots with depth, node, patch-count, and schema-hook limits. The default entry (`.`) provides atomic revisioned state reduction (`apply`), snapshot replay (`replay`), host-scoped drafts (`createDraftScope`), keyed DOM reconciliation (`renderKeyed` / `render`), and a plain-text fallback (`renderText`).
 
 ## Start here
 
@@ -10,15 +10,23 @@ A price changes while a user edits a field. Preserve the local draft and focus. 
 
 ## Latest verification
 
-- **Verified implementation commit**: `2cba968` (on branch `agent/open-genui-protocol`, based on `6c2abac`)
-- **Environment**: Linux x86_64 (Debian), Node.js `v24.23.0`, npm `11.21.3`
-- **Commands executed**:
-  - `npm run typecheck` — passed (0 errors)
-  - `npm test` (`npm run build && node --test test.mjs`) — **18/18 tests passed** (up from 4/4 baseline)
-  - `node example.mjs` — prints completed forecast state cleanly (importing `example.mjs` no longer logs)
-  - `npm pack --dry-run` — verified 9 files (`LICENSE`, `README.md`, `package.json`, `dist/{events,index,tree}.{js,d.ts}`)
-  - Clean-directory tarball install in `/tmp`: packed tarball installed into a fresh directory outside the repo; verified ESM imports of `@phil8-li/open-genui-protocol`, `/events`, and `/tree`, plus `tsc --noEmit --strict` consumer typecheck — passed
-  - Fresh `npm run build` matches tracked `dist/` with clean `git status --porcelain -- dist`
+- Implementation `71f7771`, baseline `a27f926`; Node.js v24.23.0, npm 11.21.3, Linux. No new dependencies.
+- `npm run build`, `npm run typecheck`, `npm test` (31/31, previously 18), `node example.mjs`, `git diff --exit-code dist/`, `npm pack --dry-run` (nine files), offline clean tarball install and strict TypeScript/ESM [consumer](../fixtures/consumer.mts) covering all three entry points passed.
+- The [stress tests](../test.mjs) include 100,000-node and 50,000-level trees, 100,000 handler lifetimes, 1,000 simultaneous surfaces, ring eviction and failed-batch rollback. Tree admission copies caller-owned mutable data; immutable JSON snapshots can then share branches. Wide child arrays still cost their width. Hosts should not mutate flat states or selector inputs.
+
+### Timings
+
+`node bench.mjs`, medians in milliseconds. See [testing](TESTING.md) for inputs and how to reproduce. These are observations, not guarantees.
+
+| Workload | Before | After | Ratio |
+| --- | ---: | ---: | ---: |
+| 10k nodes, 200 sequential `patchTree` batches | 4139.041 | 5.931 | 697.92× |
+| Same baseline vs `createTreeSession` including admission | 4139.041 | 5.575 | 742.47× |
+| 1k combined `apply` and keyed render, 128 items | 44.774 | 6.174 | 7.25× |
+| 1k keyed renders alone | 30.868 | 0.420 | 73.46× |
+| 50k `parseSurfaceEvent` calls | 289.294 | 154.285 | 1.88× |
+
+The compact batch measured 69,788 bytes versus 186,677 for the ordinary JSON array. A separate `node --expose-gc bench.mjs <baseline-checkout>` run using the same baseline directly measured 472.98× stateless, 498.34× session, 7.60× combined, 24.71× render-only and 1.73× parse. The optional stream processed 52,432,284 bytes across 12,250 revisions with 32 snapshots retained. Post-GC heap delta was −1,253,472 bytes; unrelated collections make this noisy, not evidence of negative allocation or a peak memory bound.
 
 ## Unverified cases and remaining limitations
 
