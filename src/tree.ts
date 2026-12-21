@@ -1,14 +1,15 @@
-import { GENUI_STREAM_MAX_PATCHES } from "./events.ts"
+import { GENUI_STREAM_MAX_PATCHES, isTransition, type Transition } from "./events.ts"
 
 export const GENUI_TREE_MAX_DEPTH = 64
 export const GENUI_TREE_MAX_NODES = 10_000
 
 export type SurfaceNode = { id: string; type: string; children?: readonly SurfaceNode[] }
 export type SurfaceTree<N extends SurfaceNode> = { id: string; children: readonly N[] }
-export type SurfacePatch<N> =
+export type SurfacePatch<N> = { transition?: Transition } & (
   | { op: "replace"; nodeId: string; node: N }
   | { op: "insert"; parentId: string; index: number; node: N }
   | { op: "remove"; nodeId: string }
+)
 
 export type TreePatch<N> = SurfacePatch<N>
 
@@ -28,17 +29,6 @@ type ResolvedTreeOptions<N extends SurfaceNode> = {
   maxNodes: number
   maxPatches: number
   validateNode?: (node: N) => boolean
-}
-
-type ParentRef<N extends SurfaceNode> = {
-  parent: SurfaceTree<N> | N
-  index: number
-}
-
-type TreeIndex<N extends SurfaceNode> = {
-  nodes: Map<string, N>
-  parents: Map<string, ParentRef<N>>
-  depths: Map<string, number>
 }
 
 function resolveOptions<N extends SurfaceNode>(
@@ -71,150 +61,15 @@ function isValidRoot<N extends SurfaceNode>(root: unknown): root is SurfaceTree<
   return typeof root.id === "string" && root.id.length > 0 && Array.isArray(root.children)
 }
 
-function validateSubtree<N extends SurfaceNode>(
-  node: unknown,
-  rootId: string,
-  startDepth: number,
-  options: ResolvedTreeOptions<N>,
-  existingNodes: Map<string, N>,
-  removableIds: Set<string>,
-): { nodes: Map<string, N>; depths: Map<string, number> } | null {
-  const added = new Map<string, N>()
-  const addedDepths = new Map<string, number>()
-  const stack: Array<{ node: unknown; depth: number }> = [{ node, depth: startDepth }]
-  const baseCount = existingNodes.size - removableIds.size
+type Entry<N> = { node: N; parent: string; index: number; depth: number }
+type Index<N> = Map<string, Entry<N>>
 
-  while (stack.length > 0) {
-    const current = stack.pop()!
-    if (current.depth > options.maxDepth) return null
-    if (!isRecord(current.node)) return null
-    const candidate = current.node as unknown as N
-    if (
-      typeof candidate.id !== "string" ||
-      candidate.id.length === 0 ||
-      typeof candidate.type !== "string" ||
-      candidate.type.length === 0 ||
-      (candidate.children !== undefined && !Array.isArray(candidate.children)) ||
-      candidate.id === rootId ||
-      added.has(candidate.id) ||
-      (existingNodes.has(candidate.id) && !removableIds.has(candidate.id))
-    ) {
-      return null
-    }
-    if (baseCount + added.size + 1 > options.maxNodes) return null
-    if (options.validateNode && !options.validateNode(candidate)) return null
-
-    added.set(candidate.id, candidate)
-    addedDepths.set(candidate.id, current.depth)
-
-    if (candidate.children) {
-      for (let i = candidate.children.length - 1; i >= 0; i -= 1) {
-        stack.push({ node: candidate.children[i], depth: current.depth + 1 })
-      }
-    }
-  }
-
-  return { nodes: added, depths: addedDepths }
-}
-
-function indexTree<N extends SurfaceNode>(
-  root: SurfaceTree<N>,
-  options: ResolvedTreeOptions<N>,
-): TreeIndex<N> | null {
-  if (!isValidRoot<N>(root)) return null
-
-  const nodes = new Map<string, N>()
-  const parents = new Map<string, ParentRef<N>>()
-  const depths = new Map<string, number>()
-  const stack: Array<{ parent: SurfaceTree<N> | N; children: readonly unknown[]; depth: number }> =
-    [{ parent: root, children: root.children, depth: 1 }]
-
-  while (stack.length > 0) {
-    const frame = stack.pop()!
-    for (let i = 0; i < frame.children.length; i += 1) {
-      const raw = frame.children[i]
-      if (frame.depth > options.maxDepth) return null
-      if (!isRecord(raw)) return null
-      const node = raw as unknown as N
-      if (
-        typeof node.id !== "string" ||
-        node.id.length === 0 ||
-        typeof node.type !== "string" ||
-        node.type.length === 0 ||
-        (node.children !== undefined && !Array.isArray(node.children)) ||
-        node.id === root.id ||
-        nodes.has(node.id)
-      ) {
-        return null
-      }
-      if (nodes.size + 1 > options.maxNodes) return null
-      if (options.validateNode && !options.validateNode(node)) return null
-
-      nodes.set(node.id, node)
-      parents.set(node.id, { parent: frame.parent, index: i })
-      depths.set(node.id, frame.depth)
-
-      if (node.children && node.children.length > 0) {
-        stack.push({ parent: node, children: node.children, depth: frame.depth + 1 })
-      }
-    }
-  }
-
-  return { nodes, parents, depths }
-}
-
-function collectSubtreeIds<N extends SurfaceNode>(node: N): Set<string> {
-  const ids = new Set<string>()
-  const stack: SurfaceNode[] = [node]
-  while (stack.length > 0) {
-    const current = stack.pop()!
-    ids.add(current.id)
-    if (current.children) {
-      for (let i = 0; i < current.children.length; i += 1) {
-        stack.push(current.children[i])
-      }
-    }
-  }
-  return ids
-}
-
-function registerClonedSubtree<N extends SurfaceNode>(
-  node: N,
-  parent: SurfaceTree<N> | N,
-  index: number,
-  startDepth: number,
-  treeIndex: TreeIndex<N>,
-): void {
-  const stack: Array<{ node: N; parent: SurfaceTree<N> | N; index: number; depth: number }> = [
-    { node, parent, index, depth: startDepth },
-  ]
-  while (stack.length > 0) {
-    const frame = stack.pop()!
-    treeIndex.nodes.set(frame.node.id, frame.node)
-    treeIndex.parents.set(frame.node.id, { parent: frame.parent, index: frame.index })
-    treeIndex.depths.set(frame.node.id, frame.depth)
-    if (frame.node.children) {
-      for (let i = frame.node.children.length - 1; i >= 0; i -= 1) {
-        stack.push({
-          node: frame.node.children[i] as N,
-          parent: frame.node,
-          index: i,
-          depth: frame.depth + 1,
-        })
-      }
-    }
-  }
-}
-
-function reindexSiblings<N extends SurfaceNode>(
-  parent: SurfaceTree<N> | N,
-  children: readonly SurfaceNode[],
-  fromIndex: number,
-  parents: Map<string, ParentRef<N>>,
-): void {
-  for (let i = fromIndex; i < children.length; i += 1) {
-    parents.set(children[i].id, { parent, index: i })
-  }
+// Node references are immutable, parent links are IDs. Copying a parent therefore
+// never requires retargeting every child. Only splices shift sibling positions.
+function validNode<N extends SurfaceNode>(node: N, rootId: string): boolean {
+  return isRecord(node) && typeof node.id === "string" && !!node.id && node.id !== rootId &&
+    typeof node.type === "string" && !!node.type &&
+    (node.children === undefined || Array.isArray(node.children))
 }
 
 export function nodeMap<N extends SurfaceNode>(
@@ -222,129 +77,276 @@ export function nodeMap<N extends SurfaceNode>(
   options?: TreeOptions<N>,
 ): Map<string, N> | null {
   try {
-    const resolved = resolveOptions(options)
-    if (!resolved) return null
-    const indexed = indexTree(root, resolved)
-    return indexed ? indexed.nodes : null
+    const limits = resolveOptions(options)
+    if (!limits || !isValidRoot(root)) return null
+    const nodes = new Map<string, N>()
+    const stack = [{ children: root.children, depth: 1 }]
+    while (stack.length) {
+      const { children, depth } = stack.pop()!
+      if (depth > limits.maxDepth || children.length > limits.maxNodes - nodes.size) return null
+      for (const node of children) {
+        if (!validNode(node, root.id) || nodes.has(node.id) ||
+            (limits.validateNode && !limits.validateNode(node))) return null
+        nodes.set(node.id, node)
+        if (node.children?.length) stack.push({ children: node.children as readonly N[], depth: depth + 1 })
+      }
+    }
+    return nodes
   } catch {
     return null
   }
 }
 
-export function patchTree<N extends SurfaceNode>(
-  root: SurfaceTree<N>,
-  patches: readonly SurfacePatch<N>[],
-  options?: PatchTreeOptions<N>,
-): SurfaceTree<N> | null {
-  try {
-    const resolved = resolveOptions(options)
-    if (!resolved) return null
-    if (!Array.isArray(patches) || patches.length > resolved.maxPatches) return null
-    if (!indexTree(root, resolved)) return null
+// Detach host data once, including arbitrary payload fields. Never freeze caller
+// objects. Non-JSON structured-clone types (Date, Map, etc.) have mutable internal
+// slots; they remain supported by patchTree but cannot enter the persistent cache.
+function freezePayload(value: object): boolean {
+  const stack = [value]
+  const seen = new Set<object>()
+  while (stack.length) {
+    const next = stack.pop()!
+    if (seen.has(next)) continue
+    seen.add(next)
+    if (!Array.isArray(next) && Object.getPrototypeOf(next) !== Object.prototype) return false
+    for (const child of Object.values(next)) {
+      if (child && typeof child === "object") stack.push(child)
+    }
+    Object.freeze(next)
+  }
+  return true
+}
 
-    const tree = structuredClone(root)
-    const treeIndex = indexTree(tree, resolved)
-    if (!treeIndex) return null
+type Ownership = { shareable: boolean }
+function detach<T extends { children?: readonly SurfaceNode[] }>(source: T, ownership: Ownership): T {
+  const copy = { ...source }
+  for (const key of Object.keys(copy) as (keyof T)[]) {
+    if (key === "children") continue
+    const value = copy[key]
+    if (value !== null && (typeof value === "object" || typeof value === "function" || typeof value === "symbol")) {
+      const detached = structuredClone(value)
+      if (!freezePayload(detached as object)) ownership.shareable = false
+      copy[key] = detached
+    }
+  }
+  return copy
+}
 
-    const emptySet = new Set<string>()
-    for (const patch of patches) {
-      if (
-        !isRecord(patch) ||
-        (patch.op !== "insert" && patch.op !== "replace" && patch.op !== "remove")
-      ) {
-        return null
+// Iterative admission, even for a chain deeper than structuredClone's call stack.
+// Writes only to a fresh index or an uncommitted transaction overlay.
+function admit<N extends SurfaceNode>(
+  node: N, parent: string, index: number, depth: number, rootId: string,
+  options: ResolvedTreeOptions<N>, ownership: Ownership,
+  register: (entry: Entry<N>) => boolean,
+): N | null {
+  const result: N[] = []
+  const stack = [{ node, parent, index, depth, output: result }]
+  while (stack.length) {
+    const frame = stack.pop()!
+    if (frame.depth > options.maxDepth || !isRecord(frame.node)) return null
+    const copy = detach(frame.node, ownership)
+    if (!validNode(copy, rootId)) return null
+    const children = copy.children as readonly N[] | undefined
+    if (children) {
+      if (children.length > options.maxNodes) return null
+      const output: N[] = []
+      copy.children = output
+      for (let i = children.length - 1; i >= 0; i--) {
+        stack.push({ node: children[i], parent: copy.id, index: i, depth: frame.depth + 1, output })
       }
+    }
+    frame.output.push(copy)
+    if (!register({ node: copy, parent: frame.parent, index: frame.index, depth: frame.depth })) return null
+  }
+  return result[0]
+}
 
-      if (patch.op === "insert") {
-        if (typeof patch.parentId !== "string" || patch.parentId.length === 0) return null
-        const parent = patch.parentId === tree.id ? tree : treeIndex.nodes.get(patch.parentId)
-        const parentDepth =
-          patch.parentId === tree.id ? 0 : treeIndex.depths.get(patch.parentId)
-        if (
-          !parent ||
-          parentDepth === undefined ||
-          !Array.isArray(parent.children) ||
-          typeof patch.index !== "number" ||
-          !Number.isSafeInteger(patch.index) ||
-          patch.index < 0 ||
-          patch.index > parent.children.length
-        ) {
-          return null
-        }
+function seal<N extends SurfaceNode>(node: N, options: ResolvedTreeOptions<N>): boolean {
+  if (node.children) Object.freeze(node.children)
+  Object.freeze(node)
+  return !options.validateNode || options.validateNode(node)
+}
 
-        if (
-          !validateSubtree(
-            patch.node,
-            tree.id,
-            parentDepth + 1,
-            resolved,
-            treeIndex.nodes,
-            emptySet,
-          )
-        ) {
-          return null
-        }
+type Store<N extends SurfaceNode> = Ownership & { root: SurfaceTree<N>; index: Index<N> }
+function initialize<N extends SurfaceNode>(
+  root: SurfaceTree<N>, options: ResolvedTreeOptions<N>,
+): Store<N> | null {
+  if (!isValidRoot(root)) return null
+  const ownership = { shareable: true }
+  const copy = detach(root, ownership)
+  if (!isValidRoot(copy) || copy.children.length > options.maxNodes) return null
+  const index: Index<N> = new Map()
+  const register = (entry: Entry<N>) => {
+    if (index.size >= options.maxNodes || index.has(entry.node.id)) return false
+    index.set(entry.node.id, entry)
+    return true
+  }
+  const children: N[] = []
+  for (const node of copy.children) {
+    const next = admit(node, copy.id, children.length, 1, copy.id, options, ownership, register)
+    if (!next) return null
+    children.push(next)
+  }
+  for (const { node } of index.values()) {
+    if (!seal(node, options)) return null
+  }
+  copy.children = Object.freeze(children)
+  return { root: Object.freeze(copy), index, shareable: ownership.shareable }
+}
 
-        const clonedNode = structuredClone(patch.node) as N
-        const children = [...parent.children]
-        children.splice(patch.index, 0, clonedNode)
-        Object.assign(parent, { children })
-        registerClonedSubtree(clonedNode, parent, patch.index, parentDepth + 1, treeIndex)
-        reindexSiblings(parent, children, patch.index + 1, treeIndex.parents)
-      } else {
-        if (typeof patch.nodeId !== "string" || patch.nodeId.length === 0) return null
-        const existingNode = treeIndex.nodes.get(patch.nodeId)
-        const entry = treeIndex.parents.get(patch.nodeId)
-        const nodeDepth = treeIndex.depths.get(patch.nodeId)
-        if (!existingNode || !entry || nodeDepth === undefined || !Array.isArray(entry.parent.children)) {
-          return null
-        }
+/** No writes reach the live index until every operation and schema check passes. */
+function transact<N extends SurfaceNode>(
+  store: Store<N>, patches: readonly SurfacePatch<N>[], options: ResolvedTreeOptions<N>,
+  persistent: boolean,
+): number | null {
+  if (!Array.isArray(patches) || patches.length > options.maxPatches) return null
+  let { root } = store
+  let size = store.index.size
+  const ownership = { shareable: store.shareable }
+  const changes = new Map<string, Entry<N> | null>()
+  const lookup = (id: string) => changes.has(id) ? changes.get(id) : store.index.get(id)
+  for (const patch of patches as readonly SurfacePatch<N>[]) {
+    if (!isRecord(patch)) return null
+    const { op, transition } = patch
+    if (transition !== undefined && !isTransition(transition)) return null
+    let parent: string, index: number
+    if (op === "insert") {
+      parent = patch.parentId
+      index = patch.index
+    } else if (op === "replace" || op === "remove") {
+      const target = lookup(patch.nodeId)
+      if (!target) return null
+      ;({ parent, index } = target)
+      const removed: SurfaceNode[] = [target.node]
+      while (removed.length) {
+        const node = removed.pop()!
+        changes.set(node.id, null)
+        size--
+        if (node.children) for (const child of node.children) removed.push(child)
+      }
+    } else return null
 
-        const oldIds = collectSubtreeIds(existingNode)
-        if (patch.op === "remove") {
-          const children = [...entry.parent.children]
-          children.splice(entry.index, 1)
-          Object.assign(entry.parent, { children })
-          for (const id of oldIds) {
-            treeIndex.nodes.delete(id)
-            treeIndex.parents.delete(id)
-            treeIndex.depths.delete(id)
-          }
-          reindexSiblings(entry.parent, children, entry.index, treeIndex.parents)
-        } else {
-          if (!isRecord(patch.node) || patch.node.id !== patch.nodeId) return null
-          if (
-            !validateSubtree(
-              patch.node,
-              tree.id,
-              nodeDepth,
-              resolved,
-              treeIndex.nodes,
-              oldIds,
-            )
-          ) {
-            return null
-          }
-
-          const clonedNode = structuredClone(patch.node) as N
-          const children = [...entry.parent.children]
-          children.splice(entry.index, 1, clonedNode)
-          Object.assign(entry.parent, { children })
-          for (const id of oldIds) {
-            treeIndex.nodes.delete(id)
-            treeIndex.parents.delete(id)
-            treeIndex.depths.delete(id)
-          }
-          registerClonedSubtree(clonedNode, entry.parent, entry.index, nodeDepth, treeIndex)
-        }
+    let entry = parent === root.id ? undefined : lookup(parent)
+    const container = parent === root.id ? root : entry?.node
+    if (!container?.children || !Number.isSafeInteger(index) || index < 0 || index > container.children.length) return null
+    let children = container.children.slice() as N[]
+    if (op === "remove") {
+      children.splice(index, 1)
+    } else {
+      const added: Entry<N>[] = []
+      const next = admit(patch.node, parent, index, (entry?.depth ?? 0) + 1, root.id, options, ownership, (inserted) => {
+        if (size >= options.maxNodes || lookup(inserted.node.id)) return false
+        size++
+        changes.set(inserted.node.id, inserted)
+        added.push(inserted)
+        return true
+      })
+      if (!next || (persistent && !ownership.shareable)) return null
+      if (op === "replace" && next.id !== patch.nodeId) return null
+      for (const item of added) if (!seal(item.node, options)) return null
+      children.splice(index, op === "replace" ? 1 : 0, next)
+    }
+    if (op !== "replace") {
+      for (let i = index + (op === "insert" ? 1 : 0); i < children.length; i++) {
+        const id = children[i].id
+        changes.set(id, { ...lookup(id)!, index: i })
       }
     }
 
-    // Revalidate the entire final cloned tree (including mutated parents) so
-    // patchTree never returns a tree for which nodeMap(result, options) is null.
-    if (!indexTree(tree, resolved)) return null
+    // Copy only the path back to the root. Defer ancestor schema checks so a
+    // remove + insert may temporarily violate a nonempty-group constraint.
+    while (entry) {
+      const node = Object.freeze({ ...entry.node, children: Object.freeze(children) })
+      changes.set(node.id, { ...entry, node })
+      const above = entry.parent === root.id ? undefined : lookup(entry.parent)
+      children = (above?.node ?? root).children!.slice() as N[]
+      children[entry.index] = node
+      entry = above
+    }
+    root = Object.freeze({ ...root, children: Object.freeze(children) })
+  }
+  if (options.validateNode) {
+    for (const entry of changes.values()) {
+      if (entry && !options.validateNode(entry.node)) return null
+    }
+  }
+  for (const [id, entry] of changes) {
+    if (entry) store.index.set(id, entry)
+    else store.index.delete(id)
+  }
+  store.root = root
+  store.shareable = ownership.shareable
+  return changes.size
+}
 
-    return tree
+export type TreeSession<N extends SurfaceNode> = {
+  readonly size: number
+  snapshot(): SurfaceTree<N>
+  getNode(id: string): N | undefined
+  apply(patches: readonly SurfacePatch<N>[]): SurfaceTree<N> | null
+  stats(): Readonly<{ size: number; commits: number; rejected: number; lastChangedEntries: number }>
+}
+
+export function createTreeSession<N extends SurfaceNode>(
+  root: SurfaceTree<N>, options?: PatchTreeOptions<N>,
+): TreeSession<N> | null {
+  try {
+    const limits = resolveOptions(options)
+    if (!limits) return null
+    const store = initialize(root, limits)
+    if (!store?.shareable) return null
+    let busy = false, commits = 0, rejected = 0, lastChangedEntries = 0
+    return {
+      get size() { return store.index.size },
+      snapshot: () => store.root,
+      getNode: (id) => store.index.get(id)?.node,
+      stats: () => ({ size: store.index.size, commits, rejected, lastChangedEntries }),
+      apply(patches) {
+        if (busy) return null
+        busy = true
+        try {
+          const changed = transact(store, patches, limits, true)
+          if (changed !== null) {
+            commits++
+            lastChangedEntries = changed
+            return store.root
+          }
+        } catch {
+          // Throwing schema hooks and uncloneable values reject the entire batch.
+        } finally {
+          busy = false
+        }
+        rejected++
+        return null
+      },
+    }
+  } catch {
+    return null
+  }
+}
+
+// A linear stateless chain can transfer ownership of ONE index. Consume it
+// before reading patch data (which may re-enter); branching an old snapshot
+// simply rebuilds. Never trust mutable roots, changed limits or schema hooks.
+const indexes = new WeakMap<object, { store: Store<SurfaceNode>; maxNodes: number; maxDepth: number }>()
+export function patchTree<N extends SurfaceNode>(
+  root: SurfaceTree<N>, patches: readonly SurfacePatch<N>[], options?: PatchTreeOptions<N>,
+): SurfaceTree<N> | null {
+  try {
+    const limits = resolveOptions(options)
+    if (!limits || !Array.isArray(patches) || patches.length > limits.maxPatches) return null
+    const cached = !limits.validateNode && indexes.get(root)
+    let store: Store<N> | null
+    if (cached && cached.maxDepth === limits.maxDepth && cached.maxNodes === limits.maxNodes) {
+      indexes.delete(root)
+      store = cached.store as Store<N>
+    } else {
+      store = initialize(root, limits)
+    }
+    if (!store || transact(store, patches, limits, false) === null) return null
+    if (store.shareable && !limits.validateNode) {
+      indexes.set(store.root, { store, maxNodes: limits.maxNodes, maxDepth: limits.maxDepth })
+    }
+    return store.root
   } catch {
     return null
   }

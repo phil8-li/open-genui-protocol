@@ -10,10 +10,17 @@ export const GENUI_STREAM_MAX_EVENT_BYTES = 512 * 1024
 export const GENUI_STREAM_MAX_PATCHES = 256
 export const GENUI_STREAM_MAX_DEPTH = 64
 
-export type SurfacePatch =
+export type Transition = "none" | "fade" | "slide" | "morph"
+
+export function isTransition(value: unknown): value is Transition {
+  return value === "none" || value === "fade" || value === "slide" || value === "morph"
+}
+
+export type SurfacePatch = Readonly<{ transition?: Transition }> & (
   | Readonly<{ op: "replace"; nodeId: string; node: RunJsonValue }>
   | Readonly<{ op: "insert"; parentId: string; index: number; node: RunJsonValue }>
   | Readonly<{ op: "remove"; nodeId: string }>
+)
 
 export type SurfaceEvent =
   | Readonly<{
@@ -49,7 +56,6 @@ export type ParseSurfaceEventResult =
   | Readonly<{ ok: true; event: SurfaceEvent; byteLength: number }>
   | Readonly<{ ok: false; code: "event_too_large" | "invalid_event"; message: string }>
 
-const NODE_ID_RE = /^[A-Za-z0-9_-][A-Za-z0-9:_-]{0,127}$/
 const textEncoder = new TextEncoder()
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> => {
@@ -60,7 +66,14 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> => {
 
 /** Validate a surface, node, or error identifier shared across event and state APIs. */
 export function isNodeId(value: unknown): value is string {
-  return typeof value === "string" && NODE_ID_RE.test(value)
+  if (typeof value !== "string" || !value.length || value.length > 128) return false
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i)
+    if ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
+        c === 45 || c === 95 || (i !== 0 && c === 58)) continue
+    return false
+  }
+  return true
 }
 
 const isRevision = (value: unknown): value is number =>
@@ -75,68 +88,101 @@ const hasExactKeys = (value: Record<string, unknown>, expected: readonly string[
 
 type JsonCheckStatus = "ok" | "invalid" | "too_large"
 
-function checkJsonValue(value: unknown, maxDepth: number, maxVisits: number): JsonCheckStatus {
-  type Frame = { kind: "enter"; value: unknown; depth: number } | { kind: "exit"; obj: object }
-  const stack: Frame[] = [{ kind: "enter", value, depth: 0 }]
+// UTF-8 length including JSON quotes, escaping and lone-surrogate handling.
+function quotedBytes(text: string): number {
+  let bytes = 2
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    if (c < 32) bytes += (c >= 8 && c <= 13 && c !== 11) ? 2 : 6
+    else if (c === 34 || c === 92) bytes += 2
+    else if (c < 128) bytes++
+    else if (c < 2048) bytes += 2
+    else if (c < 0xd800 || c >= 0xe000) bytes += 3
+    else if (c < 0xdc00 && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+      bytes += 4
+      i++
+    } else bytes += 6
+  }
+  return bytes
+}
+
+type Snapshot = { value: Record<string, unknown>; bytes: number }
+
+// One descriptor walk both validates and detaches. Never read a checked object
+// again: the input may be a proxy. Allocate frames only for containers.
+function checkJsonValue(value: unknown, maxDepth: number, maxVisits: number, out?: Snapshot): JsonCheckStatus {
+  if (value === null || typeof value !== "object") {
+    return typeof value === "string" || typeof value === "boolean" || value === null ||
+      Number.isFinite(value) ? "ok" : "invalid"
+  }
+  type Frame = { source: object; copy: object | undefined; depth: number }
+  const stack: Frame[] = [{ source: value, copy: out?.value, depth: 0 }]
   const ancestors = new Set<object>()
-  let visits = 0
-
-  while (stack.length > 0) {
-    const frame = stack.pop()!
-    if (frame.kind === "exit") {
-      ancestors.delete(frame.obj)
+  let visits = 1, bytes = 0
+  while (stack.length) {
+    const { source, copy, depth } = stack.pop()!
+    if (depth < 0) {
+      ancestors.delete(source)
       continue
     }
-
-    visits += 1
+    if (ancestors.has(source) || Object.getOwnPropertySymbols(source).length) return "invalid"
+    const array = Array.isArray(source)
+    if (array ? Object.getPrototypeOf(source) !== Array.prototype : !isPlainObject(source)) return "invalid"
+    const names = Object.getOwnPropertyNames(source)
+    const count = array ? source.length : names.length
+    if (array && names.length !== count + 1) return "invalid"
+    if (count && depth >= maxDepth) return "invalid"
+    visits += count
     if (visits > maxVisits) return "too_large"
-    if (frame.depth > maxDepth) return "invalid"
-
-    const current = frame.value
-    if (current === null || typeof current === "string" || typeof current === "boolean") continue
-    if (typeof current === "number") {
-      if (!Number.isFinite(current)) return "invalid"
-      continue
-    }
-    if (typeof current !== "object") return "invalid"
-    if (ancestors.has(current)) return "invalid"
-    if (Object.getOwnPropertySymbols(current).length > 0) return "invalid"
-
-    if (Array.isArray(current)) {
-      if (Object.getPrototypeOf(current) !== Array.prototype) return "invalid"
-      if (Object.getOwnPropertyNames(current).length !== current.length + 1) return "invalid"
-      ancestors.add(current)
-      stack.push({ kind: "exit", obj: current })
-      for (let i = current.length - 1; i >= 0; i -= 1) {
-        const desc = Object.getOwnPropertyDescriptor(current, i)
-        if (!desc || !desc.enumerable || desc.get !== undefined || desc.set !== undefined) {
-          return "invalid"
+    bytes += 2 + Math.max(count - 1, 0)
+    let entered = false
+    for (let i = 0; i < count; i++) {
+      const key = array ? i : names[i]
+      const desc = Object.getOwnPropertyDescriptor(source, key)
+      if (!desc?.enumerable || !Object.hasOwn(desc, "value")) return "invalid"
+      if (copy && typeof key === "string") bytes += quotedBytes(key) + 1
+      let child = desc.value
+      if (child === null) bytes += 4
+      else if (typeof child === "string") {
+        if (copy) {
+          if (child.length > maxVisits) return "too_large"
+          bytes += quotedBytes(child)
         }
-        stack.push({ kind: "enter", value: desc.value, depth: frame.depth + 1 })
+      } else if (typeof child === "boolean") bytes += child ? 4 : 5
+      else if (typeof child === "number") {
+        if (!Number.isFinite(child)) return "invalid"
+        if (child === 0) child = 0 // JSON normalizes -0
+        if (copy) bytes += String(child).length
+      } else if (typeof child === "object") {
+        if (!entered) {
+          entered = true
+          ancestors.add(source)
+          stack.push({ source, copy, depth: -1 })
+        }
+        const nested = !copy ? undefined : Array.isArray(child) ? [] : {}
+        stack.push({ source: child, copy: nested, depth: depth + 1 })
+        child = nested
+      } else return "invalid"
+      if (copy) {
+        if (bytes > maxVisits) return "too_large"
+        if (key === "__proto__") {
+          Object.defineProperty(copy, key, { value: child, enumerable: true, writable: true, configurable: true })
+        } else (copy as Record<string, unknown>)[key] = child
       }
-      continue
-    }
-
-    if (!isPlainObject(current)) return "invalid"
-    const keys = Object.getOwnPropertyNames(current)
-    ancestors.add(current)
-    stack.push({ kind: "exit", obj: current })
-    for (let i = keys.length - 1; i >= 0; i -= 1) {
-      const desc = Object.getOwnPropertyDescriptor(current, keys[i])
-      if (!desc || !desc.enumerable || desc.get !== undefined || desc.set !== undefined) {
-        return "invalid"
-      }
-      stack.push({ kind: "enter", value: desc.value, depth: frame.depth + 1 })
     }
   }
-
+  if (out) out.bytes = bytes
   return "ok"
 }
 
 /** Check whether a value is strictly JSON-representable without lossy coercion or accessors. */
 export function isJsonValue(value: unknown, maxDepth = GENUI_STREAM_MAX_DEPTH): value is RunJsonValue {
   if (!Number.isSafeInteger(maxDepth) || maxDepth < 0) return false
-  return checkJsonValue(value, maxDepth, Number.MAX_SAFE_INTEGER) === "ok"
+  try {
+    return checkJsonValue(value, maxDepth, Number.MAX_SAFE_INTEGER) === "ok"
+  } catch {
+    return false
+  }
 }
 
 export function isSurfaceEventType(type: unknown): type is SurfaceEvent["type"] {
@@ -150,12 +196,14 @@ export function isSurfaceEventType(type: unknown): type is SurfaceEvent["type"] 
 
 function patchValid(value: unknown): boolean {
   if (!isPlainObject(value)) return false
-  if (value.op === "remove") return hasExactKeys(value, ["op", "nodeId"]) && isNodeId(value.nodeId)
+  const hint = Object.hasOwn(value, "transition")
+  if (hint && !isTransition(value.transition)) return false
+  if (value.op === "remove") return hasExactKeys(value, hint ? ["op", "nodeId", "transition"] : ["op", "nodeId"]) && isNodeId(value.nodeId)
   if (value.op === "replace")
-    return hasExactKeys(value, ["op", "nodeId", "node"]) && isNodeId(value.nodeId) && isPlainObject(value.node)
+    return hasExactKeys(value, hint ? ["op", "nodeId", "node", "transition"] : ["op", "nodeId", "node"]) && isNodeId(value.nodeId) && isPlainObject(value.node)
   return (
     value.op === "insert" &&
-    hasExactKeys(value, ["op", "parentId", "index", "node"]) &&
+    hasExactKeys(value, hint ? ["op", "parentId", "index", "node", "transition"] : ["op", "parentId", "index", "node"]) &&
     isNodeId(value.parentId) &&
     typeof value.index === "number" &&
     Number.isSafeInteger(value.index) &&
@@ -165,7 +213,7 @@ function patchValid(value: unknown): boolean {
 }
 
 export function parseSurfaceEventResult(
-  value: unknown,
+  raw: unknown,
   options?: ParseSurfaceEventOptions,
 ): ParseSurfaceEventResult {
   const maxBytes = options?.maxBytes ?? GENUI_STREAM_MAX_EVENT_BYTES
@@ -196,13 +244,15 @@ export function parseSurfaceEventResult(
     }
   }
 
-  if (!isPlainObject(value)) {
-    return { ok: false, code: "invalid_event", message: "Invalid event envelope" }
+  const snapshot: Snapshot = { value: {}, bytes: 0 }
+  const value = snapshot.value
+  let jsonStatus: JsonCheckStatus
+  try {
+    if (!isPlainObject(raw) || !hasExactKeys(raw, ["type", "data"])) return { ok: false, code: "invalid_event", message: "Invalid event envelope" }
+    jsonStatus = checkJsonValue(raw, maxDepth, Math.max(1024, maxBytes), snapshot)
+  } catch {
+    jsonStatus = "invalid"
   }
-
-  // Validate the entire input object (keys, values, accessors, non-enumerables, depth)
-  // before reading properties or serializing so nothing is silently dropped or invoked.
-  const jsonStatus = checkJsonValue(value, maxDepth, Math.max(1024, maxBytes))
   if (jsonStatus === "too_large") {
     return {
       ok: false,
@@ -266,20 +316,15 @@ export function parseSurfaceEventResult(
     return { ok: false, code: "invalid_event", message: "Invalid surface.completed payload" }
   }
 
-  try {
-    const wire = JSON.stringify(value)
-    const byteLength = textEncoder.encode(wire).byteLength
-    if (byteLength > maxBytes) {
-      return {
-        ok: false,
-        code: "event_too_large",
-        message: `Event size (${byteLength} bytes) exceeds limit (${maxBytes} bytes)`,
-      }
+  const byteLength = snapshot.bytes
+  if (byteLength > maxBytes) {
+    return {
+      ok: false,
+      code: "event_too_large",
+      message: `Event size (${byteLength} bytes) exceeds limit (${maxBytes} bytes)`,
     }
-    return { ok: true, event: JSON.parse(wire) as SurfaceEvent, byteLength }
-  } catch {
-    return { ok: false, code: "invalid_event", message: "Failed to serialize surface event" }
   }
+  return { ok: true, event: value as SurfaceEvent, byteLength }
 }
 
 export function parseSurfaceEvent(
@@ -288,4 +333,77 @@ export function parseSurfaceEvent(
 ): SurfaceEvent | null {
   const result = parseSurfaceEventResult(value, options)
   return result.ok ? result.event : null
+}
+
+// Version 1: [1, [tag, surfaceId (null repeats), revision, payload?], ...].
+// Updates carry only baseRevision; patch keys are implicit in each opcode.
+export const GENUI_BATCH_MAX_BYTES = 4 * 1024 * 1024
+export const GENUI_BATCH_MAX_EVENTS = 4096
+
+function packPatch(patch: SurfacePatch): unknown[] {
+  const row: unknown[] = patch.op === "insert" ? [1, patch.parentId, patch.index, patch.node]
+    : patch.op === "replace" ? [0, patch.nodeId, patch.node] : [2, patch.nodeId]
+  if (patch.transition !== undefined) row.push(patch.transition)
+  return row
+}
+
+export function encodeSurfaceEventBatch(events: Iterable<unknown>): string | null {
+  const rows = ["1"]
+  let prior: string | undefined, bytes = 3
+  for (const raw of events) {
+    if (rows.length > GENUI_BATCH_MAX_EVENTS) return null
+    const event = parseSurfaceEvent(raw)
+    if (!event) return null
+    const id = prior === event.data.surfaceId ? null : event.data.surfaceId
+    prior = event.data.surfaceId
+    const row = JSON.stringify(event.type === "surface.started" ? [0, id, event.data.revision, event.data.root]
+      : event.type === "surface.updated" ? [1, id, event.data.baseRevision, event.data.patch.map(packPatch)]
+      : event.type === "surface.completed" ? [2, id, event.data.revision]
+      : [3, id, event.data.revision, event.data.error])
+    bytes += 1 + textEncoder.encode(row).length
+    if (bytes > GENUI_BATCH_MAX_BYTES) return null
+    rows.push(row)
+  }
+  return `[${rows.join(",")}]`
+}
+
+function unpackPatch(row: unknown): unknown {
+  if (!Array.isArray(row)) return null
+  const [op, id, arg, node] = row
+  const length = op === 0 ? 3 : op === 1 ? 4 : op === 2 ? 2 : 0
+  if (!length || (row.length !== length && row.length !== length + 1)) return null
+  const hint = row.length > length ? { transition: row[length] } : {}
+  if (op === 0) return { op: "replace", nodeId: id, node: arg, ...hint }
+  if (op === 1) return { op: "insert", parentId: id, index: arg, node, ...hint }
+  return { op: "remove", nodeId: id, ...hint }
+}
+
+export function decodeSurfaceEventBatch(wire: string): SurfaceEvent[] | null {
+  if (typeof wire !== "string" || wire.length > GENUI_BATCH_MAX_BYTES ||
+      textEncoder.encode(wire).length > GENUI_BATCH_MAX_BYTES) return null
+  let rows: unknown
+  try { rows = JSON.parse(wire) } catch { return null }
+  if (!Array.isArray(rows) || rows[0] !== 1 || rows.length > GENUI_BATCH_MAX_EVENTS + 1) return null
+  const result: SurfaceEvent[] = []
+  for (let i = 1; i < rows.length; i++) {
+    const row = rows[i]
+    if (!Array.isArray(row)) return null
+    const [tag, id, revision, payload] = row
+    if (row.length !== (tag === 2 ? 3 : 4) || !isRevision(revision)) return null
+    const surfaceId = id === null ? result.at(-1)?.data.surfaceId : id
+    let raw: unknown
+    if (tag === 0) raw = { type: "surface.started", data: { surfaceId, revision, root: payload } }
+    else if (tag === 1) {
+      if (!Array.isArray(payload) || payload.length > GENUI_STREAM_MAX_PATCHES) return null
+      raw = { type: "surface.updated", data: {
+        surfaceId, baseRevision: revision, nextRevision: revision + 1, patch: payload.map(unpackPatch),
+      } }
+    } else if (tag === 2) raw = { type: "surface.completed", data: { surfaceId, revision } }
+    else if (tag === 3) raw = { type: "surface.failed", data: { surfaceId, revision, error: payload } }
+    else return null
+    const event = parseSurfaceEvent(raw)
+    if (!event) return null
+    result.push(event)
+  }
+  return result
 }

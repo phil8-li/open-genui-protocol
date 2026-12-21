@@ -1,3 +1,4 @@
+import { type Transition } from "./events.ts";
 export declare const GENUI_TREE_MAX_DEPTH = 64;
 export declare const GENUI_TREE_MAX_NODES = 10000;
 export type SurfaceNode = {
@@ -10,6 +11,8 @@ export type SurfaceTree<N extends SurfaceNode> = {
     children: readonly N[];
 };
 export type SurfacePatch<N> = {
+    transition?: Transition;
+} & ({
     op: "replace";
     nodeId: string;
     node: N;
@@ -21,7 +24,7 @@ export type SurfacePatch<N> = {
 } | {
     op: "remove";
     nodeId: string;
-};
+});
 export type TreePatch<N> = SurfacePatch<N>;
 export type TreeOptions<N extends SurfaceNode = SurfaceNode> = Readonly<{
     maxDepth?: number;
@@ -32,4 +35,17 @@ export type PatchTreeOptions<N extends SurfaceNode = SurfaceNode> = TreeOptions<
     maxPatches?: number;
 }>;
 export declare function nodeMap<N extends SurfaceNode>(root: SurfaceTree<N>, options?: TreeOptions<N>): Map<string, N> | null;
+export type TreeSession<N extends SurfaceNode> = {
+    readonly size: number;
+    snapshot(): SurfaceTree<N>;
+    getNode(id: string): N | undefined;
+    apply(patches: readonly SurfacePatch<N>[]): SurfaceTree<N> | null;
+    stats(): Readonly<{
+        size: number;
+        commits: number;
+        rejected: number;
+        lastChangedEntries: number;
+    }>;
+};
+export declare function createTreeSession<N extends SurfaceNode>(root: SurfaceTree<N>, options?: PatchTreeOptions<N>): TreeSession<N> | null;
 export declare function patchTree<N extends SurfaceNode>(root: SurfaceTree<N>, patches: readonly SurfacePatch<N>[], options?: PatchTreeOptions<N>): SurfaceTree<N> | null;
