@@ -20,5 +20,21 @@
   },
   "devDependencies": {
     "typescript": "5.9.3"
+  },
+  "description": "Render streaming JSON events as interactive UI in the browser. Validate revisions, apply patches atomically, and control when buttons become active.",
+  "keywords": [
+    "generative-ui",
+    "typescript",
+    "streaming",
+    "json",
+    "dom"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/phil8-li/open-genui-protocol.git"
+  },
+  "homepage": "https://github.com/phil8-li/open-genui-protocol#readme",
+  "bugs": {
+    "url": "https://github.com/phil8-li/open-genui-protocol/issues"
   }
 }
