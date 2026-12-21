@@ -38,3 +38,9 @@ render(element, state, onSelect) only creates text nodes and built-in elements. 
 ## License
 
 Released under the [MIT License](LICENSE).
+
+## Maintainer handoff
+
+The /events entry validates envelopes without loading a renderer. The /tree entry indexes typed nodes and applies nested patch batches on a clone. The default DOM example remains a flat list.
+
+Read the [handoff](docs/HANDOFF.md), [requirements](docs/REQUIREMENTS.md) and [test guide](docs/TESTING.md).

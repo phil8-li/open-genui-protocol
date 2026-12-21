@@ -36,3 +36,13 @@ test("buttons become actionable only after completion", () => {
   assert.equal(selected, "more")
   assert.throws(() => apply(apply(state, finish), finish))
 })
+
+import {patchTree} from "./dist/tree.js"
+test("nested updates commit together and never mutate the input",()=>{
+  const root={id:"root",children:[{type:"group",id:"p",children:[]}]}
+  const insert={op:"insert",parentId:"p",index:0,node:{id:"leaf",type:"text"}}
+  assert.equal(patchTree(root,[insert,insert]),null)
+  assert.equal(patchTree(root,[insert,{op:"replace",nodeId:"leaf",node:{id:"other",type:"text"}}]),null)
+  assert.equal(patchTree(root,[insert]).children[0].children[0].id,"leaf")
+  assert.equal(root.children[0].children.length,0)
+})

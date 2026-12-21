@@ -1,5 +1,5 @@
 type RunJsonValue =
-  string | number | boolean | null | RunJsonValue[] | { [key: string]: RunJsonValue }
+  string | number | boolean | null | readonly RunJsonValue[] | { [key: string]: RunJsonValue }
 export const GENUI_STREAM_MAX_EVENT_BYTES = 512 * 1024
 export const GENUI_STREAM_MAX_PATCHES = 256
 
