@@ -340,6 +340,10 @@ export function patchTree<N extends SurfaceNode>(
       }
     }
 
+    // Revalidate the entire final cloned tree (including mutated parents) so
+    // patchTree never returns a tree for which nodeMap(result, options) is null.
+    if (!indexTree(tree, resolved)) return null
+
     return tree
   } catch {
     return null

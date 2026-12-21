@@ -235,6 +235,10 @@ export function patchTree(root, patches, options) {
                 }
             }
         }
+        // Revalidate the entire final cloned tree (including mutated parents) so
+        // patchTree never returns a tree for which nodeMap(result, options) is null.
+        if (!indexTree(tree, resolved))
+            return null;
         return tree;
     }
     catch {

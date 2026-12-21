@@ -39,9 +39,10 @@ The package ships three ESM entry points with TypeScript declarations:
 - **Input**: Raw event object (`surface.started`, `surface.updated`, `surface.completed`, `surface.failed`) plus optional `{ maxBytes?, maxDepth?, wireBytes? }`.
 - **Size & safety checks**:
   - Pass raw frame byte length in `wireBytes` so oversized wire payloads are rejected before parsing or mutation (default limit: `GENUI_STREAM_MAX_EVENT_BYTES` = 512 KiB).
-  - Non-JSON values (`NaN`, `Infinity`, `undefined` properties, sparse arrays, functions, symbols, non-plain objects, cyclic references) and structures deeper than `maxDepth` (default 64) are rejected without lossy coercion.
+  - Non-JSON values (`NaN`, `Infinity`, `undefined` properties, sparse arrays, functions, symbols, non-plain objects, accessors/getters, non-enumerable properties, cyclic references) and structures deeper than `maxDepth` (default 64) are rejected across the entire event before serialization.
+  - Unknown top-level envelope keys (anything other than `type` and `data`) are rejected.
   - `surface.updated` requires `nextRevision === baseRevision + 1` and `1..256` (`GENUI_STREAM_MAX_PATCHES`) valid operations.
-  - Identifiers (`surfaceId`, `parentId`, `nodeId`, item `id`, `error.code`) are validated with the shared `isNodeId` rule (`/^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$/`).
+  - Identifiers (`surfaceId`, `parentId`, `nodeId`, item `id`, `error.code`) are validated with the shared `isNodeId` rule (`/^[A-Za-z0-9_-][A-Za-z0-9:_-]{0,127}$/`), preserving legacy leading `_`/`-` IDs as well as colon-scoped IDs.
 - **Output**: `parseSurfaceEvent` returns a detached `SurfaceEvent | null`. `parseSurfaceEventResult` returns `{ ok: true, event, byteLength }` or `{ ok: false, code: "event_too_large" | "invalid_event", message }`.
 
 ### Flat surface state, keyed rendering, and replay (`.`)
@@ -78,7 +79,7 @@ console.log(renderText(final, { drafts: draftScopes.forSurface(final.id) }))
 ### Nested tree patching (`./tree`)
 
 - `nodeMap(root, { maxDepth?, maxNodes?, validateNode? })` iteratively validates and indexes a tree without recursion (returns `Map<string, N> | null`).
-- `patchTree(root, patches, { maxDepth?, maxNodes?, maxPatches?, validateNode? })` validates `root` (even when `patches` is empty) and applies `patches` atomically on a `structuredClone` copy. Any invalid root, duplicate ID, out-of-range insert, replacement ID mismatch, depth/node/patch limit overflow, schema hook failure, or uncloneable value returns `null` without throwing and leaves `root` completely untouched.
+- `patchTree(root, patches, { maxDepth?, maxNodes?, maxPatches?, validateNode? })` validates `root` (even when `patches` is empty), applies `patches` atomically on a `structuredClone` copy, and revalidates the entire post-patch tree (including mutated parent nodes) before returning. Any invalid root, duplicate ID, out-of-range insert, replacement ID mismatch, depth/node/patch limit overflow, pre- or post-patch `validateNode` failure, or uncloneable value returns `null` without throwing and leaves `root` completely untouched.
 
 ## Errors and caller recovery
 
@@ -97,6 +98,22 @@ console.log(renderText(final, { drafts: draftScopes.forSurface(final.id) }))
 | `replacement_id_mismatch` | `replace` attempted to change `node.id` from `op.nodeId`. | Reject the atomic batch, keep previous `State`, and report protocol violation. |
 | `duplicate_id` | Patch introduced a node ID colliding with `surfaceId` or an existing node. | Reject the atomic batch, keep previous `State`, and resync from server. |
 | `too_many_items` | Surface exceeded `GENUI_MAX_ITEMS` (128). | Reject the event and keep previous `State`. |
+
+## Migration notes (from initial 0.1.0)
+
+Most existing callers continue working unchanged. Two stricter contracts are worth noting if you upgrade existing TypeScript or event fixtures:
+
+1. **Narrow `Item` by `type` before reading `.text`**: `Item` is now the discriminated union `TextItem | FieldItem` to support `"field"` inputs (`{ id, type: "field", label, value?, placeholder? }`). TypeScript callers iterating `state.items` should narrow on `item.type`:
+
+   ```ts
+   // Before (0.1.0): all items had `.text`
+   // const labels = state.items.map((item) => item.text)
+
+   // Now: narrow on `item.type`
+   const labels = state.items.map((item) => (item.type === "field" ? item.label : item.text))
+   ```
+
+2. **Strict extra keys on envelopes, `root`, and items**: `parseSurfaceEvent` now rejects unknown top-level keys outside `{ type, data }` (and rejects getters/non-enumerable properties), and `apply` rejects unknown keys on `surface.started` `root` (allowed: `children`, optional `id` matching `surfaceId`) and on flat items (allowed: `id`, `type`, `text` for heading/text/button; `id`, `type`, `label`, `value?`, `placeholder?` for field). Move transport metadata (such as SSE sequence numbers or trace IDs) outside the `SurfaceEvent` object before passing it to `parseSurfaceEvent` / `apply`, or use `@phil8-li/open-genui-protocol/tree` with custom `SurfaceNode` subtypes and `validateNode`.
 
 ## Security boundary
 

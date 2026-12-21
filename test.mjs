@@ -467,6 +467,79 @@ test("P0: events rejects non-JSON values, cyclic graphs, non-plain objects, and 
     null,
   )
 
+  // Extra top-level envelope keys (oversized string or non-JSON value) are rejected
+  const startWithExtraHuge = {
+    type: "surface.started",
+    data: { surfaceId: "s", revision: 0, root: { children: [] } },
+    extra: "x".repeat(1000),
+  }
+  assert.equal(parseSurfaceEvent(startWithExtraHuge, { maxBytes: 110 }), null)
+  assert.equal(parseSurfaceEvent(startWithExtraHuge), null)
+  assert.throws(
+    () => apply(undefined, startWithExtraHuge, { maxBytes: 110 }),
+    (err) => err instanceof SurfaceError && err.code === "invalid_event",
+  )
+
+  const startWithExtraNaN = {
+    type: "surface.started",
+    data: { surfaceId: "s", revision: 0, root: { children: [] } },
+    extra: NaN,
+  }
+  assert.equal(parseSurfaceEvent(startWithExtraNaN), null)
+
+  // Accessor (getter/setter), non-enumerable properties, and toJSON are rejected before serialization
+  let getterInvoked = false
+  const withGetter = {
+    type: "surface.completed",
+    data: { surfaceId: "s" },
+  }
+  Object.defineProperty(withGetter.data, "revision", {
+    enumerable: true,
+    get() {
+      getterInvoked = true
+      return 0
+    },
+  })
+  assert.equal(isJsonValue(withGetter), false)
+  assert.equal(parseSurfaceEvent(withGetter), null)
+  assert.equal(getterInvoked, false)
+
+  const withHiddenProp = {
+    type: "surface.completed",
+    data: { surfaceId: "s", revision: 0 },
+  }
+  Object.defineProperty(withHiddenProp, "hidden", { value: "dropped-by-json", enumerable: false })
+  assert.equal(isJsonValue(withHiddenProp), false)
+  assert.equal(parseSurfaceEvent(withHiddenProp), null)
+
+  const withArrayAccessor = []
+  Object.defineProperty(withArrayAccessor, 0, {
+    enumerable: true,
+    get() {
+      getterInvoked = true
+      return "x"
+    },
+  })
+  assert.equal(isJsonValue(withArrayAccessor), false)
+  assert.equal(getterInvoked, false)
+
+  const withToJson = {
+    type: "surface.started",
+    data: {
+      surfaceId: "s",
+      revision: 0,
+      root: {
+        children: [],
+        toJSON() {
+          getterInvoked = true
+          return { children: [] }
+        },
+      },
+    },
+  }
+  assert.equal(parseSurfaceEvent(withToJson), null)
+  assert.equal(getterInvoked, false)
+
   // Deep nesting (> 1000 levels) must fail cleanly without stack overflow
   let deep = { leaf: true }
   for (let i = 0; i < 1200; i += 1) {
@@ -491,7 +564,8 @@ test("P0: events rejects non-JSON values, cyclic graphs, non-plain objects, and 
 })
 
 test("P0: unified isNodeId agrees cleanly between parseSurfaceEvent and apply", () => {
-  const validIds = ["a", "section:price", "checkout_item-1", "A".repeat(128)]
+  // Preserves both colon-scoped IDs and legacy leading `_` / `-` IDs from 0.1.0
+  const validIds = ["a", "_lead", "-lead", "_", "-", "section:price", "checkout_item-1", "A".repeat(128)]
   for (const id of validIds) {
     assert.equal(isNodeId(id), true)
     const startEv = {
@@ -515,9 +589,19 @@ test("P0: unified isNodeId agrees cleanly between parseSurfaceEvent and apply", 
       },
     })
     assert.equal(updated.items[0].text, "updated")
+    const removed = apply(updated, {
+      type: "surface.updated",
+      data: {
+        surfaceId: "root:1",
+        baseRevision: 1,
+        nextRevision: 2,
+        patch: [{ op: "remove", nodeId: id }],
+      },
+    })
+    assert.equal(removed.items.length, 0)
   }
 
-  const invalidIds = ["", "-lead", "_lead", ":lead", "bad space", "<b>", "a".repeat(129), 42, null]
+  const invalidIds = ["", ":lead", "bad space", "<b>", "a".repeat(129), 42, null]
   for (const id of invalidIds) {
     assert.equal(isNodeId(id), false)
     assert.equal(
@@ -640,6 +724,47 @@ test("P0: tree hardens nodeMap and patchTree against deep nesting, invalid roots
     }),
     null,
   )
+
+  // Post-patch schema validation revalidates mutated parents on both insert and remove
+  const emptyGroupRoot = { id: "root", children: [{ id: "g", type: "group", children: [] }] }
+  const emptyGroupBefore = structuredClone(emptyGroupRoot)
+  assert.equal(
+    patchTree(
+      emptyGroupRoot,
+      [{ op: "insert", parentId: "g", index: 0, node: { id: "leaf", type: "text" } }],
+      { validateNode: (node) => !node.children?.length },
+    ),
+    null,
+  )
+  assert.deepEqual(emptyGroupRoot, emptyGroupBefore)
+
+  const nonEmptyGroupRoot = {
+    id: "root",
+    children: [{ id: "g", type: "group", children: [{ id: "only", type: "text" }] }],
+  }
+  const nonEmptyGroupBefore = structuredClone(nonEmptyGroupRoot)
+  const requireNonEmptyGroup = (node) => node.type !== "group" || (node.children?.length ?? 0) > 0
+  // Removing the only child violates parent invariant -> rejected, root untouched
+  assert.equal(
+    patchTree(nonEmptyGroupRoot, [{ op: "remove", nodeId: "only" }], {
+      validateNode: requireNonEmptyGroup,
+    }),
+    null,
+  )
+  assert.deepEqual(nonEmptyGroupRoot, nonEmptyGroupBefore)
+  // Atomic remove + insert in the same batch restores parent invariant -> succeeds and nodeMap agrees
+  const swapped = patchTree(
+    nonEmptyGroupRoot,
+    [
+      { op: "remove", nodeId: "only" },
+      { op: "insert", parentId: "g", index: 0, node: { id: "replacement", type: "text" } },
+    ],
+    { validateNode: requireNonEmptyGroup },
+  )
+  assert.ok(swapped)
+  assert.ok(nodeMap(swapped, { validateNode: requireNonEmptyGroup }))
+  assert.equal(swapped.children[0].children[0].id, "replacement")
+  assert.deepEqual(nonEmptyGroupRoot, nonEmptyGroupBefore)
 
   // Replacing a subtree may keep its own descendant IDs, while colliding outside fails
   const nestedRoot = {

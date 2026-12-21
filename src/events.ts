@@ -49,7 +49,7 @@ export type ParseSurfaceEventResult =
   | Readonly<{ ok: true; event: SurfaceEvent; byteLength: number }>
   | Readonly<{ ok: false; code: "event_too_large" | "invalid_event"; message: string }>
 
-const NODE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$/
+const NODE_ID_RE = /^[A-Za-z0-9_-][A-Za-z0-9:_-]{0,127}$/
 const textEncoder = new TextEncoder()
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> => {
@@ -108,31 +108,32 @@ function checkJsonValue(value: unknown, maxDepth: number, maxVisits: number): Js
       ancestors.add(current)
       stack.push({ kind: "exit", obj: current })
       for (let i = current.length - 1; i >= 0; i -= 1) {
-        if (!Object.hasOwn(current, i)) return "invalid"
-        stack.push({ kind: "enter", value: current[i], depth: frame.depth + 1 })
+        const desc = Object.getOwnPropertyDescriptor(current, i)
+        if (!desc || !desc.enumerable || desc.get !== undefined || desc.set !== undefined) {
+          return "invalid"
+        }
+        stack.push({ kind: "enter", value: desc.value, depth: frame.depth + 1 })
       }
       continue
     }
 
     if (!isPlainObject(current)) return "invalid"
-    const keys = Object.keys(current)
+    const keys = Object.getOwnPropertyNames(current)
     ancestors.add(current)
     stack.push({ kind: "exit", obj: current })
     for (let i = keys.length - 1; i >= 0; i -= 1) {
-      let propValue: unknown
-      try {
-        propValue = current[keys[i]]
-      } catch {
+      const desc = Object.getOwnPropertyDescriptor(current, keys[i])
+      if (!desc || !desc.enumerable || desc.get !== undefined || desc.set !== undefined) {
         return "invalid"
       }
-      stack.push({ kind: "enter", value: propValue, depth: frame.depth + 1 })
+      stack.push({ kind: "enter", value: desc.value, depth: frame.depth + 1 })
     }
   }
 
   return "ok"
 }
 
-/** Check whether a value is strictly JSON-representable without lossy coercion. */
+/** Check whether a value is strictly JSON-representable without lossy coercion or accessors. */
 export function isJsonValue(value: unknown, maxDepth = GENUI_STREAM_MAX_DEPTH): value is RunJsonValue {
   if (!Number.isSafeInteger(maxDepth) || maxDepth < 0) return false
   return checkJsonValue(value, maxDepth, Number.MAX_SAFE_INTEGER) === "ok"
@@ -195,9 +196,36 @@ export function parseSurfaceEventResult(
     }
   }
 
-  if (!isPlainObject(value) || !isSurfaceEventType(value.type) || !isPlainObject(value.data)) {
+  if (!isPlainObject(value)) {
     return { ok: false, code: "invalid_event", message: "Invalid event envelope" }
   }
+
+  // Validate the entire input object (keys, values, accessors, non-enumerables, depth)
+  // before reading properties or serializing so nothing is silently dropped or invoked.
+  const jsonStatus = checkJsonValue(value, maxDepth, Math.max(1024, maxBytes))
+  if (jsonStatus === "too_large") {
+    return {
+      ok: false,
+      code: "event_too_large",
+      message: `Event payload exceeds size budget (${maxBytes} bytes)`,
+    }
+  }
+  if (jsonStatus === "invalid") {
+    return {
+      ok: false,
+      code: "invalid_event",
+      message: "Event contains non-JSON values, accessors, or exceeds maximum nesting depth",
+    }
+  }
+
+  if (
+    !hasExactKeys(value, ["type", "data"]) ||
+    !isSurfaceEventType(value.type) ||
+    !isPlainObject(value.data)
+  ) {
+    return { ok: false, code: "invalid_event", message: "Invalid event envelope" }
+  }
+
   const data = value.data
   if (
     !isNodeId(data.surfaceId) ||
@@ -238,24 +266,8 @@ export function parseSurfaceEventResult(
     return { ok: false, code: "invalid_event", message: "Invalid surface.completed payload" }
   }
 
-  const jsonStatus = checkJsonValue(data, maxDepth, Math.max(1024, maxBytes))
-  if (jsonStatus === "too_large") {
-    return {
-      ok: false,
-      code: "event_too_large",
-      message: `Event payload exceeds size budget (${maxBytes} bytes)`,
-    }
-  }
-  if (jsonStatus === "invalid") {
-    return {
-      ok: false,
-      code: "invalid_event",
-      message: "Event contains non-JSON values or exceeds maximum nesting depth",
-    }
-  }
-
   try {
-    const wire = JSON.stringify({ type: value.type, data })
+    const wire = JSON.stringify(value)
     const byteLength = textEncoder.encode(wire).byteLength
     if (byteLength > maxBytes) {
       return {

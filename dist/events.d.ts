@@ -65,7 +65,7 @@ export type ParseSurfaceEventResult = Readonly<{
 }>;
 /** Validate a surface, node, or error identifier shared across event and state APIs. */
 export declare function isNodeId(value: unknown): value is string;
-/** Check whether a value is strictly JSON-representable without lossy coercion. */
+/** Check whether a value is strictly JSON-representable without lossy coercion or accessors. */
 export declare function isJsonValue(value: unknown, maxDepth?: number): value is RunJsonValue;
 export declare function isSurfaceEventType(type: unknown): type is SurfaceEvent["type"];
 export declare function parseSurfaceEventResult(value: unknown, options?: ParseSurfaceEventOptions): ParseSurfaceEventResult;
