@@ -1,15 +1,69 @@
+import { type ParseSurfaceEventOptions } from "./events.ts";
 export * from "./events.ts";
-export type Item = {
+export declare const GENUI_MAX_ITEMS = 128;
+export declare const GENUI_MAX_TEXT_LENGTH = 4096;
+export type TextItem = {
     id: string;
     type: "heading" | "text" | "button";
     text: string;
 };
+export type FieldItem = {
+    id: string;
+    type: "field";
+    label: string;
+    value?: string;
+    placeholder?: string;
+};
+export type Item = TextItem | FieldItem;
+export type SurfaceFailure = Readonly<{
+    code: string;
+    message: string;
+}>;
 export type State = {
     id: string;
     revision: number;
     status: "streaming" | "completed" | "failed";
     items: readonly Item[];
+    error?: SurfaceFailure;
+};
+export type SurfaceErrorCode = "event_too_large" | "invalid_event" | "invalid_start" | "invalid_item" | "inactive_surface" | "stale_revision" | "out_of_range" | "unknown_node" | "replacement_id_mismatch" | "duplicate_id" | "too_many_items";
+export declare class SurfaceError extends Error {
+    readonly code: SurfaceErrorCode;
+    constructor(code: SurfaceErrorCode, message: string);
+}
+export type ApplyOptions = ParseSurfaceEventOptions;
+export type DraftScope = {
+    forSurface: (surfaceId: string) => Map<string, string>;
+    clear: (surfaceId?: string) => void;
+};
+/** Host helper to scope user input drafts cleanly per surfaceId. */
+export declare function createDraftScope(): DraftScope;
+export type RenderKeyedOptions = {
+    onSelect?: (id: string) => void;
+    drafts?: Map<string, string>;
+    onDraft?: (id: string, value: string) => void;
+    draftKey?: (surfaceId: string, nodeId: string) => string;
+};
+export type RenderTextOptions = {
+    drafts?: Map<string, string>;
+    draftKey?: (surfaceId: string, nodeId: string) => string;
+};
+export type ReplayOptions = ApplyOptions & {
+    initialState?: State;
+};
+export type ReplayResult = {
+    snapshots: readonly State[];
+    final: State;
 };
 /** Apply a complete event atomically. One root list per surface. */
-export declare function apply(previous: State | undefined, raw: unknown): State;
+export declare function apply(previous: State | undefined, raw: unknown, options?: ApplyOptions): State;
+/** Replay a sequence of surface events, capturing an immutable snapshot after each event. */
+export declare function replay(events: Iterable<unknown>, options?: ReplayOptions): ReplayResult;
+/** Render a surface state as plain text without requiring a DOM. */
+export declare function renderText(state: State, options?: RenderTextOptions): string;
+/**
+ * Reconcile surface DOM nodes in-place by `data-node-id` key so existing elements,
+ * active focus, and unsaved local field drafts survive unrelated updates.
+ */
+export declare function renderKeyed(root: HTMLElement, state: State, options?: RenderKeyedOptions): void;
 export declare function render(root: HTMLElement, state: State, onSelect: (id: string) => void): void;

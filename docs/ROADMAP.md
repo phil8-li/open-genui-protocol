@@ -4,12 +4,33 @@
 
 Validate event size and revision before mutation. Reject duplicate IDs, out-of-range inserts and replacement ID changes. Check that failed patches do not mutate the root.
 
+- **Implementation**:
+  - [src/events.ts](../src/events.ts) — `parseSurfaceEvent`, `parseSurfaceEventResult` (`maxBytes`, `wireBytes`, `maxDepth`), `isNodeId`, strict iterative `isJsonValue` (rejects `NaN`, `Infinity`, `undefined`, sparse arrays, functions, symbols, non-plain objects, cycles, excessive depth).
+  - [src/index.ts](../src/index.ts) — `SurfaceError` with stable error codes, pre-mutation size checking in `apply`, replacement ID integrity check (`replacement_id_mismatch`), `State.error` retention on `surface.failed`.
+  - [src/tree.ts](../src/tree.ts) — iterative `nodeMap` and `patchTree` with `maxDepth` (default 64), `maxNodes`, `maxPatches` (default 256), `validateNode`, empty-patch root validation, and `try/catch` null safety on invalid/uncloneable inputs.
+- **Tests**: [test.mjs](../test.mjs) — `patches are atomic and revisions cannot replay`, `no raw HTML or duplicate ids`, `nested updates commit together and never mutate the input`, `P0: apply rejects replacement changing node id and leaves state untouched`, `P0: apply preserves failure error on surface.failed and disables further updates`, `P0: event size is checked before mutation via maxBytes, wireBytes, and patch count`, `P0: apply rejects out-of-range inserts, duplicate IDs, and batches whose last op targets a missing node`, `P0: events rejects non-JSON values, cyclic graphs, non-plain objects, and excessive nesting depth`, `P0: unified isNodeId agrees cleanly between parseSurfaceEvent and apply`, `P0: tree hardens nodeMap and patchTree against deep nesting, invalid roots, uncloneables, and failed batches`.
+- **Remaining limitations**: Hosts must still enforce transport-level byte limits before calling `JSON.parse` on raw network streams (`wireBytes` enforces the budget once passed by the host).
+
 ## P1 · Before enabling by default
 
 Expose a renderer with keyed controls, focus retention and a text fallback. Disable actions before completion and after failure.
 
+- **Implementation**:
+  - [src/index.ts](../src/index.ts) — `FieldItem` (`type: "field"`), `createDraftScope`, `renderKeyed` (in-place keyed reconciliation by `data-surface-id`/`data-node-id`/`data-node-type`, `role="alert"` failure banner, action gating before `completed` and after `failed`, safe plain-text fallback for unknown node types), upgraded `render`, and `renderText`.
+- **Tests**: [test.mjs](../test.mjs) — `buttons become actionable only after completion`, `P1 acceptance: price update while user edits a field preserves local draft, DOM element, and activeElement focus`, `P1: surface.failed disables actions, renders role=alert, and preserves field draft & focus`, `P1: keyed render scopes drafts per surfaceId and preserves drafts without an explicit Map`, `P1: unknown node types render safely as plain text fallback without throwing`, `P1: renderText outputs plain-text fallback for streaming, drafted, completed, and failed states`.
+- **Remaining limitations**:
+  - Focus and draft retention are verified in Node using a browser-accurate synthetic DOM; real-browser IME composition (e.g., CJK input mid-composition) and selection-caret edge cases across browsers require manual/browser verification in [replay.html](../replay.html).
+  - Screen-reader announcement of the `role="alert"` failure banner requires verification with real assistive technology.
+
 ## P2 · Follow-up work
 
 Build a replay viewer for synthetic events with snapshots after each revision. Verify identical final state after reconnect.
+
+- **Implementation**:
+  - [src/index.ts](../src/index.ts) — `replay(events, options?)` returning `{ snapshots, final }` with `{ initialState }` resume support.
+  - [fixtures/checkout-replay.mjs](../fixtures/checkout-replay.mjs) — synthetic checkout price-update + failure replay fixtures.
+  - [replay.html](../replay.html) and [index.html](../index.html) — zero-dependency browser replay & keyed-draft viewer importing `./dist/index.js`.
+- **Tests**: [test.mjs](../test.mjs) — `P2: replay captures snapshots per revision and reconnect from any snapshot k yields identical final state`.
+- **Remaining limitations**: Interactive playback in `replay.html` is a static browser page; automated headless-browser E2E tests are not bundled to keep the package zero-dependency.
 
 For each milestone, link the implementation, tests, and remaining limitations. The list describes targets and does not certify completion.

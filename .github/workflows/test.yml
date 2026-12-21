@@ -15,5 +15,41 @@ jobs:
       - run: npm test
       - run: node example.mjs
       - run: npm pack --dry-run
+      - name: Verify packed tarball in a clean directory
+        run: |
+          TARBALL="$(npm pack --silent)"
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR" "$TARBALL"' EXIT
+          cd "$TMP_DIR"
+          npm init -y >/dev/null
+          npm install "$GITHUB_WORKSPACE/$TARBALL"
+          node --input-type=module -e '
+            import assert from "node:assert/strict"
+            import { apply, renderText, replay, SurfaceError } from "@phil8-li/open-genui-protocol"
+            import { parseSurfaceEvent, isNodeId } from "@phil8-li/open-genui-protocol/events"
+            import { patchTree, nodeMap } from "@phil8-li/open-genui-protocol/tree"
+
+            assert.equal(isNodeId("checkout:item-1"), true)
+            const ev = parseSurfaceEvent({
+              type: "surface.started",
+              data: {
+                surfaceId: "s1",
+                revision: 0,
+                root: { children: [{ id: "h", type: "heading", text: "Hello" }] },
+              },
+            })
+            assert.ok(ev)
+            const started = apply(undefined, ev)
+            const done = replay([ev, { type: "surface.completed", data: { surfaceId: "s1", revision: 0 } }])
+            assert.equal(done.final.status, "completed")
+            assert.equal(renderText(done.final), "# Hello")
+            assert.throws(() => apply(started, { type: "surface.completed", data: { surfaceId: "s1", revision: 9 } }), SurfaceError)
+
+            const root = { id: "root", children: [{ id: "g", type: "group", children: [] }] }
+            const patched = patchTree(root, [{ op: "insert", parentId: "g", index: 0, node: { id: "leaf", type: "text" } }])
+            assert.ok(patched)
+            assert.equal(nodeMap(patched)?.get("leaf")?.id, "leaf")
+            assert.equal(root.children[0].children.length, 0)
+          '
       - name: Check the compiled files shipped in Git archives
         run: test -z "$(git status --porcelain -- dist)"

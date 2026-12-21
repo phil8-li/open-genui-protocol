@@ -1,39 +1,106 @@
 # Open GenUI Protocol
 
-Render streaming JSON events as interactive UI in the browser. Validate revisions, apply patches atomically, and control when buttons become active.
+Render streaming JSON events as interactive UI in the browser. Validate revisions, apply patches atomically, preserve active field drafts and focus across updates, and control when actions become active.
 
 [![Tests](https://github.com/phil8-li/open-genui-protocol/actions/workflows/test.yml/badge.svg)](https://github.com/phil8-li/open-genui-protocol/actions/workflows/test.yml) · [MIT License](LICENSE)
 
 ## Quickstart
 
-Use Node.js 22 or newer and npm.
+Use Node.js 22 or newer (CI verifies on Node.js 24) and npm.
 
 ```sh
 git clone https://github.com/phil8-li/open-genui-protocol.git
 cd open-genui-protocol
 npm ci
+npm run typecheck
 npm test
 node example.mjs
 ```
 
-For the interactive example run `python3 -m http.server 8080 --bind 127.0.0.1` and visit http://127.0.0.1:8080/. The button activates when the stream completes.
+For the interactive demos, run `python3 -m http.server 8080 --bind 127.0.0.1` (or any static file server) and visit:
 
-## Render a surface
+- `http://127.0.0.1:8080/` — minimal forecast card where the action activates on completion.
+- `http://127.0.0.1:8080/replay.html` — self-contained replay & keyed-draft viewer (live price update while editing a field, plain-text fallback, failure branch, and reconnect parity check).
+
+## Public entry points
+
+The package ships three ESM entry points with TypeScript declarations:
+
+| Entry point | Purpose | Key exports |
+| --- | --- | --- |
+| `@phil8-li/open-genui-protocol` (`.`) | State reducer, keyed DOM renderer, plain-text fallback, replay | `apply`, `replay`, `render`, `renderKeyed`, `renderText`, `createDraftScope`, `SurfaceError`, `GENUI_MAX_ITEMS`, plus all `./events` exports |
+| `@phil8-li/open-genui-protocol/events` | Pure envelope, size, depth, ID, and JSON validation (no DOM) | `parseSurfaceEvent`, `parseSurfaceEventResult`, `isSurfaceEventType`, `isNodeId`, `isJsonValue`, `GENUI_STREAM_MAX_EVENT_BYTES`, `GENUI_STREAM_MAX_PATCHES`, `GENUI_STREAM_MAX_DEPTH` |
+| `@phil8-li/open-genui-protocol/tree` | Immutable nested tree indexing and atomic patching | `nodeMap`, `patchTree`, `GENUI_TREE_MAX_DEPTH`, `GENUI_TREE_MAX_NODES` |
+
+## Inputs and outputs
+
+### Events (`./events`)
+
+- **Input**: Raw event object (`surface.started`, `surface.updated`, `surface.completed`, `surface.failed`) plus optional `{ maxBytes?, maxDepth?, wireBytes? }`.
+- **Size & safety checks**:
+  - Pass raw frame byte length in `wireBytes` so oversized wire payloads are rejected before parsing or mutation (default limit: `GENUI_STREAM_MAX_EVENT_BYTES` = 512 KiB).
+  - Non-JSON values (`NaN`, `Infinity`, `undefined` properties, sparse arrays, functions, symbols, non-plain objects, cyclic references) and structures deeper than `maxDepth` (default 64) are rejected without lossy coercion.
+  - `surface.updated` requires `nextRevision === baseRevision + 1` and `1..256` (`GENUI_STREAM_MAX_PATCHES`) valid operations.
+  - Identifiers (`surfaceId`, `parentId`, `nodeId`, item `id`, `error.code`) are validated with the shared `isNodeId` rule (`/^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$/`).
+- **Output**: `parseSurfaceEvent` returns a detached `SurfaceEvent | null`. `parseSurfaceEventResult` returns `{ ok: true, event, byteLength }` or `{ ok: false, code: "event_too_large" | "invalid_event", message }`.
+
+### Flat surface state, keyed rendering, and replay (`.`)
 
 ```js
-import { apply, render } from "./dist/index.js"
-import { start, finish } from "./example.mjs"
+import { apply, createDraftScope, renderKeyed, renderText, replay } from "@phil8-li/open-genui-protocol"
+import { checkoutEvents } from "./fixtures/checkout-replay.mjs"
 
 const root = document.querySelector("main")
-const state = apply(undefined, start)
-const onSelect = id => console.log(id)
-render(root, state, onSelect)
-render(root, apply(state, finish), onSelect)
+const draftScopes = createDraftScope()
+const { snapshots, final } = replay(checkoutEvents)
+
+for (const state of snapshots) {
+  const drafts = draftScopes.forSurface(state.id)
+  renderKeyed(root, state, {
+    drafts,
+    onDraft: (nodeId, value) => console.log("draft", nodeId, value),
+    onSelect: (actionId) => {
+      // Host validates and authorizes actions before executing side effects.
+      console.log("selected", actionId, drafts.get("delivery-note"))
+    },
+  })
+}
+
+console.log(renderText(final, { drafts: draftScopes.forSurface(final.id) }))
 ```
 
-The renderer supports headings, paragraphs and buttons in a single list. Start with `apply(undefined, event)`, then pass the returned state to apply for each update. See [src/events.ts](src/events.ts) for the event types and [test.mjs](test.mjs) for patch examples. The root has a children array. Its id for insert operations is the surfaceId. Max 128 items and 256 operations per patch. The host must limit incoming wire size before JSON parsing.
+- **Supported item types**: `heading`, `text`, `button`, and `field` (`{ id, type: "field", label, value?, placeholder? }`), up to `GENUI_MAX_ITEMS` (128) items per surface and 4096 characters per text/field string.
+- **Keyed DOM reconciliation**: `renderKeyed(root, state, options)` (and `render(root, state, onSelect)` on standard DOM nodes) matches children by `(data-surface-id, data-node-id, data-node-type)` in place without calling `replaceChildren`. Unrelated updates (such as a live price replacement or inserted sibling) do not remount or move focused `<input>` elements, preserving both `document.activeElement` focus and local drafts.
+- **Action gating & failure display**: Action buttons stay `disabled` with `onclick = null` while `status === "streaming"` and after `status === "failed"`. On `surface.failed`, `State.error` retains `{ code, message }` and `renderKeyed` renders an accessible `<div role="alert">`.
+- **Plain-text & unknown-node fallback**: `renderText(state, options?)` renders a complete text representation without a DOM. Unknown item types passed to `renderKeyed`, `render`, or `renderText` degrade to plain text via `textContent` (never `innerHTML`) instead of throwing.
+- **Replay & reconnect**: `replay(events, { initialState?, maxBytes?, maxDepth?, wireBytes? })` returns `{ snapshots, final }`. Reconnecting from any snapshot `k` and replaying `events.slice(k + 1)` with `{ initialState: snapshots[k] }` yields a `deepEqual` final state.
 
-render(element, state, onSelect) only creates text nodes and built-in elements. The host must validate the selected ID, authorize any actions and manage persistence. No generated scripts or network requests are executed.
+### Nested tree patching (`./tree`)
+
+- `nodeMap(root, { maxDepth?, maxNodes?, validateNode? })` iteratively validates and indexes a tree without recursion (returns `Map<string, N> | null`).
+- `patchTree(root, patches, { maxDepth?, maxNodes?, maxPatches?, validateNode? })` validates `root` (even when `patches` is empty) and applies `patches` atomically on a `structuredClone` copy. Any invalid root, duplicate ID, out-of-range insert, replacement ID mismatch, depth/node/patch limit overflow, schema hook failure, or uncloneable value returns `null` without throwing and leaves `root` completely untouched.
+
+## Errors and caller recovery
+
+`apply` and `replay` throw `SurfaceError` (which extends `Error` with a stable `.code` string) and never mutate the previous `State`:
+
+| `SurfaceError.code` | Cause | Recommended caller recovery |
+| --- | --- | --- |
+| `event_too_large` | `wireBytes > maxBytes` or serialized event exceeds `maxBytes`. | Drop the frame before parsing; surface a size-limit error or request a smaller server snapshot. |
+| `invalid_event` | Malformed envelope, non-JSON values (`NaN`, `undefined`, non-plain objects, cycles), depth > `maxDepth`, or > 256 patches. | Quarantine/log the bad frame; do not advance revision; request a fresh snapshot if stream integrity is lost. |
+| `invalid_start` | `surface.started` arrived on an existing surface or with an invalid `root`. | Start a new surface container or reset state before accepting a fresh `surface.started`. |
+| `invalid_item` | Item violates allowed schema, ID syntax, or string length limits. | Reject the event, keep previous `State` rendered, and fall back to plain text (`renderText`) if needed. |
+| `inactive_surface` | Event targeted an unknown `surfaceId` or a surface already `completed` / `failed`. | Ignore stale traffic for closed surfaces or route to the matching surface container. |
+| `stale_revision` | `baseRevision !== previous.revision` (or terminal `revision !== previous.revision`). | If `eventRevision <= state.revision` after reconnect, drop as already applied; if `baseRevision > state.revision`, fetch a full snapshot and resume from that revision. |
+| `out_of_range` | `insert` referenced wrong `parentId` or `index` outside `0..items.length`. | Keep previous `State`; request a fresh surface snapshot from the server. |
+| `unknown_node` | `replace` or `remove` targeted a `nodeId` not in the surface. | Keep previous `State`; request a fresh surface snapshot from the server. |
+| `replacement_id_mismatch` | `replace` attempted to change `node.id` from `op.nodeId`. | Reject the atomic batch, keep previous `State`, and report protocol violation. |
+| `duplicate_id` | Patch introduced a node ID colliding with `surfaceId` or an existing node. | Reject the atomic batch, keep previous `State`, and resync from server. |
+| `too_many_items` | Surface exceeded `GENUI_MAX_ITEMS` (128). | Reject the event and keep previous `State`. |
+
+## Security boundary
+
+`render` and `renderKeyed` only create built-in elements and assign `textContent` / standard attributes. No generated scripts, raw HTML, or network requests are executed. The host is responsible for validating incoming wire size before JSON parsing, scoping user drafts per surface/session, validating selected action IDs, and authorizing all actions — model output cannot authorize an action.
 
 ## License
 
@@ -41,6 +108,4 @@ Released under the [MIT License](LICENSE).
 
 ## Maintainer handoff
 
-The /events entry validates envelopes without loading a renderer. The /tree entry indexes typed nodes and applies nested patch batches on a clone. The default DOM example remains a flat list.
-
-Read the [handoff](docs/HANDOFF.md), [requirements](docs/REQUIREMENTS.md) and [test guide](docs/TESTING.md).
+Read the [handoff](docs/HANDOFF.md), [requirements](docs/REQUIREMENTS.md), [roadmap](docs/ROADMAP.md), and [test guide](docs/TESTING.md).

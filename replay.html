@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Open GenUI Protocol — Replay &amp; Keyed-Draft Viewer</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      max-width: 960px;
+      margin: 2rem auto;
+      padding: 0 1rem 3rem;
+      line-height: 1.5;
+    }
+    header { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; flex-wrap: wrap; }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      align-items: center;
+      margin: 1rem 0;
+      padding: 0.75rem;
+      border: 1px solid #8884;
+      border-radius: 8px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      gap: 1rem;
+      margin-top: 1rem;
+    }
+    .panel {
+      border: 1px solid #8884;
+      border-radius: 8px;
+      padding: 1rem;
+    }
+    .panel h3 { margin-top: 0; font-size: 1rem; }
+    #surface [data-node-type="field"] {
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+      margin: 0.75rem 0;
+    }
+    #surface input {
+      padding: 0.45rem 0.6rem;
+      font: inherit;
+      border: 1px solid #8888;
+      border-radius: 6px;
+    }
+    #surface button {
+      margin-top: 0.5rem;
+      padding: 0.5rem 0.9rem;
+      font: inherit;
+    }
+    #surface [role="alert"] {
+      margin-top: 0.75rem;
+      padding: 0.6rem 0.75rem;
+      border-radius: 6px;
+      border: 1px solid #d1242f;
+      background: #d1242f18;
+    }
+    pre {
+      margin: 0;
+      padding: 0.75rem;
+      border-radius: 6px;
+      background: #8881;
+      overflow-x: auto;
+      font-size: 0.85rem;
+    }
+    .badge {
+      display: inline-block;
+      padding: 0.15rem 0.5rem;
+      border-radius: 999px;
+      font-size: 0.85rem;
+      border: 1px solid #8886;
+    }
+    .log { margin-top: 0.75rem; font-size: 0.9rem; min-height: 1.5rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>GenUI Replay &amp; Keyed-Draft Viewer</h1>
+    <a href="./index.html">&larr; Basic demo</a>
+  </header>
+  <p>
+    Type into <strong>Delivery note</strong> while stepping revisions or triggering a live price update.
+    Keyed reconciliation keeps the <code>&lt;input&gt;</code> mounted so your draft and focus stay intact.
+  </p>
+
+  <div class="controls">
+    <button id="prev" type="button">Prev</button>
+    <button id="next" type="button">Next</button>
+    <button id="delayed-price" type="button">Update price in 2s (keep typing!)</button>
+    <label>
+      Step <input id="slider" type="range" min="0" max="3" value="0" />
+      <span id="step-label">0 / 3</span>
+    </label>
+    <label>
+      <input id="failure-mode" type="checkbox" /> Failure branch
+    </label>
+    <button id="verify-reconnect" type="button">Verify reconnect from step</button>
+  </div>
+
+  <div class="grid">
+    <section class="panel">
+      <h3>Keyed DOM Surface <span id="status-badge" class="badge"></span></h3>
+      <div id="surface"></div>
+      <div id="action-log" class="log"></div>
+    </section>
+
+    <section class="panel">
+      <h3>Plain-Text Fallback (<code>renderText</code>)</h3>
+      <pre id="text-fallback"></pre>
+    </section>
+  </div>
+
+  <div class="grid">
+    <section class="panel">
+      <h3>Snapshot State</h3>
+      <pre id="snapshot-json"></pre>
+    </section>
+
+    <section class="panel">
+      <h3>Reconnect Parity Check</h3>
+      <pre id="reconnect-output">Click "Verify reconnect from step" to replay from the current snapshot.</pre>
+    </section>
+  </div>
+
+  <script type="module">
+    import { createDraftScope, renderKeyed, renderText, replay } from "./dist/index.js"
+    import { checkoutEvents, checkoutFailedEvents } from "./fixtures/checkout-replay.mjs"
+
+    const surfaceEl = document.querySelector("#surface")
+    const statusBadge = document.querySelector("#status-badge")
+    const actionLog = document.querySelector("#action-log")
+    const textFallbackEl = document.querySelector("#text-fallback")
+    const snapshotJsonEl = document.querySelector("#snapshot-json")
+    const reconnectOutEl = document.querySelector("#reconnect-output")
+    const slider = document.querySelector("#slider")
+    const stepLabel = document.querySelector("#step-label")
+    const failureToggle = document.querySelector("#failure-mode")
+
+    const draftScopes = createDraftScope()
+    let step = 0
+    let activeEvents = checkoutEvents
+    let replayed = replay(activeEvents)
+
+    function currentDrafts(surfaceId) {
+      return draftScopes.forSurface(surfaceId)
+    }
+
+    function draw() {
+      const snapshot = replayed.snapshots[step]
+      const drafts = currentDrafts(snapshot.id)
+      slider.max = String(replayed.snapshots.length - 1)
+      slider.value = String(step)
+      stepLabel.textContent = `${step} / ${replayed.snapshots.length - 1} (rev ${snapshot.revision})`
+      statusBadge.textContent = snapshot.status
+
+      renderKeyed(surfaceEl, snapshot, {
+        drafts,
+        onDraft: (id, value) => {
+          textFallbackEl.textContent = renderText(snapshot, { drafts })
+          actionLog.textContent = `Draft saved for "${id}" (${value.length} chars)`
+        },
+        onSelect: (id) => {
+          const note = drafts.get("delivery-note") ?? ""
+          actionLog.textContent = `Host authorized action "${id}" with note: ${JSON.stringify(note)}`
+        },
+      })
+
+      textFallbackEl.textContent = renderText(snapshot, { drafts })
+      snapshotJsonEl.textContent = JSON.stringify(snapshot, null, 2)
+    }
+
+    document.querySelector("#prev").addEventListener("click", () => {
+      step = Math.max(0, step - 1)
+      draw()
+    })
+
+    document.querySelector("#next").addEventListener("click", () => {
+      step = Math.min(replayed.snapshots.length - 1, step + 1)
+      draw()
+    })
+
+    slider.addEventListener("input", () => {
+      step = Number(slider.value)
+      draw()
+    })
+
+    failureToggle.addEventListener("change", () => {
+      activeEvents = failureToggle.checked ? checkoutFailedEvents : checkoutEvents
+      replayed = replay(activeEvents)
+      step = Math.min(step, replayed.snapshots.length - 1)
+      draw()
+    })
+
+    document.querySelector("#delayed-price").addEventListener("click", () => {
+      step = 0
+      draw()
+      const input = surfaceEl.querySelector('input[data-field-input="delivery-note"]')
+      if (input) input.focus()
+      actionLog.textContent = "Focus is in Delivery note — keep typing! Price updates in 2 seconds..."
+      setTimeout(() => {
+        step = 1
+        draw()
+        const stillFocused = document.activeElement === surfaceEl.querySelector('input[data-field-input="delivery-note"]')
+        actionLog.textContent = `Price updated to rev 1. Input stayed focused: ${stillFocused}`
+      }, 2000)
+    })
+
+    document.querySelector("#verify-reconnect").addEventListener("click", () => {
+      const fromSnapshot = replayed.snapshots[step]
+      const remaining = activeEvents.slice(step + 1)
+      const resumed = replay(remaining, { initialState: fromSnapshot })
+      const equal = JSON.stringify(resumed.final) === JSON.stringify(replayed.final)
+      reconnectOutEl.textContent = JSON.stringify(
+        {
+          reconnectedFromStep: step,
+          reconnectedRevision: fromSnapshot.revision,
+          remainingEventsReplayed: remaining.length,
+          identicalFinalState: equal,
+          finalStatus: resumed.final.status,
+          finalRevision: resumed.final.revision,
+        },
+        null,
+        2,
+      )
+    })
+
+    draw()
+  </script>
+</body>
+</html>

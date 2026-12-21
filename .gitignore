@@ -1,7 +1,3 @@
 node_modules/
-.build/
-.swiftpm/
 .DS_Store
-__pycache__/
-*.pyc
-DerivedData/
+*.tgz

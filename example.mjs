@@ -15,4 +15,15 @@ export const start = {
 }
 export const finish = { type: "surface.completed", data: { surfaceId: "card", revision: 0 } }
 export const state = apply(undefined, start)
-console.log(apply(state, finish))
+
+const isMain =
+  typeof import.meta.main === "boolean"
+    ? import.meta.main
+    : typeof process !== "undefined" &&
+      Array.isArray(process.argv) &&
+      typeof process.argv[1] === "string" &&
+      decodeURIComponent(new URL(import.meta.url).pathname) === process.argv[1]
+
+if (isMain) {
+  console.log(apply(state, finish))
+}
