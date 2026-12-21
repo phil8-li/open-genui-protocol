@@ -2,9 +2,9 @@
 
 ## Indexed streaming and scale
 
-- [Tree engine](../src/tree.ts): indexed sessions, detached immutable snapshots, transactional ancestor copying and iterative validation. [Stress tests](../test.mjs) cover 100,000 nodes, a 50,000-deep path, reentrancy, alias isolation and rollback. Wide child arrays still cost their width to copy.
+- [Tree engine](../src/tree.ts): writable default outputs, indexed sessions, opt-in immutable snapshots, transactional ancestor copying and iterative validation. [Stress tests](../test.mjs) cover 100,000 nodes, a 50,000-deep path, reentrancy, alias isolation and rollback. Wide child arrays still cost their width to copy.
 - [Events](../src/events.ts): descriptor-based JSON snapshotting, UTF-8 byte accounting, bounded ID validation and optional versioned compact batches. [Tests](../test.mjs) check byte parity, invalid opcodes, aliases and round trips. Hosts own frame limits, sequencing and transport.
-- [Renderer and history](../src/index.ts): item indexes, keyed deltas, explicit disposal, bounded revision navigation, selector memoization, transition hints and a polite live region. [Tests](../test.mjs) cover 100,000 mount cycles and 1,000 isolated surfaces. Browser and screen-reader verification are still manual.
+- [Renderer and history](../src/index.ts): item indexes with host-edit detection, keyed deltas, explicit disposal, bounded revision navigation, selector memoization, transition hints and a polite live region. [Tests](../test.mjs) cover 100,000 mount cycles and 1,000 isolated surfaces. Browser and screen-reader verification are still manual.
 - [Benchmark](../bench.mjs) compares these changes with the pinned pre-change distribution. Future work: real browser timing across DOM implementations and measured workloads with extremely wide lists. See [handoff](HANDOFF.md).
 
 ## P0 · Before integrating a change

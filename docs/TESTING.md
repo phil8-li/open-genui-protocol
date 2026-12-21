@@ -27,7 +27,7 @@ node --expose-gc bench.mjs            # also stream 50 MiB through a 32-slot rin
 node bench.mjs /path/to/baseline-checkout
 ```
 
-[bench.mjs](../bench.mjs) compares distribution code, not TypeScript sources. It warms both versions, checks result parity and reports median wall times (three timed runs of baseline tree patching, five elsewhere). Tree timings include admission; each uses 200 sequential replacements on 100 groups of 99 leaves. Both the combined and render-only workloads use 128 items, one focused draft and 1,000 price updates; the latter reuses precomputed snapshots. Parsing uses the same updates 50 times. Optional post-GC heap deltas include unrelated V8 collections and are not peak memory or a guaranteed bound.
+[bench.mjs](../bench.mjs) compares distribution code, not TypeScript sources. It warms both versions, checks result parity and reports median wall times (three timed runs of each writable tree implementation, five elsewhere). The writable default, opt-in immutable chain and session are measured separately. Tree timings include admission; each uses 200 sequential replacements on 100 groups of 99 leaves. Both the combined and render-only workloads use 128 items, one focused draft and 1,000 price updates; the latter reuses precomputed snapshots. Parsing uses the same updates 50 times. Optional post-GC heap deltas include unrelated V8 collections and are not peak memory or a guaranteed bound.
 
 ## Distribution check
 
