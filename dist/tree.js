@@ -87,8 +87,8 @@ function detach(source, ownership) {
         const value = copy[key];
         if (value !== null && (typeof value === "object" || typeof value === "function" || typeof value === "symbol")) {
             const detached = structuredClone(value);
-            if (!freezePayload(detached))
-                ownership.shareable = false;
+            if (ownership.immutable && !freezePayload(detached))
+                throw new TypeError("Mutable payload");
             copy[key] = detached;
         }
     }
@@ -128,10 +128,10 @@ function seal(node) {
         Object.freeze(node.children);
     Object.freeze(node);
 }
-function initialize(root, options) {
+function initialize(root, options, immutable) {
     if (!isValidRoot(root))
         return null;
-    const ownership = { shareable: true };
+    const ownership = { immutable };
     const copy = detach(root, ownership);
     if (!isValidRoot(copy) || copy.children.length > options.maxNodes)
         return null;
@@ -149,18 +149,23 @@ function initialize(root, options) {
             return null;
         children.push(next);
     }
-    for (const { node } of index.values())
-        seal(node);
+    if (immutable)
+        for (const { node } of index.values())
+            seal(node);
     if (options.validateNode) {
         for (const { node } of index.values())
             if (!options.validateNode(node))
                 return null;
     }
-    copy.children = Object.freeze(children);
-    return { root: Object.freeze(copy), index, shareable: ownership.shareable };
+    copy.children = children;
+    if (immutable) {
+        Object.freeze(children);
+        Object.freeze(copy);
+    }
+    return { root: copy, index, immutable };
 }
 /** No writes reach the live index until every operation and schema check passes. */
-function transact(store, patches, options, persistent) {
+function transact(store, patches, options) {
     if (!Array.isArray(patches))
         return null;
     const count = patches.length;
@@ -168,7 +173,7 @@ function transact(store, patches, options, persistent) {
         return null;
     let { root } = store;
     let size = store.index.size;
-    const ownership = { shareable: store.shareable };
+    const { immutable } = store;
     const changes = new Map();
     const lookup = (id) => changes.has(id) ? changes.get(id) : store.index.get(id);
     for (let i = 0; i < count; i++) {
@@ -211,7 +216,7 @@ function transact(store, patches, options, persistent) {
         }
         else {
             const added = [];
-            const next = admit(patch.node, parent, index, (entry?.depth ?? 0) + 1, root.id, options, ownership, (inserted) => {
+            const next = admit(patch.node, parent, index, (entry?.depth ?? 0) + 1, root.id, options, store, (inserted) => {
                 if (size >= options.maxNodes || lookup(inserted.node.id))
                     return false;
                 size++;
@@ -219,12 +224,13 @@ function transact(store, patches, options, persistent) {
                 added.push(inserted);
                 return true;
             });
-            if (!next || (persistent && !ownership.shareable))
+            if (!next)
                 return null;
             if (op === "replace" && next.id !== children[index].id)
                 return null;
-            for (const item of added)
-                seal(item.node);
+            if (immutable)
+                for (const item of added)
+                    seal(item.node);
             if (options.validateNode) {
                 for (const item of added)
                     if (!options.validateNode(item.node))
@@ -241,14 +247,20 @@ function transact(store, patches, options, persistent) {
         // Copy only the path back to the root. Defer ancestor schema checks so a
         // remove + insert may temporarily violate a nonempty-group constraint.
         while (entry) {
-            const node = Object.freeze({ ...entry.node, children: Object.freeze(children) });
+            const node = { ...entry.node, children };
+            if (immutable)
+                seal(node);
             changes.set(node.id, { ...entry, node });
             const above = entry.parent === root.id ? undefined : lookup(entry.parent);
             children = (above?.node ?? root).children.slice();
             children[entry.index] = node;
             entry = above;
         }
-        root = Object.freeze({ ...root, children: Object.freeze(children) });
+        root = { ...root, children };
+        if (immutable) {
+            Object.freeze(children);
+            Object.freeze(root);
+        }
     }
     if (options.validateNode) {
         for (const entry of changes.values()) {
@@ -263,7 +275,6 @@ function transact(store, patches, options, persistent) {
             store.index.delete(id);
     }
     store.root = root;
-    store.shareable = ownership.shareable;
     return changes.size;
 }
 export function createTreeSession(root, options) {
@@ -271,8 +282,8 @@ export function createTreeSession(root, options) {
         const limits = resolveOptions(options);
         if (!limits)
             return null;
-        const store = initialize(root, limits);
-        if (!store?.shareable)
+        const store = initialize(root, limits, true);
+        if (!store)
             return null;
         let busy = false, commits = 0, rejected = 0, lastChangedEntries = 0;
         return {
@@ -285,7 +296,7 @@ export function createTreeSession(root, options) {
                     return null;
                 busy = true;
                 try {
-                    const changed = transact(store, patches, limits, true);
+                    const changed = transact(store, patches, limits);
                     if (changed !== null) {
                         commits++;
                         lastChangedEntries = changed;
@@ -316,18 +327,19 @@ export function patchTree(root, patches, options) {
         const limits = resolveOptions(options);
         if (!limits || !Array.isArray(patches) || patches.length > limits.maxPatches)
             return null;
-        const cached = !limits.validateNode && indexes.get(root);
+        const immutable = options?.immutable === true;
+        const cached = immutable && !limits.validateNode && indexes.get(root);
         let store;
         if (cached && cached.maxDepth === limits.maxDepth && cached.maxNodes === limits.maxNodes) {
             indexes.delete(root);
             store = cached.store;
         }
         else {
-            store = initialize(root, limits);
+            store = initialize(root, limits, immutable);
         }
-        if (!store || transact(store, patches, limits, false) === null)
+        if (!store || transact(store, patches, limits) === null)
             return null;
-        if (store.shareable && !limits.validateNode) {
+        if (immutable && !limits.validateNode) {
             indexes.set(store.root, { store, maxNodes: limits.maxNodes, maxDepth: limits.maxDepth });
         }
         return store.root;

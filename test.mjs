@@ -1066,9 +1066,9 @@ const group = (id, ...children) => ({ type: "group", id, children })
 
 test("path copying shares only immutable snapshots; host roots and patch payloads remain isolated", () => {
   const root = { id: "r", children: [group("g", leaf("a")), { ...leaf("b"), metadata: { tags: [1] } }] }
-  const first = patchTree(root, [])
+  const first = patchTree(root, [], { immutable: true })
   const inserted = { ...leaf("a", "new"), nested: { list: ["value"] } }
-  const next = patchTree(first, [replace(inserted)])
+  const next = patchTree(first, [replace(inserted)], { immutable: true })
   assert.notEqual(next, first)
   assert.notEqual(next.children[0], first.children[0])
   assert.equal(next.children[1], first.children[1])
@@ -1078,11 +1078,11 @@ test("path copying shares only immutable snapshots; host roots and patch payload
   assert.deepEqual(next.children[0].children[0].nested.list, ["value"])
   assert.throws(() => next.children[1].metadata.tags.push(3), TypeError)
   assert.equal(first.children[0].children[0].text, "")
-  const branch = patchTree(first, [{ op: "remove", nodeId: "a" }])
+  const branch = patchTree(first, [{ op: "remove", nodeId: "a" }], { immutable: true })
   assert.equal(branch.children[0].children.length, 0)
   assert.equal(next.children[0].children.length, 1)
-  assert.equal(patchTree(next, [], { maxNodes: 2 }), null)
-  assert.equal(patchTree(next, [], { maxDepth: 1 }), null)
+  assert.equal(patchTree(next, [], { maxNodes: 2, immutable: true }), null)
+  assert.equal(patchTree(next, [], { maxDepth: 1, immutable: true }), null)
   assert.equal(patchTree(next, [], { validateNode: (node) => node.id !== "b" }), null)
   assert.equal(patchTree(next, [{ op: "remove", nodeId: "x" }]), null)
   assert.deepEqual(patchTree(next, []), next)
@@ -1365,4 +1365,54 @@ test("external removal and fallback re-render detach stale handlers", () => {
   assert.equal(old[3].children[1].listenerCount("input"), 0)
   disposeKeyed(fallback)
   assert.equal(fallback.nodes[2].children[1].listenerCount("input"), 0)
+})
+
+test("default patchTree retains writable, detached legacy output, including when fed an immutable snapshot", () => {
+  const root = { id: "root", children: [group("g", { ...leaf("a", "hi"), meta: { tags: ["tag"] } })] }
+  const frozen = patchTree(root, [], { immutable: true })
+  for (const input of [root, frozen]) {
+    const copy = patchTree(input, [])
+    copy.children[0].children[0].text = "edited"
+    copy.children[0].children[0].meta.tags.push("two")
+    copy.children[0].children.push(leaf("b"))
+    copy.children[0].type = "section"
+    copy.id = "changed"
+    const node = { ...leaf("c"), meta: [1] }
+    const inserted = patchTree(input, [{ op: "insert", parentId: "g", index: 0, node }])
+    inserted.children[0].children[0].meta.push(2)
+    inserted.children[0].children.length = 0
+    inserted.children.pop()
+    assert.deepEqual(node.meta, [1])
+    assert.equal(input.children[0].children[0].text, "hi")
+    assert.deepEqual(input.children[0].children[0].meta.tags, ["tag"])
+    assert.deepEqual(root, frozen)
+  }
+})
+
+test("writable item edits cannot leave stale IDs, duplicates, content or button gating in a cached layout", () => {
+  const { root } = createSyntheticDom()
+  const make = () => apply(undefined, { type: "surface.started", data: {
+    surfaceId: "card", revision: 0, root: { children: [leaf("a"), leaf("b")] },
+  } })
+  const first = make()
+  renderKeyed(root, first)
+  first.items[0].id = "c"
+  assert.throws(() => apply(first, update([replace(leaf("a"))])), { code: "unknown_node" })
+  const second = apply(first, update([replace(leaf("c", "second"))]))
+  renderKeyed(root, second)
+  assert.equal(root.queryByNodeId("a"), undefined)
+  assert.equal(root.queryByNodeId("c").textContent, "second")
+  second.items[0].id = "b"
+  assert.throws(() => apply(second, update([replace(leaf("b"))], 1)), { code: "duplicate_id" })
+  const original = make()
+  renderKeyed(root, original)
+  original.items[0].text = "local edit"
+  const next = apply(original, update([replace(leaf("b", "remote"))]))
+  renderKeyed(root, next)
+  assert.equal(root.children[0].textContent, "local edit")
+  const last = apply(next, update([replace(leaf("b", "remote2"))], 1))
+  last.items[0].type = "button"
+  renderKeyed(root, last)
+  assert.equal(root.children[0].tagName, "BUTTON")
+  assert.equal(root.children[0].disabled, true)
 })

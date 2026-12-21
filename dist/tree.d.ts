@@ -31,8 +31,12 @@ export type TreeOptions<N extends SurfaceNode = SurfaceNode> = Readonly<{
     maxNodes?: number;
     validateNode?: (node: N) => boolean;
 }>;
-export type PatchTreeOptions<N extends SurfaceNode = SurfaceNode> = TreeOptions<N> & Readonly<{
+export type TreeSessionOptions<N extends SurfaceNode = SurfaceNode> = TreeOptions<N> & Readonly<{
     maxPatches?: number;
+}>;
+export type PatchTreeOptions<N extends SurfaceNode = SurfaceNode> = TreeSessionOptions<N> & Readonly<{
+    /** Opt into frozen, structurally shared snapshots for sequential updates. */
+    immutable?: boolean;
 }>;
 export declare function nodeMap<N extends SurfaceNode>(root: SurfaceTree<N>, options?: TreeOptions<N>): Map<string, N> | null;
 export type TreeSession<N extends SurfaceNode> = {
@@ -47,5 +51,5 @@ export type TreeSession<N extends SurfaceNode> = {
         lastChangedEntries: number;
     }>;
 };
-export declare function createTreeSession<N extends SurfaceNode>(root: SurfaceTree<N>, options?: PatchTreeOptions<N>): TreeSession<N> | null;
+export declare function createTreeSession<N extends SurfaceNode>(root: SurfaceTree<N>, options?: TreeSessionOptions<N>): TreeSession<N> | null;
 export declare function patchTree<N extends SurfaceNode>(root: SurfaceTree<N>, patches: readonly SurfacePatch<N>[], options?: PatchTreeOptions<N>): SurfaceTree<N> | null;

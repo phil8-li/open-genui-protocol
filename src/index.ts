@@ -184,7 +184,14 @@ function parseItem(raw: unknown, transition?: Transition): Item {
 
 // Tokens (not pointers to previous states) allow delta rendering without
 // retaining an unbounded chain of snapshots. Replacements share the ID map.
-type Layout = { token: symbol; positions: Map<string, number>; base?: symbol; dirty?: number[] }
+type Layout = {
+  token: symbol
+  surfaceId: string
+  ids: string[]
+  positions: Map<string, number>
+  base?: symbol
+  dirty?: number[]
+}
 const layouts = new WeakMap<readonly Item[], Layout>()
 
 function indexItems(surfaceId: string, items: readonly Item[]): Layout {
@@ -198,7 +205,20 @@ function indexItems(surfaceId: string, items: readonly Item[]): Layout {
     }
     positions.set(entry.id, positions.size)
   }
-  return { token: Symbol(), positions }
+  return { token: Symbol(), surfaceId, ids: [...positions.keys()], positions }
+}
+
+// Item.id remains writable for legacy callers. Verify once per batch, not once
+// per operation; a changed layout cannot use the old map or the DOM delta.
+function currentLayout(surfaceId: string, items: readonly Item[]): Layout {
+  const layout = layouts.get(items)
+  if (!layout || layout.surfaceId !== surfaceId || layout.ids.length !== items.length) {
+    return indexItems(surfaceId, items)
+  }
+  for (let i = 0; i < items.length; i++) {
+    if (layout.ids[i] !== items[i].id) return indexItems(surfaceId, items)
+  }
+  return layout
 }
 
 /** Apply a complete event atomically. One root list per surface. */
@@ -257,8 +277,8 @@ export function apply(
   }
 
   const items = previous.items.slice()
-  const prior = layouts.get(previous.items) ?? indexItems(id, items)
-  let layout: Layout = { positions: prior.positions, token: Symbol(), base: prior.token, dirty: [] }
+  const prior = currentLayout(id, previous.items)
+  let layout: Layout = { ...prior, token: Symbol(), base: prior.token, dirty: [] }
   for (const op of event.data.patch) {
     if (op.op === "insert") {
       if (op.parentId !== id || op.index < 0 || op.index > items.length) {
@@ -669,7 +689,10 @@ type Mount = {
   elements: HTMLElement[]
   fields: number[]
   options: RenderKeyedOptions
-  state: State
+  token?: symbol
+  id: string
+  status: State["status"]
+  rendered: Item[]
 }
 const mounts = new WeakMap<HTMLElement, Mount>()
 
@@ -695,21 +718,31 @@ export function disposeKeyed(root: HTMLElement): void {
 function remember(root: HTMLElement, state: State, options: RenderKeyedOptions, elements: HTMLElement[]) {
   const fields: number[] = []
   for (let i = 0; i < elements.length; i++) if (fieldBindings.has(elements[i])) fields.push(i)
-  mounts.set(root, { elements, fields, state, options: { ...options } })
+  mounts.set(root, {
+    elements, fields, options: { ...options }, token: layouts.get(state.items)?.token,
+    id: state.id, status: state.status, rendered: state.items.map((item) => ({ ...item })),
+  })
 }
 
-// Replacements with the same layout need no key scan. Never replay a delta
+// Replacements with the same layout need no DOM key scan. Never replay a delta
 // against a skipped revision or a different branch with the same revision.
 function renderDelta(root: HTMLElement, mount: Mount, state: State, options: RenderKeyedOptions): boolean {
   const layout = layouts.get(state.items)
   const prior = mount.options
-  if (!layout?.dirty || layout.base !== layouts.get(mount.state.items)?.token ||
-      mount.state.id !== state.id || mount.state.status !== "streaming" || state.status !== "streaming" ||
+  if (!layout?.dirty || layout.base !== mount.token || mount.rendered.length !== state.items.length ||
+      mount.id !== state.id || mount.status !== "streaming" || state.status !== "streaming" ||
       prior.onDraft !== options.onDraft || prior.drafts !== options.drafts ||
       prior.draftKey !== options.draftKey || root.children.length !== mount.elements.length) return false
-  // Detect external removals/reorders, even a replaceChildren of equal size.
-  // Only compare references; do not read or rewrite attributes on clean nodes.
-  for (let i = 0; i < mount.elements.length; i++) if (root.children[i] !== mount.elements[i]) return false
+  // The last rendered values are separate from caller-owned, writable items.
+  // Detect edits and external removals without reading clean DOM attributes.
+  for (let i = 0; i < mount.elements.length; i++) {
+    const old = mount.rendered[i], item = state.items[i]
+    if (root.children[i] !== mount.elements[i] || old.id !== item.id || old.type !== item.type) return false
+    const changed = old.transition !== item.transition || (old.type === "field" && item.type === "field"
+      ? old.label !== item.label || old.value !== item.value || old.placeholder !== item.placeholder
+      : old.type !== "field" && item.type !== "field" && old.text !== item.text)
+    if (changed && !layout.dirty.includes(i)) return false
+  }
   for (const i of mount.fields) {
     // Draft maps are host-mutable. An unfocused field may also need a deferred
     // server value after blur, even if its Item reference has not changed.
@@ -726,8 +759,9 @@ function renderDelta(root: HTMLElement, mount: Mount, state: State, options: Ren
   }
   for (const i of layout.dirty) {
     buildOrUpdateNode(root.ownerDocument, mount.elements[i], state.items[i], state, options)
+    mount.rendered[i] = { ...state.items[i] }
   }
-  mount.state = state
+  mount.token = layout.token
   return true
 }
 

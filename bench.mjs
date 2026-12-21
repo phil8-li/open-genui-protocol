@@ -41,20 +41,22 @@ const batches = Array.from({ length: 200 }, (_, i) => {
   const id = `${i % 100}:${i % 99}`
   return [{ op: "replace", nodeId: id, node: { type: "text", id, text: `${i}` } }]
 })
-function patch(api, persistent, count = batches.length) {
+function patch(api, persistent, immutable = false) {
   let snapshot = root
   const session = persistent ? api.createTreeSession(root) : null
-  for (let i = 0; i < count; i++) {
-    snapshot = persistent ? session.apply(batches[i]) : api.patchTree(snapshot, batches[i])
+  for (let i = 0; i < batches.length; i++) {
+    snapshot = persistent ? session.apply(batches[i]) : api.patchTree(snapshot, batches[i], immutable ? { immutable: true } : undefined)
     assert.equal(snapshot.children[i % 100].children[i % 99].text, `${i}`)
   }
   return snapshot
 }
 const expected = patch(oldTree, false)
 assert.deepEqual(patch(tree, false), expected)
+assert.deepEqual(patch(tree, false, true), expected)
 assert.deepEqual(patch(tree, true), expected)
 const original = measure(() => patch(oldTree, false), 3)
-report("200 patches, stateless", original, measure(() => patch(tree, false)))
+report("200 patches, stateless writable default", original, measure(() => patch(tree, false), 3))
+report("200 patches, stateless immutable opt-in", original, measure(() => patch(tree, false, true)))
 report("200 patches, session", original, measure(() => patch(tree, true)))
 
 const start = { type: "surface.started", data: { surfaceId: "shop", revision: 0, root: { children: [

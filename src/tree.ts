@@ -19,9 +19,15 @@ export type TreeOptions<N extends SurfaceNode = SurfaceNode> = Readonly<{
   validateNode?: (node: N) => boolean
 }>
 
-export type PatchTreeOptions<N extends SurfaceNode = SurfaceNode> = TreeOptions<N> &
+export type TreeSessionOptions<N extends SurfaceNode = SurfaceNode> = TreeOptions<N> &
   Readonly<{
     maxPatches?: number
+  }>
+
+export type PatchTreeOptions<N extends SurfaceNode = SurfaceNode> = TreeSessionOptions<N> &
+  Readonly<{
+    /** Opt into frozen, structurally shared snapshots for sequential updates. */
+    immutable?: boolean
   }>
 
 type ResolvedTreeOptions<N extends SurfaceNode> = {
@@ -116,7 +122,7 @@ function freezePayload(value: object): boolean {
   return true
 }
 
-type Ownership = { shareable: boolean }
+type Ownership = { readonly immutable: boolean }
 function detach<T extends { children?: readonly SurfaceNode[] }>(source: T, ownership: Ownership): T {
   const copy = { ...source }
   for (const key of Object.keys(copy) as (keyof T)[]) {
@@ -124,7 +130,7 @@ function detach<T extends { children?: readonly SurfaceNode[] }>(source: T, owne
     const value = copy[key]
     if (value !== null && (typeof value === "object" || typeof value === "function" || typeof value === "symbol")) {
       const detached = structuredClone(value)
-      if (!freezePayload(detached as object)) ownership.shareable = false
+      if (ownership.immutable && !freezePayload(detached as object)) throw new TypeError("Mutable payload")
       copy[key] = detached
     }
   }
@@ -168,10 +174,10 @@ function seal(node: SurfaceNode) {
 
 type Store<N extends SurfaceNode> = Ownership & { root: SurfaceTree<N>; index: Index<N> }
 function initialize<N extends SurfaceNode>(
-  root: SurfaceTree<N>, options: ResolvedTreeOptions<N>,
+  root: SurfaceTree<N>, options: ResolvedTreeOptions<N>, immutable: boolean,
 ): Store<N> | null {
   if (!isValidRoot(root)) return null
-  const ownership = { shareable: true }
+  const ownership = { immutable }
   const copy = detach(root, ownership)
   if (!isValidRoot(copy) || copy.children.length > options.maxNodes) return null
   const index: Index<N> = new Map()
@@ -186,25 +192,28 @@ function initialize<N extends SurfaceNode>(
     if (!next) return null
     children.push(next)
   }
-  for (const { node } of index.values()) seal(node)
+  if (immutable) for (const { node } of index.values()) seal(node)
   if (options.validateNode) {
     for (const { node } of index.values()) if (!options.validateNode(node)) return null
   }
-  copy.children = Object.freeze(children)
-  return { root: Object.freeze(copy), index, shareable: ownership.shareable }
+  copy.children = children
+  if (immutable) {
+    Object.freeze(children)
+    Object.freeze(copy)
+  }
+  return { root: copy, index, immutable }
 }
 
 /** No writes reach the live index until every operation and schema check passes. */
 function transact<N extends SurfaceNode>(
   store: Store<N>, patches: readonly SurfacePatch<N>[], options: ResolvedTreeOptions<N>,
-  persistent: boolean,
 ): number | null {
   if (!Array.isArray(patches)) return null
   const count = patches.length
   if (count > options.maxPatches) return null
   let { root } = store
   let size = store.index.size
-  const ownership = { shareable: store.shareable }
+  const { immutable } = store
   const changes = new Map<string, Entry<N> | null>()
   const lookup = (id: string) => changes.has(id) ? changes.get(id) : store.index.get(id)
   for (let i = 0; i < count; i++) {
@@ -238,16 +247,16 @@ function transact<N extends SurfaceNode>(
       children.splice(index, 1)
     } else {
       const added: Entry<N>[] = []
-      const next = admit(patch.node, parent, index, (entry?.depth ?? 0) + 1, root.id, options, ownership, (inserted) => {
+      const next = admit(patch.node, parent, index, (entry?.depth ?? 0) + 1, root.id, options, store, (inserted) => {
         if (size >= options.maxNodes || lookup(inserted.node.id)) return false
         size++
         changes.set(inserted.node.id, inserted)
         added.push(inserted)
         return true
       })
-      if (!next || (persistent && !ownership.shareable)) return null
+      if (!next) return null
       if (op === "replace" && next.id !== children[index].id) return null
-      for (const item of added) seal(item.node)
+      if (immutable) for (const item of added) seal(item.node)
       if (options.validateNode) {
         for (const item of added) if (!options.validateNode(item.node)) return null
       }
@@ -263,14 +272,19 @@ function transact<N extends SurfaceNode>(
     // Copy only the path back to the root. Defer ancestor schema checks so a
     // remove + insert may temporarily violate a nonempty-group constraint.
     while (entry) {
-      const node = Object.freeze({ ...entry.node, children: Object.freeze(children) })
+      const node = { ...entry.node, children }
+      if (immutable) seal(node)
       changes.set(node.id, { ...entry, node })
       const above = entry.parent === root.id ? undefined : lookup(entry.parent)
       children = (above?.node ?? root).children!.slice() as N[]
       children[entry.index] = node
       entry = above
     }
-    root = Object.freeze({ ...root, children: Object.freeze(children) })
+    root = { ...root, children }
+    if (immutable) {
+      Object.freeze(children)
+      Object.freeze(root)
+    }
   }
   if (options.validateNode) {
     for (const entry of changes.values()) {
@@ -282,7 +296,6 @@ function transact<N extends SurfaceNode>(
     else store.index.delete(id)
   }
   store.root = root
-  store.shareable = ownership.shareable
   return changes.size
 }
 
@@ -295,13 +308,13 @@ export type TreeSession<N extends SurfaceNode> = {
 }
 
 export function createTreeSession<N extends SurfaceNode>(
-  root: SurfaceTree<N>, options?: PatchTreeOptions<N>,
+  root: SurfaceTree<N>, options?: TreeSessionOptions<N>,
 ): TreeSession<N> | null {
   try {
     const limits = resolveOptions(options)
     if (!limits) return null
-    const store = initialize(root, limits)
-    if (!store?.shareable) return null
+    const store = initialize(root, limits, true)
+    if (!store) return null
     let busy = false, commits = 0, rejected = 0, lastChangedEntries = 0
     return {
       get size() { return store.index.size },
@@ -312,7 +325,7 @@ export function createTreeSession<N extends SurfaceNode>(
         if (busy) return null
         busy = true
         try {
-          const changed = transact(store, patches, limits, true)
+          const changed = transact(store, patches, limits)
           if (changed !== null) {
             commits++
             lastChangedEntries = changed
@@ -342,16 +355,17 @@ export function patchTree<N extends SurfaceNode>(
   try {
     const limits = resolveOptions(options)
     if (!limits || !Array.isArray(patches) || patches.length > limits.maxPatches) return null
-    const cached = !limits.validateNode && indexes.get(root)
+    const immutable = options?.immutable === true
+    const cached = immutable && !limits.validateNode && indexes.get(root)
     let store: Store<N> | null
     if (cached && cached.maxDepth === limits.maxDepth && cached.maxNodes === limits.maxNodes) {
       indexes.delete(root)
       store = cached.store as Store<N>
     } else {
-      store = initialize(root, limits)
+      store = initialize(root, limits, immutable)
     }
-    if (!store || transact(store, patches, limits, false) === null) return null
-    if (store.shareable && !limits.validateNode) {
+    if (!store || transact(store, patches, limits) === null) return null
+    if (immutable && !limits.validateNode) {
       indexes.set(store.root, { store, maxNodes: limits.maxNodes, maxDepth: limits.maxDepth })
     }
     return store.root
