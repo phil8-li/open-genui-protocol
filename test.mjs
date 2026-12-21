@@ -1,3 +1,4 @@
+import { createSyntheticDom } from "./fixtures/dom.mjs"
 import test from "node:test"
 import assert from "node:assert/strict"
 import {
@@ -5,6 +6,13 @@ import {
   SurfaceError,
   apply,
   createDraftScope,
+  announce,
+  createHistoryBuffer,
+  createSelector,
+  createTreeSession,
+  decodeSurfaceEventBatch,
+  disposeKeyed,
+  encodeSurfaceEventBatch,
   render,
   renderKeyed,
   renderText,
@@ -32,121 +40,6 @@ const update = (patch, baseRevision = 0) => ({
   data: { surfaceId: "card", baseRevision, nextRevision: baseRevision + 1, patch },
 })
 const remove = { op: "remove", nodeId: "rain" }
-
-/**
- * Minimal browser-accurate synthetic DOM (zero external deps).
- * Crucially blurs `doc.activeElement` whenever the focused node (or an ancestor)
- * is removed or moved via `removeChild`, `insertBefore`, or `replaceChildren`.
- */
-function createSyntheticDom() {
-  const doc = {
-    activeElement: null,
-    createElement(tagName) {
-      return createElement(tagName)
-    },
-  }
-
-  function contains(ancestor, descendant) {
-    let cur = descendant
-    while (cur) {
-      if (cur === ancestor) return true
-      cur = cur.parentNode
-    }
-    return false
-  }
-
-  function blurIfInside(node) {
-    if (doc.activeElement && contains(node, doc.activeElement)) {
-      doc.activeElement = null
-    }
-  }
-
-  function createElement(tagName) {
-    const attrs = new Map()
-    const listeners = new Map()
-    const el = {
-      tagName: tagName.toUpperCase(),
-      ownerDocument: doc,
-      parentNode: null,
-      children: [],
-      textContent: "",
-      type: "",
-      value: "",
-      placeholder: "",
-      disabled: false,
-      onclick: null,
-      oninput: null,
-      setAttribute(name, value) {
-        attrs.set(name, String(value))
-      },
-      getAttribute(name) {
-        return attrs.has(name) ? attrs.get(name) : null
-      },
-      addEventListener(type, fn) {
-        if (!listeners.has(type)) listeners.set(type, new Set())
-        listeners.get(type).add(fn)
-      },
-      dispatchEvent(type) {
-        if (type === "input" && typeof el.oninput === "function") el.oninput({ target: el })
-        const set = listeners.get(type)
-        if (set) {
-          for (const fn of set) fn({ target: el })
-        }
-      },
-      focus() {
-        doc.activeElement = el
-      },
-      blur() {
-        if (doc.activeElement === el) doc.activeElement = null
-      },
-      appendChild(child) {
-        return el.insertBefore(child, null)
-      },
-      removeChild(child) {
-        const idx = el.children.indexOf(child)
-        if (idx < 0) throw new Error("Node not found")
-        blurIfInside(child)
-        el.children.splice(idx, 1)
-        child.parentNode = null
-        return child
-      },
-      insertBefore(child, refNode) {
-        if (child.parentNode) {
-          // Moving an already-attached element in a real DOM drops focus inside it.
-          blurIfInside(child)
-          const oldIdx = child.parentNode.children.indexOf(child)
-          if (oldIdx >= 0) child.parentNode.children.splice(oldIdx, 1)
-        }
-        child.parentNode = el
-        if (refNode == null) {
-          el.children.push(child)
-        } else {
-          const refIdx = el.children.indexOf(refNode)
-          if (refIdx < 0) throw new Error("Reference node not found")
-          el.children.splice(refIdx, 0, child)
-        }
-        return child
-      },
-      replaceChildren(...nodes) {
-        for (const existing of [...el.children]) {
-          el.removeChild(existing)
-        }
-        for (const next of nodes) {
-          el.appendChild(next)
-        }
-      },
-      queryByNodeId(id) {
-        return el.children.find((child) => child.getAttribute("data-node-id") === id)
-      },
-      queryAlert() {
-        return el.children.find((child) => child.getAttribute("role") === "alert")
-      },
-    }
-    return el
-  }
-
-  return { doc, root: createElement("main") }
-}
 
 // ---------------------------------------------------------------------------
 // Existing baseline tests (preserved for 100% backward compatibility)
@@ -1164,4 +1057,312 @@ test("P2: replay captures snapshots per revision and reconnect from any snapshot
     () => replay([]),
     (err) => err instanceof SurfaceError && err.code === "invalid_start",
   )
+})
+
+// Indexed tree snapshots and atomic rollback.
+const leaf = (id, text = "") => ({ type: "text", id, text })
+const replace = (node) => ({ op: "replace", nodeId: node.id, node })
+const group = (id, ...children) => ({ type: "group", id, children })
+
+test("path copying shares only immutable snapshots; host roots and patch payloads remain isolated", () => {
+  const root = { id: "r", children: [group("g", leaf("a")), { ...leaf("b"), metadata: { tags: [1] } }] }
+  const first = patchTree(root, [])
+  const inserted = { ...leaf("a", "new"), nested: { list: ["value"] } }
+  const next = patchTree(first, [replace(inserted)])
+  assert.notEqual(next, first)
+  assert.notEqual(next.children[0], first.children[0])
+  assert.equal(next.children[1], first.children[1])
+  root.children[1].metadata.tags.push(2)
+  inserted.nested.list.length = 0
+  assert.deepEqual(next.children[1].metadata.tags, [1])
+  assert.deepEqual(next.children[0].children[0].nested.list, ["value"])
+  assert.throws(() => next.children[1].metadata.tags.push(3), TypeError)
+  assert.equal(first.children[0].children[0].text, "")
+  const branch = patchTree(first, [{ op: "remove", nodeId: "a" }])
+  assert.equal(branch.children[0].children.length, 0)
+  assert.equal(next.children[0].children.length, 1)
+  assert.equal(patchTree(next, [], { maxNodes: 2 }), null)
+  assert.equal(patchTree(next, [], { maxDepth: 1 }), null)
+  assert.equal(patchTree(next, [], { validateNode: (node) => node.id !== "b" }), null)
+  assert.equal(patchTree(next, [{ op: "remove", nodeId: "x" }]), null)
+  assert.deepEqual(patchTree(next, []), next)
+})
+
+test("session rolls back multi-op overlays, shifted siblings, validators, and reentrant attempts", () => {
+  const root = { id: "r", children: [group("g", leaf("a"), leaf("b")), leaf("c")] }
+  let session
+  const options = { maxNodes: 6, validateNode(node) {
+    if (node.text === "throw") throw Error("stop")
+    if (node.text === "reenter") {
+      assert.equal(session.apply([{ op: "remove", nodeId: "c" }]), null)
+      assert.equal(session.getNode("a").text, "")
+    }
+    return node.type !== "group" || node.children.length > 0
+  } }
+  session = createTreeSession(root, options)
+  const original = session.snapshot()
+  const before = structuredClone(root)
+  const changed = [
+    { op: "insert", parentId: "g", index: 0, node: leaf("z") },
+    { op: "remove", nodeId: "b" },
+    replace(group("a", leaf("b"))),
+    replace(leaf("b", "now nested")),
+  ]
+  for (const tail of [
+    { op: "remove", nodeId: "missing" },
+    { op: "replace", nodeId: "a", node: leaf("other") },
+    replace(group("a", leaf("c"))),
+    replace(leaf("c", "throw")),
+    replace(group("c", leaf("d"), leaf("e"))),
+    { op: "remove", nodeId: "b" },
+    replace({ ...leaf("c"), fn: () => {} }),
+  ]) {
+    assert.equal(session.apply([...changed, tail]), null)
+    assert.equal(session.snapshot(), original)
+    assert.deepEqual(session.snapshot(), before)
+    assert.equal(session.getNode("b"), original.children[0].children[1])
+    assert.equal(session.getNode("z"), undefined)
+    assert.equal(session.size, 4)
+    assert.deepEqual(root, before)
+  }
+  const next = session.apply([...changed, replace(leaf("c", "reenter"))])
+  assert.equal(session.getNode("b").text, "now nested")
+  assert.equal(session.size, 5)
+  assert.equal(session.stats().commits, 1)
+  assert.equal(session.stats().rejected, 7)
+  for (const [id, node] of nodeMap(next, { maxNodes: 6 })) assert.equal(session.getNode(id), node)
+  assert.deepEqual(root, before)
+  assert.deepEqual(original, before)
+})
+
+test("10k, 50k and 100k nodes: one leaf replacement touches two index entries", () => {
+  for (const count of [10_000, 50_000, 100_000]) {
+    const root = { id: "r", children: Array.from({ length: count / 100 }, (_, i) =>
+      group(`g${i}`, ...Array.from({ length: 99 }, (_, j) => leaf(`${i}:${j}`)))) }
+    let calls = 0
+    const session = createTreeSession(root, { maxNodes: count, validateNode() { calls++; return true } })
+    assert.equal(session.size, count)
+    assert.equal(calls, count)
+    const untouched = session.getNode("g1")
+    for (let i = 0; i < 200; i++) {
+      assert.ok(session.apply([replace(leaf("0:0", `${i}`))]))
+      assert.equal(session.getNode("g1"), untouched)
+      assert.equal(session.stats().lastChangedEntries, 2)
+    }
+    assert.ok(calls <= count + 600)
+    assert.equal(session.getNode("0:0").text, "199")
+    assert.equal(root.children[0].children[0].text, "")
+  }
+})
+
+test("iterative 50k-deep admission and updates avoid recursion", () => {
+  const n = 50_000
+  let child = leaf("end")
+  for (let i = 1; i < n; i++) child = group(`g${i}`, child)
+  const root = { id: "root", children: [child] }
+  assert.equal(createTreeSession(root), null)
+  const options = { maxNodes: n, maxDepth: n }
+  const session = createTreeSession(root, options)
+  assert.equal(session.size, n)
+  const next = session.apply([replace(leaf("end", "new"))])
+  assert.equal(session.stats().lastChangedEntries, n)
+  assert.equal(nodeMap(next, options).get("end").text, "new")
+  assert.equal(nodeMap(root, options).get("end").text, "")
+})
+
+test("JSON byte counts match UTF-8 JSON, including escaping, aliases, lone surrogates and __proto__", () => {
+  const shared = JSON.parse('{"__proto__":{"safe":true}}')
+  const text = '"\\\n\v🦊\ud800a\udc00' + Array.from({ length: 65536 }, (_, i) => String.fromCharCode(i)).join("")
+  const event = { type: "surface.started", data: { surfaceId: "s", revision: -0,
+    root: { ["\n鍵"]: text, extra: [shared, shared, true, false, null, -0, 1e-9, 5e25, [], {}] } } }
+  const wire = JSON.stringify(event)
+  const bytes = Buffer.byteLength(wire)
+  const parsed = parseSurfaceEventResult(event, { maxBytes: bytes })
+  assert.equal(parsed.byteLength, bytes)
+  assert.deepEqual(parsed.event, JSON.parse(wire))
+  assert.notEqual(parsed.event.data.root.extra[0], parsed.event.data.root.extra[1])
+  assert.equal(parseSurfaceEvent(event, { maxBytes: bytes - 1 }), null)
+  assert.equal(isNodeId("a".repeat(1_000_000)), false)
+  assert.equal(isNodeId("a\n"), false)
+  const { proxy, revoke } = Proxy.revocable({}, {})
+  revoke()
+  assert.equal(parseSurfaceEvent(proxy), null)
+  assert.equal(isJsonValue(proxy), false)
+})
+
+test("compact codec round trips tags, transitions and surface switches; rejects malformed frames", () => {
+  const ops = [{ ...remove, transition: "none" }, { ...replace(leaf("x")), transition: "slide" },
+    { op: "insert", parentId: "card", index: 0, node: leaf("y"), transition: "morph" }]
+  const events = [...checkoutEvents, update(ops), ...checkoutFailedEvents]
+  const wire = encodeSurfaceEventBatch(events)
+  assert.ok(wire.length < JSON.stringify(events).length)
+  assert.deepEqual(decodeSurfaceEventBatch(wire), events)
+  assert.deepEqual(decodeSurfaceEventBatch(encodeSurfaceEventBatch([])), [])
+  assert.equal(encodeSurfaceEventBatch([update([{ ...remove, transition: "bad" }])]), null)
+  assert.equal(encodeSurfaceEventBatch(Array(4097).fill(finish)), null)
+  for (const bad of ["x", "{}", "[2]", "[1,[2,null,0]]", '[1,[2,"s",0,1]]',
+    '[1,[1,"s",0,[[2,"a","bad"]]]]', '[1,[1,"s",0,[[0,"x"]]]]',
+    '[1,[2,"s",0],[1,null,0,[[3,"x"]]]]', '[1,[3,"s",0,{}]]', '[1,[0,"s",0,null]]']) {
+    assert.equal(decodeSurfaceEventBatch(bad), null)
+  }
+})
+
+test("ring history wraps, jumps to latest terminal revision and truncates discarded branches", () => {
+  const { snapshots } = replay(checkoutEvents)
+  const history = createHistoryBuffer({ maxSnapshots: 3 })
+  assert.equal(history.current(), undefined)
+  for (const state of snapshots) history.push(state)
+  assert.equal(history.size, 3)
+  assert.deepEqual(history.snapshots(), snapshots.slice(1))
+  assert.equal(history.jumpToRevision(0), undefined)
+  assert.equal(history.back(), snapshots[2])
+  assert.equal(history.back(), snapshots[1])
+  assert.equal(history.back(), undefined)
+  assert.equal(history.forward(), snapshots[2])
+  assert.equal(history.jumpToRevision(2), snapshots[3])
+  history.back()
+  const alternate = { ...snapshots[2], revision: 3 }
+  history.push(alternate)
+  assert.equal(history.forward(), undefined)
+  assert.equal(history.jumpToRevision(2), snapshots[2])
+  assert.equal(history.forward(), alternate)
+  assert.equal(replay(checkoutEvents, { maxSnapshots: 1 }).snapshots.length, 1)
+  assert.throws(() => replay(checkoutEvents, { maxSnapshots: 0 }), RangeError)
+  const ring = createHistoryBuffer({ maxSnapshots: 10 })
+  for (let i = 0; i < 100_000; i++) ring.push({ ...snapshots[0], revision: i })
+  assert.equal(ring.size, 10)
+  assert.equal(ring.jumpToRevision(99_989), undefined)
+  assert.equal(ring.jumpToRevision(99_990).revision, 99_990)
+})
+
+test("selector only recomputes on declared item or status changes", () => {
+  const { snapshots } = replay(checkoutEvents)
+  let calls = 0
+  const price = createSelector((s) => { calls++; return s.items[1].text }, ["price"])
+  assert.notEqual(price(snapshots[0]), price(snapshots[1]))
+  price(snapshots[1]); price(snapshots[2])
+  assert.equal(calls, 2)
+  price(snapshots[3])
+  assert.equal(calls, 3)
+  const revision = createSelector((s) => s.revision)
+  assert.equal(revision(snapshots[1]), 1)
+  assert.equal(revision(snapshots[2]), 2)
+})
+
+test("transition hints, polite announcements, draft clears and skipped keyed revisions", () => {
+  const { root, doc } = createSyntheticDom()
+  const region = doc.createElement("div")
+  announce(region, "<b>Price changed</b>")
+  assert.equal(region.getAttribute("aria-live"), "polite")
+  assert.equal(region.textContent, "<b>Price changed</b>")
+  const drafts = new Map([["delivery-note", "private"]])
+  const start = apply(undefined, checkoutEvents[0])
+  renderKeyed(root, start, { drafts })
+  const first = root.children[0]
+  first.setAttribute = () => { throw Error("unchanged heading was rewritten") }
+  const input = root.queryByNodeId("delivery-note").children[1]
+  input.focus()
+  drafts.clear()
+  const event = structuredClone(checkoutEvents[1])
+  event.data.patch[0].transition = "fade"
+  event.data.patch[0].node.transition = "slide"
+  const next = apply(start, event)
+  renderKeyed(root, next, { drafts })
+  assert.equal(root.children[1].getAttribute("data-transition"), "fade")
+  assert.equal(input.value, "private")
+  input.blur()
+  const noHint = structuredClone(checkoutEvents[1])
+  Object.assign(noHint.data, { baseRevision: 1, nextRevision: 2 })
+  renderKeyed(root, apply(next, noHint), { drafts })
+  assert.equal(input.value, "")
+  assert.equal(root.children[1].getAttribute("data-transition"), null)
+  event.data.patch[0].node.transition = "unsafe"
+  assert.throws(() => apply(start, event), { code: "invalid_item" })
+  const other = createSyntheticDom().root
+  renderKeyed(other, start)
+  renderKeyed(other, apply(next, noHint))
+  assert.equal(other.children[1].textContent, next.items[1].text)
+})
+
+test("100,000 focused mount/unmount cycles release every input and button handler", () => {
+  const { root, doc } = createSyntheticDom()
+  const { snapshots, final } = replay(checkoutEvents)
+  const opts = { onSelect: () => {}, onDraft: () => {}, drafts: new Map() }
+  const empty = { ...final, items: [] }
+  for (let i = 0; i < 100_000; i++) {
+    renderKeyed(root, snapshots[0], opts)
+    const input = root.children[2].children[1]
+    assert.equal(input.listenerCount("input"), 1)
+    input.focus()
+    input.value = "edited"
+    input.dispatchEvent("input")
+    renderKeyed(root, snapshots[1], opts)
+    assert.equal(doc.activeElement, input)
+    assert.equal(input.value, "edited")
+    renderKeyed(root, final, opts)
+    const button = root.children.at(-1)
+    assert.equal(typeof button.onclick, "function")
+    if (i % 2 === 0) disposeKeyed(root)
+    renderKeyed(root, empty)
+    assert.equal(input.listenerCount("input"), 0)
+    assert.equal(button.onclick, null)
+    input.value = "stale"
+    input.dispatchEvent("input")
+    assert.equal(opts.drafts.get("delivery-note"), "edited")
+  }
+})
+
+test("1,000 simultaneous surfaces never share drafts or sessions", () => {
+  const scope = createDraftScope()
+  const sessions = Array.from({ length: 1000 }, (_, i) => {
+    const id = `surface:${i}`
+    scope.forSurface(id).set("note", String(i))
+    return createTreeSession({ id, children: [leaf("price")] })
+  })
+  for (let i = 0; i < sessions.length; i++) {
+    const session = sessions[i]
+    const id = session.snapshot().id
+    assert.equal(scope.forSurface(id).get("note"), String(i))
+    assert.ok(session.apply([replace(leaf("price", `${i}`))]))
+    scope.clear(id)
+    assert.equal(scope.forSurface(id).size, 0)
+  }
+  sessions.forEach((session, i) => assert.equal(session.getNode("price").text, `${i}`))
+})
+
+test("admission bounds alias expansion and protects the index before invoking validators", () => {
+  let shared = { ok: true }
+  for (let i = 0; i < 45; i++) shared = [shared, shared]
+  assert.ok(isJsonValue(shared))
+  const ev = { type: "surface.started", data: { surfaceId: "s", revision: 0, root: { shared } } }
+  assert.equal(parseSurfaceEventResult(ev, { maxBytes: 2048 }).code, "event_too_large")
+  const root = { id: "r", children: [group("g", leaf("a"))] }
+  const session = createTreeSession(root, { validateNode(node) {
+    if (node.children) assert.throws(() => { node.children[0].id = "renamed" }, TypeError)
+    return true
+  } })
+  let reads = 0
+  assert.equal(session.apply([{ op: "replace", get nodeId() { return reads++ ? "b" : "a" }, node: leaf("b") }]), null)
+  assert.deepEqual(session.snapshot(), root)
+  assert.equal(session.getNode("a").id, "a")
+  assert.equal(session.getNode("b"), undefined)
+  assert.equal(session.apply([replace(group("g", leaf("c")))]).children[0].children[0].id, "c")
+})
+
+test("external removal and fallback re-render detach stale handlers", () => {
+  const { root, doc } = createSyntheticDom()
+  const { snapshots, final } = replay(checkoutEvents)
+  renderKeyed(root, snapshots[0])
+  const input = root.children[2].children[1]
+  root.replaceChildren(...root.children.map(() => doc.createElement("p")))
+  renderKeyed(root, snapshots[1])
+  assert.equal(input.listenerCount("input"), 0)
+  const fallback = { ownerDocument: doc, replaceChildren(...nodes) { this.nodes = nodes } }
+  renderKeyed(fallback, final, { onSelect() {} })
+  const old = fallback.nodes
+  renderKeyed(fallback, snapshots[0])
+  assert.equal(old.at(-1).onclick, null)
+  assert.equal(old[3].children[1].listenerCount("input"), 0)
+  disposeKeyed(fallback)
+  assert.equal(fallback.nodes[2].children[1].listenerCount("input"), 0)
 })

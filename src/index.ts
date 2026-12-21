@@ -707,13 +707,15 @@ function renderDelta(root: HTMLElement, mount: Mount, state: State, options: Ren
       mount.state.id !== state.id || mount.state.status !== "streaming" || state.status !== "streaming" ||
       prior.onDraft !== options.onDraft || prior.drafts !== options.drafts ||
       prior.draftKey !== options.draftKey || root.children.length !== mount.elements.length) return false
-  for (const i of layout.dirty) if (root.children[i] !== mount.elements[i]) return false
+  // Detect external removals/reorders, even a replaceChildren of equal size.
+  // Only compare references; do not read or rewrite attributes on clean nodes.
+  for (let i = 0; i < mount.elements.length; i++) if (root.children[i] !== mount.elements[i]) return false
   for (const i of mount.fields) {
     // Draft maps are host-mutable. An unfocused field may also need a deferred
     // server value after blur, even if its Item reference has not changed.
     const element = mount.elements[i]
     const binding = fieldBindings.get(element)
-    if (!binding || root.children[i] !== element) return false
+    if (!binding) return false
     if (root.ownerDocument.activeElement === binding.inputEl) continue
     const item = state.items[i] as FieldItem
     const draft = options.drafts?.get(binding.draftKey(state.id, item.id))

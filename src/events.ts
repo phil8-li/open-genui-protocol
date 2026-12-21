@@ -118,13 +118,19 @@ function checkJsonValue(value: unknown, maxDepth: number, maxVisits: number, out
   type Frame = { source: object; copy: object | undefined; depth: number }
   const stack: Frame[] = [{ source: value, copy: out?.value, depth: 0 }]
   const ancestors = new Set<object>()
+  // Shared subgraphs may expand exponentially. Validation-only callers can
+  // reuse completed visits at the same or a stricter depth. Parsing instead
+  // counts the expanded data against its byte/visit budget.
+  const checked = out ? undefined : new WeakMap<object, number>()
   let visits = 1, bytes = 0
   while (stack.length) {
     const { source, copy, depth } = stack.pop()!
     if (depth < 0) {
       ancestors.delete(source)
+      checked?.set(source, -depth - 1)
       continue
     }
+    if (checked && (checked.get(source) ?? -1) >= depth) continue
     if (ancestors.has(source) || Object.getOwnPropertySymbols(source).length) return "invalid"
     const array = Array.isArray(source)
     if (array ? Object.getPrototypeOf(source) !== Array.prototype : !isPlainObject(source)) return "invalid"
@@ -140,7 +146,10 @@ function checkJsonValue(value: unknown, maxDepth: number, maxVisits: number, out
       const key = array ? i : names[i]
       const desc = Object.getOwnPropertyDescriptor(source, key)
       if (!desc?.enumerable || !Object.hasOwn(desc, "value")) return "invalid"
-      if (copy && typeof key === "string") bytes += quotedBytes(key) + 1
+      if (copy && typeof key === "string") {
+        if (key.length > maxVisits) return "too_large"
+        bytes += quotedBytes(key) + 1
+      }
       let child = desc.value
       if (child === null) bytes += 4
       else if (typeof child === "string") {
@@ -157,7 +166,7 @@ function checkJsonValue(value: unknown, maxDepth: number, maxVisits: number, out
         if (!entered) {
           entered = true
           ancestors.add(source)
-          stack.push({ source, copy, depth: -1 })
+          stack.push({ source, copy, depth: -depth - 1 })
         }
         const nested = !copy ? undefined : Array.isArray(child) ? [] : {}
         stack.push({ source: child, copy: nested, depth: depth + 1 })
@@ -198,9 +207,11 @@ function patchValid(value: unknown): boolean {
   if (!isPlainObject(value)) return false
   const hint = Object.hasOwn(value, "transition")
   if (hint && !isTransition(value.transition)) return false
-  if (value.op === "remove") return hasExactKeys(value, hint ? ["op", "nodeId", "transition"] : ["op", "nodeId"]) && isNodeId(value.nodeId)
+  if (value.op === "remove")
+    return isNodeId(value.nodeId) && hasExactKeys(value, hint ? ["op", "nodeId", "transition"] : ["op", "nodeId"])
   if (value.op === "replace")
-    return hasExactKeys(value, hint ? ["op", "nodeId", "node", "transition"] : ["op", "nodeId", "node"]) && isNodeId(value.nodeId) && isPlainObject(value.node)
+    return isNodeId(value.nodeId) && isPlainObject(value.node) &&
+      hasExactKeys(value, hint ? ["op", "nodeId", "node", "transition"] : ["op", "nodeId", "node"])
   return (
     value.op === "insert" &&
     hasExactKeys(value, hint ? ["op", "parentId", "index", "node", "transition"] : ["op", "parentId", "index", "node"]) &&
@@ -248,7 +259,9 @@ export function parseSurfaceEventResult(
   const value = snapshot.value
   let jsonStatus: JsonCheckStatus
   try {
-    if (!isPlainObject(raw) || !hasExactKeys(raw, ["type", "data"])) return { ok: false, code: "invalid_event", message: "Invalid event envelope" }
+    if (!isPlainObject(raw) || !hasExactKeys(raw, ["type", "data"])) {
+      return { ok: false, code: "invalid_event", message: "Invalid event envelope" }
+    }
     jsonStatus = checkJsonValue(raw, maxDepth, Math.max(1024, maxBytes), snapshot)
   } catch {
     jsonStatus = "invalid"

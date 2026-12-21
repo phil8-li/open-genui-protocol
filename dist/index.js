@@ -537,7 +537,9 @@ function renderDelta(root, mount, state, options) {
         prior.onDraft !== options.onDraft || prior.drafts !== options.drafts ||
         prior.draftKey !== options.draftKey || root.children.length !== mount.elements.length)
         return false;
-    for (const i of layout.dirty)
+    // Detect external removals/reorders, even a replaceChildren of equal size.
+    // Only compare references; do not read or rewrite attributes on clean nodes.
+    for (let i = 0; i < mount.elements.length; i++)
         if (root.children[i] !== mount.elements[i])
             return false;
     for (const i of mount.fields) {
@@ -545,7 +547,7 @@ function renderDelta(root, mount, state, options) {
         // server value after blur, even if its Item reference has not changed.
         const element = mount.elements[i];
         const binding = fieldBindings.get(element);
-        if (!binding || root.children[i] !== element)
+        if (!binding)
             return false;
         if (root.ownerDocument.activeElement === binding.inputEl)
             continue;

@@ -147,7 +147,7 @@ function admit<N extends SurfaceNode>(
     if (!validNode(copy, rootId)) return null
     const children = copy.children as readonly N[] | undefined
     if (children) {
-      if (children.length > options.maxNodes) return null
+      if (children.length + stack.length >= options.maxNodes) return null
       const output: N[] = []
       copy.children = output
       for (let i = children.length - 1; i >= 0; i--) {
@@ -160,10 +160,10 @@ function admit<N extends SurfaceNode>(
   return result[0]
 }
 
-function seal<N extends SurfaceNode>(node: N, options: ResolvedTreeOptions<N>): boolean {
+// Seal all descendants before exposing the first parent to a schema hook.
+function seal(node: SurfaceNode) {
   if (node.children) Object.freeze(node.children)
   Object.freeze(node)
-  return !options.validateNode || options.validateNode(node)
 }
 
 type Store<N extends SurfaceNode> = Ownership & { root: SurfaceTree<N>; index: Index<N> }
@@ -181,13 +181,14 @@ function initialize<N extends SurfaceNode>(
     return true
   }
   const children: N[] = []
-  for (const node of copy.children) {
-    const next = admit(node, copy.id, children.length, 1, copy.id, options, ownership, register)
+  for (let i = 0, count = copy.children.length; i < count; i++) {
+    const next = admit(copy.children[i], copy.id, i, 1, copy.id, options, ownership, register)
     if (!next) return null
     children.push(next)
   }
-  for (const { node } of index.values()) {
-    if (!seal(node, options)) return null
+  for (const { node } of index.values()) seal(node)
+  if (options.validateNode) {
+    for (const { node } of index.values()) if (!options.validateNode(node)) return null
   }
   copy.children = Object.freeze(children)
   return { root: Object.freeze(copy), index, shareable: ownership.shareable }
@@ -198,13 +199,16 @@ function transact<N extends SurfaceNode>(
   store: Store<N>, patches: readonly SurfacePatch<N>[], options: ResolvedTreeOptions<N>,
   persistent: boolean,
 ): number | null {
-  if (!Array.isArray(patches) || patches.length > options.maxPatches) return null
+  if (!Array.isArray(patches)) return null
+  const count = patches.length
+  if (count > options.maxPatches) return null
   let { root } = store
   let size = store.index.size
   const ownership = { shareable: store.shareable }
   const changes = new Map<string, Entry<N> | null>()
   const lookup = (id: string) => changes.has(id) ? changes.get(id) : store.index.get(id)
-  for (const patch of patches as readonly SurfacePatch<N>[]) {
+  for (let i = 0; i < count; i++) {
+    const patch: SurfacePatch<N> = patches[i]
     if (!isRecord(patch)) return null
     const { op, transition } = patch
     if (transition !== undefined && !isTransition(transition)) return null
@@ -215,7 +219,8 @@ function transact<N extends SurfaceNode>(
     } else if (op === "replace" || op === "remove") {
       const target = lookup(patch.nodeId)
       if (!target) return null
-      ;({ parent, index } = target)
+      parent = target.parent
+      index = target.index
       const removed: SurfaceNode[] = [target.node]
       while (removed.length) {
         const node = removed.pop()!
@@ -241,8 +246,11 @@ function transact<N extends SurfaceNode>(
         return true
       })
       if (!next || (persistent && !ownership.shareable)) return null
-      if (op === "replace" && next.id !== patch.nodeId) return null
-      for (const item of added) if (!seal(item.node, options)) return null
+      if (op === "replace" && next.id !== children[index].id) return null
+      for (const item of added) seal(item.node)
+      if (options.validateNode) {
+        for (const item of added) if (!options.validateNode(item.node)) return null
+      }
       children.splice(index, op === "replace" ? 1 : 0, next)
     }
     if (op !== "replace") {
