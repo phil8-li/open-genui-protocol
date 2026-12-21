@@ -1,5 +1,6 @@
-import { isNodeId, parseSurfaceEventResult, } from "./events.js";
+import { isNodeId, isTransition, parseSurfaceEventResult, } from "./events.js";
 export * from "./events.js";
+export { createTreeSession } from "./tree.js";
 export const GENUI_MAX_ITEMS = 128;
 export const GENUI_MAX_TEXT_LENGTH = 4096;
 export class SurfaceError extends Error {
@@ -37,19 +38,26 @@ function isPlainRecord(value) {
     const proto = Object.getPrototypeOf(value);
     return proto === Object.prototype || proto === null;
 }
-function parseItem(raw) {
+function parseItem(raw, transition) {
     if (!isPlainRecord(raw) || !isNodeId(raw.id) || typeof raw.type !== "string") {
         throw new SurfaceError("invalid_item", "Invalid item");
     }
+    if (raw.transition !== undefined && !isTransition(raw.transition)) {
+        throw new SurfaceError("invalid_item", "Invalid transition");
+    }
+    const hint = transition ?? raw.transition;
     if (raw.type === "heading" || raw.type === "text" || raw.type === "button") {
         const keys = Object.keys(raw);
-        if (keys.length !== 3 ||
+        if (keys.length !== (raw.transition === undefined ? 3 : 4) ||
             !Object.hasOwn(raw, "text") ||
             typeof raw.text !== "string" ||
             raw.text.length > GENUI_MAX_TEXT_LENGTH) {
             throw new SurfaceError("invalid_item", "Invalid item");
         }
-        return { id: raw.id, type: raw.type, text: raw.text };
+        const item = { id: raw.id, type: raw.type, text: raw.text };
+        if (hint !== undefined)
+            item.transition = hint;
+        return item;
     }
     if (raw.type === "field") {
         for (const key of Object.keys(raw)) {
@@ -57,6 +65,7 @@ function parseItem(raw) {
                 key !== "type" &&
                 key !== "label" &&
                 key !== "value" &&
+                key !== "transition" &&
                 key !== "placeholder") {
                 throw new SurfaceError("invalid_item", "Invalid field item");
             }
@@ -73,6 +82,8 @@ function parseItem(raw) {
             throw new SurfaceError("invalid_item", "Invalid field placeholder");
         }
         const field = { id: raw.id, type: "field", label: raw.label };
+        if (hint !== undefined)
+            field.transition = hint;
         if (raw.value !== undefined)
             field.value = raw.value;
         if (raw.placeholder !== undefined)
@@ -81,17 +92,19 @@ function parseItem(raw) {
     }
     throw new SurfaceError("invalid_item", `Unsupported item type: ${raw.type}`);
 }
-function checkItems(surfaceId, items) {
+const layouts = new WeakMap();
+function indexItems(surfaceId, items) {
     if (items.length > GENUI_MAX_ITEMS) {
         throw new SurfaceError("too_many_items", `Surface exceeds maximum of ${GENUI_MAX_ITEMS} items`);
     }
-    const seen = new Set([surfaceId]);
+    const positions = new Map();
     for (const entry of items) {
-        if (seen.has(entry.id)) {
+        if (entry.id === surfaceId || positions.has(entry.id)) {
             throw new SurfaceError("duplicate_id", `Duplicate node id: ${entry.id}`);
         }
-        seen.add(entry.id);
+        positions.set(entry.id, positions.size);
     }
+    return { token: Symbol(), positions };
 }
 /** Apply a complete event atomically. One root list per surface. */
 export function apply(previous, raw, options) {
@@ -110,8 +123,8 @@ export function apply(previous, raw, options) {
             (root.id !== undefined && root.id !== id)) {
             throw new SurfaceError("invalid_start", "Invalid start");
         }
-        const items = root.children.map(parseItem);
-        checkItems(id, items);
+        const items = root.children.map((raw) => parseItem(raw));
+        layouts.set(items, indexItems(id, items));
         return { id, revision: event.data.revision, status: "streaming", items };
     }
     if (!previous || previous.id !== id || previous.status !== "streaming") {
@@ -136,46 +149,127 @@ export function apply(previous, raw, options) {
     if (event.data.baseRevision !== previous.revision) {
         throw new SurfaceError("stale_revision", "Stale patch");
     }
-    const items = [...previous.items];
+    const items = previous.items.slice();
+    const prior = layouts.get(previous.items) ?? indexItems(id, items);
+    let layout = { positions: prior.positions, token: Symbol(), base: prior.token, dirty: [] };
     for (const op of event.data.patch) {
         if (op.op === "insert") {
             if (op.parentId !== id || op.index < 0 || op.index > items.length) {
                 throw new SurfaceError("out_of_range", "Invalid insertion");
             }
-            items.splice(op.index, 0, parseItem(op.node));
+            items.splice(op.index, 0, parseItem(op.node, op.transition));
+            layout = indexItems(id, items);
         }
         else {
-            const i = items.findIndex((x) => x.id === op.nodeId);
-            if (i < 0) {
+            const i = layout.positions.get(op.nodeId);
+            if (i === undefined) {
                 throw new SurfaceError("unknown_node", `Unknown node: ${op.nodeId}`);
             }
             if (op.op === "remove") {
                 items.splice(i, 1);
+                layout = indexItems(id, items);
             }
             else {
-                const nextItem = parseItem(op.node);
+                const nextItem = parseItem(op.node, op.transition);
                 if (nextItem.id !== op.nodeId) {
                     throw new SurfaceError("replacement_id_mismatch", `Replacement node id "${nextItem.id}" does not match target "${op.nodeId}"`);
                 }
+                if (items[i].type !== nextItem.type)
+                    layout.dirty = undefined;
+                layout.dirty?.push(i);
                 items[i] = nextItem;
             }
         }
-        checkItems(id, items);
     }
+    layouts.set(items, layout);
     return { ...previous, revision: event.data.nextRevision, items };
+}
+/** Pure state selector. Supply the complete set of item dependencies for
+ * cross-revision reuse; otherwise only repeated reads of one state are cached. */
+export function createSelector(selector, itemIds) {
+    const ids = itemIds?.slice();
+    let previous, result;
+    function item(state, id) {
+        const layout = layouts.get(state.items);
+        if (!layout)
+            return state.items.find((candidate) => candidate.id === id);
+        const i = layout.positions.get(id);
+        return i === undefined ? undefined : state.items[i];
+    }
+    return (state) => {
+        if (previous === state)
+            return result;
+        const last = previous;
+        if (!last || !ids || last.id !== state.id || last.status !== state.status || last.error !== state.error ||
+            ids.some((id) => item(last, id) !== item(state, id)))
+            result = selector(state);
+        previous = state;
+        return result;
+    };
+}
+/** A bounded single-surface timeline. A terminal event shares the revision of
+ * the preceding streaming state. Jump selects the latest matching entry. */
+export function createHistoryBuffer({ maxSnapshots = 128 } = {}) {
+    if (!Number.isSafeInteger(maxSnapshots) || maxSnapshots < 1)
+        throw new RangeError("Invalid maxSnapshots");
+    const slots = [];
+    const latest = new Map();
+    let first = 0, end = 0, cursor = -1;
+    const at = (position) => slots[position % maxSnapshots];
+    return {
+        get size() { return end - first; },
+        current: () => at(cursor),
+        back: () => cursor > first ? at(--cursor) : undefined,
+        forward: () => cursor + 1 < end ? at(++cursor) : undefined,
+        jumpToRevision(revision) {
+            const position = latest.get(revision);
+            if (position === undefined)
+                return undefined;
+            cursor = position;
+            return at(cursor);
+        },
+        snapshots: () => Array.from({ length: end - first }, (_, i) => at(first + i)),
+        push(state) {
+            const current = at(cursor);
+            if (current && (current.id !== state.id || current.revision > state.revision)) {
+                throw new RangeError("History requires one surface with nondecreasing revisions");
+            }
+            // A push after undo discards the abandoned branch and its references.
+            while (end > cursor + 1) {
+                end--;
+                latest.delete(at(end).revision);
+                slots[end % maxSnapshots] = undefined;
+            }
+            if (current)
+                latest.set(current.revision, cursor);
+            if (end - first === maxSnapshots) {
+                const revision = at(first).revision;
+                if (latest.get(revision) === first)
+                    latest.delete(revision);
+                first++;
+            }
+            cursor = end++;
+            slots[cursor % maxSnapshots] = state;
+            latest.set(state.revision, cursor);
+        },
+    };
 }
 /** Replay a sequence of surface events, capturing an immutable snapshot after each event. */
 export function replay(events, options) {
     let state = options?.initialState;
+    const history = options?.maxSnapshots === undefined ? undefined : createHistoryBuffer(options);
     const snapshots = [];
     for (const raw of events) {
         state = apply(state, raw, options);
-        snapshots.push(state);
+        if (history)
+            history.push(state);
+        else
+            snapshots.push(state);
     }
     if (!state) {
         throw new SurfaceError("invalid_start", "Cannot replay empty event sequence without initialState");
     }
-    return { snapshots, final: state };
+    return { snapshots: history?.snapshots() ?? snapshots, final: state };
 }
 function itemFallbackText(raw) {
     if (typeof raw.text === "string" && raw.text.length > 0)
@@ -259,6 +353,14 @@ function nodeRenderType(raw) {
     return "fallback";
 }
 function buildOrUpdateNode(doc, existing, rawNode, state, options) {
+    const element = reconcileNode(doc, existing, rawNode, state, options);
+    if (isTransition(rawNode.transition))
+        setAttr(element, "data-transition", rawNode.transition);
+    else if (existing && getAttr(element, "data-transition") !== null)
+        element.removeAttribute?.("data-transition");
+    return element;
+}
+function reconcileNode(doc, existing, rawNode, state, options) {
     const nodeId = typeof rawNode.id === "string" ? rawNode.id : "";
     const kind = nodeRenderType(rawNode);
     const draftKey = options.draftKey ?? defaultDraftKey;
@@ -310,14 +412,15 @@ function buildOrUpdateNode(doc, existing, rawNode, state, options) {
                 dirty: false,
                 labelEl,
                 inputEl,
+                onInput,
             };
-            const onInput = () => {
+            function onInput() {
                 createdBinding.dirty = true;
                 const currentKey = createdBinding.draftKey(createdBinding.surfaceId, createdBinding.nodeId);
                 createdBinding.drafts?.set(currentKey, inputEl.value);
                 createdBinding.onDraft?.(createdBinding.nodeId, inputEl.value);
-            };
-            if (typeof inputEl.addEventListener === "function") {
+            }
+            if (typeof inputEl.addEventListener === "function" && typeof inputEl.removeEventListener === "function") {
                 inputEl.addEventListener("input", onInput);
             }
             else {
@@ -379,6 +482,13 @@ function buildOrUpdateNode(doc, existing, rawNode, state, options) {
         fallback.textContent = fallbackText;
     return fallback;
 }
+/** Use a persistent, host-owned sibling region. Failures retain role=alert. */
+export function announce(region, message) {
+    setAttr(region, "aria-live", "polite");
+    setAttr(region, "aria-atomic", "true");
+    if (region.textContent !== message)
+        region.textContent = message;
+}
 function buildOrUpdateAlert(doc, existing, state) {
     const alertEl = existing ?? doc.createElement("div");
     setAttr(alertEl, "data-surface-alert", "true");
@@ -388,6 +498,73 @@ function buildOrUpdateAlert(doc, existing, state) {
         alertEl.textContent = message;
     return alertEl;
 }
+const mounts = new WeakMap();
+function release(element) {
+    const binding = fieldBindings.get(element);
+    if (binding) {
+        const { inputEl, onInput } = binding;
+        inputEl.removeEventListener?.("input", onInput);
+        if (inputEl.oninput === onInput)
+            inputEl.oninput = null;
+        fieldBindings.delete(element);
+    }
+    if (element.onclick)
+        element.onclick = null;
+}
+/** Disconnect handlers before the host discards or repurposes a container. */
+export function disposeKeyed(root) {
+    const mount = mounts.get(root);
+    if (!mount)
+        return;
+    for (const element of mount.elements)
+        release(element);
+    mounts.delete(root);
+}
+function remember(root, state, options, elements) {
+    const fields = [];
+    for (let i = 0; i < elements.length; i++)
+        if (fieldBindings.has(elements[i]))
+            fields.push(i);
+    mounts.set(root, { elements, fields, state, options: { ...options } });
+}
+// Replacements with the same layout need no key scan. Never replay a delta
+// against a skipped revision or a different branch with the same revision.
+function renderDelta(root, mount, state, options) {
+    const layout = layouts.get(state.items);
+    const prior = mount.options;
+    if (!layout?.dirty || layout.base !== layouts.get(mount.state.items)?.token ||
+        mount.state.id !== state.id || mount.state.status !== "streaming" || state.status !== "streaming" ||
+        prior.onDraft !== options.onDraft || prior.drafts !== options.drafts ||
+        prior.draftKey !== options.draftKey || root.children.length !== mount.elements.length)
+        return false;
+    for (const i of layout.dirty)
+        if (root.children[i] !== mount.elements[i])
+            return false;
+    for (const i of mount.fields) {
+        // Draft maps are host-mutable. An unfocused field may also need a deferred
+        // server value after blur, even if its Item reference has not changed.
+        const element = mount.elements[i];
+        const binding = fieldBindings.get(element);
+        if (!binding || root.children[i] !== element)
+            return false;
+        if (root.ownerDocument.activeElement === binding.inputEl)
+            continue;
+        const item = state.items[i];
+        const draft = options.drafts?.get(binding.draftKey(state.id, item.id));
+        if (draft === undefined && options.drafts)
+            binding.dirty = false;
+        if (draft === undefined && binding.dirty)
+            continue;
+        const value = draft ?? item.value ?? "";
+        if (binding.inputEl.value !== value)
+            binding.inputEl.value = value;
+    }
+    for (const i of layout.dirty) {
+        buildOrUpdateNode(root.ownerDocument, mount.elements[i], state.items[i], state, options);
+    }
+    mount.state = state;
+    return true;
+}
 /**
  * Reconcile surface DOM nodes in-place by `data-node-id` key so existing elements,
  * active focus, and unsaved local field drafts survive unrelated updates.
@@ -395,13 +572,18 @@ function buildOrUpdateAlert(doc, existing, state) {
 export function renderKeyed(root, state, options = {}) {
     const doc = root.ownerDocument;
     if (!canReconcileInPlace(root)) {
+        disposeKeyed(root);
         const built = state.items.map((node) => buildOrUpdateNode(doc, undefined, node, state, options));
         if (state.status === "failed") {
             built.push(buildOrUpdateAlert(doc, undefined, state));
         }
         root.replaceChildren(...built);
+        remember(root, state, options, built);
         return;
     }
+    const mount = mounts.get(root);
+    if (mount && renderDelta(root, mount, state, options))
+        return;
     const existingById = new Map();
     let existingAlert;
     for (let i = 0; i < root.children.length; i += 1) {
@@ -436,6 +618,11 @@ export function renderKeyed(root, state, options = {}) {
         desired.push(alertEl);
         desiredSet.add(alertEl);
     }
+    if (mount) {
+        for (const element of mount.elements)
+            if (!desiredSet.has(element))
+                release(element);
+    }
     // Remove stale nodes first so remaining nodes stay in their current relative order.
     for (let i = root.children.length - 1; i >= 0; i -= 1) {
         const child = root.children[i];
@@ -451,6 +638,7 @@ export function renderKeyed(root, state, options = {}) {
             root.insertBefore(target, current ?? null);
         }
     }
+    remember(root, state, options, desired);
 }
 export function render(root, state, onSelect) {
     renderKeyed(root, state, { onSelect });

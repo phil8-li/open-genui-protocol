@@ -1,13 +1,16 @@
-import { type ParseSurfaceEventOptions } from "./events.ts";
+import { type Transition, type ParseSurfaceEventOptions } from "./events.ts";
 export * from "./events.ts";
+export { createTreeSession, type TreeSession } from "./tree.ts";
 export declare const GENUI_MAX_ITEMS = 128;
 export declare const GENUI_MAX_TEXT_LENGTH = 4096;
 export type TextItem = {
+    transition?: Transition;
     id: string;
     type: "heading" | "text" | "button";
     text: string;
 };
 export type FieldItem = {
+    transition?: Transition;
     id: string;
     type: "field";
     label: string;
@@ -50,6 +53,7 @@ export type RenderTextOptions = {
 };
 export type ReplayOptions = ApplyOptions & {
     initialState?: State;
+    maxSnapshots?: number;
 };
 export type ReplayResult = {
     snapshots: readonly State[];
@@ -57,10 +61,31 @@ export type ReplayResult = {
 };
 /** Apply a complete event atomically. One root list per surface. */
 export declare function apply(previous: State | undefined, raw: unknown, options?: ApplyOptions): State;
+/** Pure state selector. Supply the complete set of item dependencies for
+ * cross-revision reuse; otherwise only repeated reads of one state are cached. */
+export declare function createSelector<T>(selector: (state: State) => T, itemIds?: readonly string[]): (state: State) => T;
+export type HistoryBuffer = {
+    readonly size: number;
+    push(state: State): void;
+    current(): State | undefined;
+    back(): State | undefined;
+    forward(): State | undefined;
+    jumpToRevision(revision: number): State | undefined;
+    snapshots(): readonly State[];
+};
+/** A bounded single-surface timeline. A terminal event shares the revision of
+ * the preceding streaming state. Jump selects the latest matching entry. */
+export declare function createHistoryBuffer({ maxSnapshots }?: {
+    maxSnapshots?: number;
+}): HistoryBuffer;
 /** Replay a sequence of surface events, capturing an immutable snapshot after each event. */
 export declare function replay(events: Iterable<unknown>, options?: ReplayOptions): ReplayResult;
 /** Render a surface state as plain text without requiring a DOM. */
 export declare function renderText(state: State, options?: RenderTextOptions): string;
+/** Use a persistent, host-owned sibling region. Failures retain role=alert. */
+export declare function announce(region: HTMLElement, message: string): void;
+/** Disconnect handlers before the host discards or repurposes a container. */
+export declare function disposeKeyed(root: HTMLElement): void;
 /**
  * Reconcile surface DOM nodes in-place by `data-node-id` key so existing elements,
  * active focus, and unsaved local field drafts survive unrelated updates.
