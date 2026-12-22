@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Compare streaming UI approaches | Open GenUI Protocol</title>
+  <meta name="description" content="Compare keyed DOM updates, full redraws, framework components and plain text for a checkout that changes while someone types.">
+  <meta name="robots" content="index,follow,max-image-preview:large">
+  <link rel="canonical" href="https://phil8-li.github.io/open-genui-protocol/compare/">
+  <link rel="alternate" type="text/markdown" href="./index.md" title="Comparison in Markdown">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Open GenUI Protocol">
+  <meta property="og:url" content="https://phil8-li.github.io/open-genui-protocol/compare/">
+  <meta property="og:title" content="Compare streaming UI approaches | Open GenUI Protocol">
+  <meta property="og:description" content="Compare keyed DOM updates, full redraws, framework components and plain text for a checkout that changes while someone types.">
+  <meta property="og:image" content="https://phil8-li.github.io/open-genui-protocol/og.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Open GenUI Protocol checkout with a live price and a keyed surface tree">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Compare streaming UI approaches | Open GenUI Protocol">
+  <meta name="twitter:description" content="Compare keyed DOM updates, full redraws, framework components and plain text for a checkout that changes while someone types.">
+  <meta name="twitter:image" content="https://phil8-li.github.io/open-genui-protocol/og.jpg">
+  <meta name="twitter:image:alt" content="Open GenUI Protocol checkout with a live price and a keyed surface tree">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="../fonts/InterVariable-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="../fonts/InstrumentSans-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="../styles.css">
+  <link rel="stylesheet" href="./compare.css">
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Person",
+      "@id": "https://phil8-li.github.io/open-genui-protocol/#author",
+      "name": "Haoyang (Phil) Li",
+      "alternateName": "phil8-li",
+      "url": "https://github.com/phil8-li"
+    },
+    {
+      "@type": "WebSite",
+      "@id": "https://phil8-li.github.io/open-genui-protocol/#website",
+      "name": "Open GenUI Protocol",
+      "url": "https://phil8-li.github.io/open-genui-protocol/",
+      "inLanguage": "en",
+      "publisher": {
+        "@id": "https://phil8-li.github.io/open-genui-protocol/#author"
+      }
+    },
+    {
+      "@type": "SoftwareSourceCode",
+      "@id": "https://phil8-li.github.io/open-genui-protocol/#source",
+      "name": "Open GenUI Protocol",
+      "url": "https://phil8-li.github.io/open-genui-protocol/",
+      "codeRepository": "https://github.com/phil8-li/open-genui-protocol",
+      "description": "Open GenUI Protocol is a TypeScript library for streaming JSON into browser UI. It checks revisions and applies patches together without replacing unrelated fields.",
+      "author": {
+        "@id": "https://phil8-li.github.io/open-genui-protocol/#author"
+      },
+      "programmingLanguage": "TypeScript",
+      "license": "https://github.com/phil8-li/open-genui-protocol/blob/main/LICENSE",
+      "version": "0.1.0",
+      "identifier": "@phil8-li/open-genui-protocol",
+      "image": "https://phil8-li.github.io/open-genui-protocol/og.jpg"
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://phil8-li.github.io/open-genui-protocol/compare/#page",
+      "url": "https://phil8-li.github.io/open-genui-protocol/compare/",
+      "name": "Compare streaming UI approaches | Open GenUI Protocol",
+      "description": "Compare keyed DOM updates, full redraws, framework components and plain text for a checkout that changes while someone types.",
+      "inLanguage": "en",
+      "isPartOf": {
+        "@id": "https://phil8-li.github.io/open-genui-protocol/#website"
+      },
+      "about": {
+        "@id": "https://phil8-li.github.io/open-genui-protocol/#source"
+      },
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Do I need a model or an API key?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. The examples replay local JSON events. A model, server or test fixture can produce them."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What keeps the promo code field in focus?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "The keyed renderer reuses a field when its surface ID, node ID and type stay the same during an unrelated price update. Removing the field or changing its type can replace the element."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What if the last patch targets a missing item?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "The whole batch fails. The apply function throws a SurfaceError and leaves the previous state intact. The separate patchTree API returns null for an invalid batch."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can I use my own components?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Use the events entry point to validate envelopes without loading a renderer. For nested data, use the tree entry point with your own node validation and rendering code."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Does replay reconnect the stream?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. The host reconnects and supplies the missing events in order. Pass the last accepted state as initialState to replay the remaining events."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can a completed stream place an order?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "No. Completion enables the button. The host must validate the selected action and authorize the order separately. A failed stream keeps actions disabled."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can I render without a browser?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. The renderText function produces a plain-text view from a surface state. Use it for a transcript or a fallback where controls are unavailable."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "What does the library depend on?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "The MIT-licensed package has no runtime dependencies. Use Node.js 22 or newer to build and test it. The keyed renderer needs a DOM."
+          }
+        }
+      ]
+    }
+  ]
+}
+</script>
+</head>
+<body class="comparison">
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="guide-bar">
+    <a href="../"><img src="../favicon.svg" width="25" height="25" alt="">Open GenUI Protocol</a>
+    <a href="../setup.md">Setup guide</a>
+  </header>
+  <main id="main" tabindex="-1">
+    <div class="guide-intro">
+      <h1>What should a price update replace?</h1>
+      <p>Compare keyed DOM updates, full redraws, framework components and plain text for a checkout that changes while someone types.</p>
+      <a href="../#demo">Try the checkout</a>
+    </div>
+    <section aria-labelledby="approaches">
+      <h2 id="approaches">Choose a rendering approach</h2>
+      <div class="matrix" role="region" aria-labelledby="approaches" tabindex="0">
+        <table aria-labelledby="approaches">
+          <thead><tr><th scope="col">Approach</th><th scope="col">When the price changes</th><th scope="col">What you manage</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">Open GenUI Protocol</th><td>Replace the price by ID. The promo code field stays mounted.</td><td>Supply ordered events and stable IDs. Scope drafts and authorize actions.</td></tr>
+            <tr><th scope="row">Full DOM replacement</th><td>Recreate the checkout from the latest snapshot, including the input.</td><td>Restore any draft, focus and selection you need to keep.</td></tr>
+            <tr><th scope="row">Framework components</th><td>Pass the new total to the price component and keep the field identity stable.</td><td>Map stream events to component state and decide how to handle stale updates.</td></tr>
+            <tr><th scope="row">Plain text</th><td>Send the new total as a line of text. The receipt has no editable controls.</td><td>Use a separate form to collect a promo code or confirm the order.</td></tr>
+            <tr><th scope="row">Custom tree renderer</th><td>Use patchTree to update a nested price node in your own component tree.</td><td>Define the schema, render each node type and handle focus and keyboard input.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+    <div class="choices">
+      <section><h2>When to use Open GenUI Protocol</h2><p>Choose Open GenUI Protocol when a stream sends small edits to a form and each revision must succeed or fail as a unit. The built-in renderer supports headings, text, fields and buttons.</p></section>
+      <section><h2>When to choose another approach</h2><p>Keep your existing components if they already manage focus and form state. For a read-only receipt, send text. For nested widgets, bring your own renderer and schema.</p></section>
+    </div>
+    <section aria-labelledby="questions">
+      <h2 id="questions">Frequently asked questions</h2>
+      <dl class="answers">
+        <div><dt>Do I need a model or an API key?</dt><dd>No. The examples replay local JSON events. A model, server or test fixture can produce them.</dd></div>
+        <div><dt>What keeps the promo code field in focus?</dt><dd>The keyed renderer reuses a field when its surface ID, node ID and type stay the same during an unrelated price update. Removing the field or changing its type can replace the element.</dd></div>
+        <div><dt>What if the last patch targets a missing item?</dt><dd>The whole batch fails. The apply function throws a SurfaceError and leaves the previous state intact. The separate patchTree API returns null for an invalid batch.</dd></div>
+        <div><dt>Can I use my own components?</dt><dd>Yes. Use the events entry point to validate envelopes without loading a renderer. For nested data, use the tree entry point with your own node validation and rendering code.</dd></div>
+        <div><dt>Does replay reconnect the stream?</dt><dd>No. The host reconnects and supplies the missing events in order. Pass the last accepted state as initialState to replay the remaining events.</dd></div>
+        <div><dt>Can a completed stream place an order?</dt><dd>No. Completion enables the button. The host must validate the selected action and authorize the order separately. A failed stream keeps actions disabled.</dd></div>
+        <div><dt>Can I render without a browser?</dt><dd>Yes. The renderText function produces a plain-text view from a surface state. Use it for a transcript or a fallback where controls are unavailable.</dd></div>
+        <div><dt>What does the library depend on?</dt><dd>The MIT-licensed package has no runtime dependencies. Use Node.js 22 or newer to build and test it. The keyed renderer needs a DOM.</dd></div>
+      </dl>
+    </section>
+    <nav class="guide-links" aria-label="Source and tests">
+      <a href="../#demo">Checkout studio</a>
+      <a href="https://github.com/phil8-li/open-genui-protocol/blob/main/src/index.ts">Renderer source</a>
+      <a href="https://github.com/phil8-li/open-genui-protocol/blob/main/test.mjs">Test cases</a>
+    </nav>
+  </main>
+  <footer class="guide-bar">
+    <a href="../">Open GenUI Protocol</a>
+    <nav class="guide-links" aria-label="Project">
+      <a href="./index.md">Markdown</a><a href="../setup.md">Setup</a><a href="https://github.com/phil8-li/open-genui-protocol">GitHub</a>
+    </nav>
+  </footer>
+</body>
+</html>

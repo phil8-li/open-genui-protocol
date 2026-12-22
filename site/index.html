@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Open GenUI Protocol — Keyed UI for streaming JSON</title>
+  <meta name="description" content="Render streaming JSON as keyed browser UI with Open GenUI Protocol. Try atomic patches, keep field drafts and focus, and replay revisions with this MIT TypeScript library.">
+  <link rel="canonical" href="https://phil8-li.github.io/open-genui-protocol/">
+  <link rel="alternate" type="text/markdown" href="./index.md">
+  <link rel="help" type="text/markdown" href="./setup.md">
+  <link rel="alternate" type="text/plain" href="./llms.txt">
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <meta property="og:title" content="Open GenUI Protocol — Keyed UI for streaming JSON">
+  <meta property="og:description" content="Type a promo code while the price changes. See how keyed updates preserve focus and drafts, then test atomic rollback.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://phil8-li.github.io/open-genui-protocol/">
+  <meta property="og:image" content="https://phil8-li.github.io/open-genui-protocol/og.jpg">
+  <meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Open GenUI Protocol checkout with a live price and a keyed surface tree">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Open GenUI Protocol — Keyed UI for streaming JSON">
+  <meta name="twitter:description" content="Try atomic patches, replay revisions and keep keyboard focus as streaming JSON updates a checkout.">
+  <meta name="twitter:image" content="https://phil8-li.github.io/open-genui-protocol/og.jpg">
+  <link rel="preload" as="font" href="./fonts/InstrumentSans-latin.woff2" type="font/woff2" crossorigin>
+  <link rel="preload" as="font" href="./fonts/InterVariable-latin.woff2" type="font/woff2" crossorigin>
+  <script>
+    const html = document.documentElement;
+    html.classList.add('js-ready');
+    if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
+    if (!location.hash) window.scrollTo(0, 0);
+    try { if (localStorage.getItem('genui-theme') === 'dark') html.dataset.theme = 'dark'; } catch {}
+    setTimeout(() => {
+      html.classList.add('ready');
+      if (!html.classList.contains('interactive')) html.classList.add('unavailable');
+    }, 2500);
+  </script>
+  <link rel="stylesheet" href="./styles.css">
+  <!-- AEO:JSONLD:START -->
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Person",
+      "@id": "https://phil8-li.github.io/open-genui-protocol/#author",
+      "name": "Haoyang (Phil) Li",
+      "alternateName": "phil8-li",
+      "url": "https://github.com/phil8-li"
+    },
+    {
+      "@type": "WebSite",
+      "@id": "https://phil8-li.github.io/open-genui-protocol/#website",
+      "name": "Open GenUI Protocol",
+      "url": "https://phil8-li.github.io/open-genui-protocol/",
+      "inLanguage": "en",
+      "publisher": {
+        "@id": "https://phil8-li.github.io/open-genui-protocol/#author"
+      }
+    },
+    {
+      "@type": "SoftwareSourceCode",
+      "@id": "https://phil8-li.github.io/open-genui-protocol/#source",
+      "name": "Open GenUI Protocol",
+      "url": "https://phil8-li.github.io/open-genui-protocol/",
+      "codeRepository": "https://github.com/phil8-li/open-genui-protocol",
+      "description": "Open GenUI Protocol is a TypeScript library for streaming JSON into browser UI. It checks revisions and applies patches together without replacing unrelated fields.",
+      "author": {
+        "@id": "https://phil8-li.github.io/open-genui-protocol/#author"
+      },
+      "programmingLanguage": "TypeScript",
+      "license": "https://github.com/phil8-li/open-genui-protocol/blob/main/LICENSE",
+      "version": "0.1.0",
+      "identifier": "@phil8-li/open-genui-protocol",
+      "image": "https://phil8-li.github.io/open-genui-protocol/og.jpg"
+    },
+    {
+      "@type": "WebPage",
+      "@id": "https://phil8-li.github.io/open-genui-protocol/#page",
+      "url": "https://phil8-li.github.io/open-genui-protocol/",
+      "name": "Open GenUI Protocol — Keyed UI for streaming JSON",
+      "description": "Open GenUI Protocol is a TypeScript library for streaming JSON into browser UI. It checks revisions and applies patches together without replacing unrelated fields.",
+      "inLanguage": "en",
+      "isPartOf": {
+        "@id": "https://phil8-li.github.io/open-genui-protocol/#website"
+      },
+      "about": {
+        "@id": "https://phil8-li.github.io/open-genui-protocol/#source"
+      },
+      "mainEntity": {
+        "@id": "https://phil8-li.github.io/open-genui-protocol/#source"
+      }
+    }
+  ]
+}
+</script>
+  <!-- AEO:JSONLD:END -->
+  <script type="module" src="./app.js" onerror="document.documentElement.classList.add('unavailable')"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="mark" viewBox="0 0 32 32"><path fill="currentColor" stroke="none" d="M16 1 31 9 16 17 1 9zm-11 13 11 6 11-6 4 2-15 8-15-8zm0 7 11 6 11-6 4 2-15 8-15-8z"/></symbol>
+  <symbol id="icon-github" viewBox="0 0 24 24"><path stroke="none" fill="currentColor" d="M12 1a11.25 11.25 0 0 0-3.56 21.92c.56.1.77-.24.77-.54v-2.1c-3.14.69-3.8-1.33-3.8-1.33-.51-1.3-1.25-1.65-1.25-1.65-1.02-.7.08-.69.08-.69 1.13.08 1.72 1.16 1.72 1.16 1 1.72 2.64 1.22 3.28.93.1-.72.39-1.22.71-1.5-2.5-.28-5.13-1.25-5.13-5.57 0-1.23.44-2.24 1.16-3.03-.12-.28-.5-1.43.11-2.99 0 0 .95-.3 3.1 1.16a10.8 10.8 0 0 1 5.65 0c2.15-1.46 3.1-1.16 3.1-1.16.61 1.56.23 2.71.11 2.99.72.79 1.16 1.8 1.16 3.03 0 4.33-2.64 5.28-5.15 5.56.4.35.76 1.04.76 2.09v3.1c0 .3.2.65.78.54A11.25 11.25 0 0 0 12 1Z"/></symbol>
+  <symbol id="icon-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M15 6V5q0-2-2-2H5q-2 0-2 2v8q0 2 2 2h1"/></symbol>
+  <symbol id="icon-check" viewBox="0 0 24 24"><path d="m4 13 5 5L20 6"/></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+  <symbol id="signal" viewBox="0 0 24 24"><path d="M2 12h4l3-9 5 18 3-9h5"/></symbol>
+  <symbol id="tree" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="16" y="16" width="6" height="6" rx="1"/><path d="M12 8v4m-7 4v-4h14v4"/></symbol>
+</svg>
+<header class="nav" data-visible="false" inert>
+  <nav class="wrap" aria-label="Main">
+    <a class="brand" href="#top"><svg aria-hidden="true"><use href="#mark"/></svg><span>Open GenUI Protocol</span></a>
+    <a class="wide" href="#demo">Studio</a><a class="wide" href="#contribute">Contribute</a>
+    <button id="theme-toggle" aria-label="Dark mode" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/></svg></button>
+    <a class="btn secondary" href="https://github.com/phil8-li/open-genui-protocol">GitHub</a><a class="btn primary" href="#start">Get started</a>
+  </nav>
+</header>
+<main id="main" tabindex="-1">
+  <section id="top" class="hero" aria-labelledby="title">
+    <div class="shader-host hero-shader" data-shader-host aria-hidden="true"></div>
+    <div data-act class="intro">
+      <div class="brand"><svg aria-hidden="true"><use href="#mark"/></svg>Open GenUI Protocol</div>
+      <h1 id="title" tabindex="-1">Stream prices without losing focus.</h1>
+      <p class="visually-hidden">Open GenUI Protocol by Haoyang (Phil) Li (phil8-li) is an open-source MIT-licensed TypeScript library for streaming JSON into keyed browser UI.</p>
+      <p>Turn streaming JSON into interactive UI that keeps your draft and cursor in place as the price changes.</p>
+      <div class="actions"><a class="btn primary" href="#demo">Try the studio <svg aria-hidden="true"><use href="#arrow"/></svg></a><a class="btn secondary" href="https://github.com/phil8-li/open-genui-protocol"><svg aria-hidden="true"><use href="#icon-github"/></svg>GitHub</a></div>
+    </div>
+    <div class="frame" data-act>
+      <div class="pair" id="sample">
+        <div class="diagram"><div class="bar"><svg aria-hidden="true"><use href="#tree"/></svg>Surface tree <span class="rev"></span></div><div class="art"></div></div>
+        <div class="checkout">
+          <div class="bar">Checkout <span class="status"></span></div>
+          <div class="mount"></div>
+          <div class="row"><button class="stream"><svg aria-hidden="true"><use href="#signal"/></svg>Stream Price Updates</button><button data-end="completed">Complete</button><button data-end="failed">Fail</button><button class="reset" hidden>Restart</button></div>
+          <div class="feedback" role="status">Type a promo code, then stream a new price.</div>
+        </div>
+      </div>
+      <noscript>Checkout · Studio headphones · $128.00 · Promo code · Confirm order (disabled). A price patch updates only the total. <a href="./index.md">Read the protocol guide</a>.</noscript>
+      <div class="retry" role="alert">The demo couldn’t load. <a href="./">Retry</a> or <a href="./index.md">read the guide</a>.</div>
+    </div>
+  </section>
+  <section id="demo" class="wrap section">
+    <div class="section-head"><h2>Keyed surface and atomic patch studio</h2><p>Edit the promo code, apply a price patch, then complete or fail the stream. Only completion enables the order button.</p></div>
+    <div class="tabs" role="group" aria-label="Surface view"><button aria-pressed="true" data-mode="dom">Keyed DOM</button><button aria-pressed="false" data-mode="text">Plain Text</button><button aria-pressed="false" data-mode="replay">Time-Travel Replay</button></div>
+    <div class="panel">
+      <div id="studio" class="pair">
+        <div class="checkout">
+          <div class="bar">Checkout <span class="status"></span></div>
+          <div class="mount"></div><pre class="plain" hidden></pre>
+          <label class="history" hidden>Replay snapshot <output></output><input type="range" min="0" value="0" aria-label="Replay snapshot"></label>
+          <div class="row"><button class="stream"><svg aria-hidden="true"><use href="#signal"/></svg>Stream Price Updates</button><button data-end="completed">Complete</button><button data-end="failed">Fail</button><button class="reset" hidden>Restart</button></div>
+          <div class="feedback" role="status">The order is a local demo. Nothing is sent.</div>
+        </div>
+        <div class="diff"><h3>Copy-on-write tree</h3><p>Compare references with the previous revision. Only the price and its path need new objects.</p><div class="branches"></div><div class="bytes"></div><a href="./replay.html">Open the standalone replay →</a></div>
+      </div>
+      <div class="tester">
+        <h3>Reject a bad batch</h3><p>Each batch tries a valid price change first. Check whether the original revision survives.</p>
+        <div class="row"><button data-error="id">Inject Replacement ID Change</button><button data-error="range">Inject Out-of-Range Insert</button><button data-error="size">Inject Oversize Event</button><button data-error="missing">Inject Missing Final Target</button></div>
+        <div class="result" role="status">Choose an invalid update to see its SurfaceError code.</div>
+      </div>
+      <div class="retry" role="alert">Studio unavailable. <a href="./">Retry</a> or <a href="./index.md">read the guide</a>.</div>
+      <noscript>Without JavaScript, see the <a href="./index.md">plain-text guide</a> for replay and atomic updates.</noscript>
+    </div>
+  </section>
+  <section id="facts" class="wrap section" aria-labelledby="facts-title">
+    <h2 id="facts-title" class="visually-hidden">Protocol facts</h2>
+    <dl class="facts"><div><dt>3</dt><dd>ES module entry points</dd></div><div><dt>0</dt><dd>Runtime dependencies</dd></div><div><dt>35</dt><dd>Node tests</dd></div><div><dt>256</dt><dd>Patches per event, max</dd></div></dl>
+  </section>
+  <section id="start" class="wrap section">
+    <div class="section-head"><h2>Run a checkout on your machine</h2><p>Start with Node.js 22 or later, npm and Git. The test suite builds the modules used in the browser.</p></div>
+    <div class="paths">
+      <article><h3>Clone and install</h3><p>Fetch the MIT source and install the locked development tools.</p><div class="path-cmd"><code>git clone https://github.com/<wbr>phil8-li/<wbr>open-genui-protocol.git
+cd open-genui-protocol
+npm ci</code><button data-copy aria-label="Copy install commands"><svg aria-hidden="true"><use href="#icon-copy"/></svg></button></div></article>
+      <article><h3>Test and serve</h3><p>From the checkout, check types and run the tests. Open the local URL printed by the server.</p><div class="path-cmd"><code>npm run typecheck
+npm test
+node site/serve.mjs</code><button data-copy aria-label="Copy test commands"><svg aria-hidden="true"><use href="#icon-copy"/></svg></button></div></article>
+    </div>
+    <p class="footnote"><span role="status" id="copied"></span>Working with a coding agent? <a href="./setup.md">Read the setup guide</a>.</p>
+  </section>
+  <section id="contribute" class="wrap section">
+    <div class="section-head"><h2>Help test the next revision</h2></div>
+    <ol class="ways">
+      <li><a target="_blank" rel="noopener" href="https://github.com/phil8-li/open-genui-protocol/issues/new"><h3>Report a rendering bug</h3><p>Share a small synthetic event stream, your browser and the result you expected.</p><strong>File an issue ↗</strong></a></li>
+      <li><a target="_blank" rel="noopener" href="https://github.com/phil8-li/open-genui-protocol/blob/main/CONTRIBUTING.md"><h3>Add a regression test</h3><p>Run the 35 Node tests, add a failing case and open a pull request with the fix.</p><strong>Read contributing steps ↗</strong></a></li>
+      <li><a target="_blank" rel="noopener" href="https://github.com/phil8-li/open-genui-protocol/issues/new?title=Proposal%3A%20"><h3>Propose a protocol change</h3><p>Describe the missing behavior and show how existing clients could handle the new event.</p><strong>Suggest a change ↗</strong></a></li>
+    </ol>
+  </section>
+</main>
+<footer id="footer">
+  <div class="shader-host footer-shader" data-shader-host aria-hidden="true"></div>
+  <div class="footer-stage">
+    <aside class="tweak" aria-labelledby="tweak-title">
+      <h3 id="tweak-title">Try it on this page</h3>
+      <small>Specimen only</small>
+      <label>Revision scrubber <output id="revision">4</output><input id="scrub" type="range" min="0" max="8" value="4"></label>
+      <label>View mode<select id="view"><option>Keyed DOM</option><option>Plain Text</option><option>Failed Alert</option></select></label>
+      <label>Transition hint<select id="hint"><option>none</option><option>fade</option><option>morph</option></select></label>
+      <button id="tick"><svg aria-hidden="true"><use href="#signal"/></svg>Tick Price</button>
+      <small>Page-wide</small>
+      <div class="swatches" role="group" aria-label="Accent swatch">Accent swatch<button aria-label="Violet" data-color="violet" aria-pressed="true"></button><button aria-label="Blue" data-color="blue" aria-pressed="false"></button><button aria-label="Teal" data-color="teal" aria-pressed="false"></button></div>
+    </aside>
+    <div id="specimen">
+      <span class="tag">rev #4 · COW</span><div class="art"></div>
+      <div class="mount"></div><pre class="plain" hidden></pre>
+    </div>
+    <div class="retry" role="alert">Inspector unavailable. <a href="./">Retry</a> or <a href="./index.md">read the guide</a>.</div>
+    <noscript>JavaScript is needed to scrub revisions. <a href="./index.md">Read about tree updates</a>.</noscript>
+  </div>
+  <div class="footer-band">
+    <div class="lead"><p class="promise">Keep drafts through price changes.</p><p>Start with a keyed surface, then test a rejected patch.</p><a class="btn primary" href="#start">Get started <svg aria-hidden="true"><use href="#arrow"/></svg></a><a class="btn secondary" href="https://github.com/phil8-li/open-genui-protocol"><svg aria-hidden="true"><use href="#icon-github"/></svg>GitHub</a></div>
+    <nav class="cols" aria-label="Footer">
+      <div><strong>Use it</strong><a href="#demo">Studio</a><a href="./replay.html">Replay</a><a href="./compare/">Compare</a><a href="./setup.md">Setup guide</a><a href="./llms.txt">llms.txt</a><a href="./index.md">Markdown</a></div>
+      <div><strong>Project</strong><a href="https://github.com/phil8-li/open-genui-protocol">GitHub</a><a href="https://github.com/phil8-li/open-genui-protocol/blob/main/CONTRIBUTING.md">Contributing</a><a href="https://github.com/phil8-li/open-genui-protocol/issues">Issues</a></div>
+      <div><strong>Help</strong><a href="https://github.com/phil8-li/open-genui-protocol/blob/main/docs/TESTING.md">Testing</a><a href="https://github.com/phil8-li/open-illustration">Open Illustration</a><a href="https://github.com/phil8-li/open-icon-library">Open Icon Library</a><a href="https://github.com/phil8-li/open-design-system">Open Design System</a><a href="https://github.com/phil8-li/open-note-editor">Open Note Editor</a></div>
+    </nav>
+    <details class="footer-notices"><summary>Licenses and credits</summary>Open GenUI Protocol and original shaders by Haoyang (Phil) Li · <a href="./LICENSE">MIT</a>. Instrument Sans and Inter · SIL OFL 1.1: <a href="./fonts/LICENSE-OFL.txt">Instrument Sans</a>, <a href="./fonts/LICENSE-Inter.txt">Inter</a>.</details>
+  </div>
+</footer>
+</body>
+</html>

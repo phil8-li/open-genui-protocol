@@ -63,3 +63,7 @@ rm -rf "$TMP_DIR" "$TARBALL"
 ```
 
 Compare a fresh build to the tracked `dist/` files (`npm run build && test -z "$(git status --porcelain -- dist)"`). Record any unverified interactive checks (such as real-browser IME composition or assistive-technology screen-reader announcements) separately in [HANDOFF.md](HANDOFF.md).
+
+## Project site in Chromium
+
+With the preview running (`node site/serve.mjs`), run `node site/browser-test.mjs` in a second terminal. It uses an existing Playwright installation. Set `PLAYWRIGHT_MODULE` to its ESM entry and optionally `CHROME_BIN` to a Chromium executable. Pass the full site URL with a trailing slash as the first argument for a different preview port or deployment. This optional check is separate from the dependency-free site build and the Node test count.

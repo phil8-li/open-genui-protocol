@@ -1,8 +1,14 @@
 # Open GenUI Protocol
 
-Render streaming JSON events as interactive UI in the browser. Validate revisions, apply patches atomically, preserve active field drafts and focus across updates, and control when actions become active.
+Open GenUI Protocol is an MIT-licensed TypeScript library that turns streaming JSON events into interactive browser UI. In the Studio headphones checkout, the keyed renderer updates the price without replacing the Promo code field someone is typing in.
+
+[Interactive demo](https://phil8-li.github.io/open-genui-protocol/) · [Setup guide](https://phil8-li.github.io/open-genui-protocol/setup.md) · [Compare approaches](https://phil8-li.github.io/open-genui-protocol/compare/) · [Agent index](https://phil8-li.github.io/open-genui-protocol/llms.txt)
 
 [![Tests](https://github.com/phil8-li/open-genui-protocol/actions/workflows/test.yml/badge.svg)](https://github.com/phil8-li/open-genui-protocol/actions/workflows/test.yml) · [MIT License](LICENSE)
+
+## Who is it for?
+
+Use it if you build forms, checkout cards or agent interfaces that change while people interact with them. Validate event envelopes, apply a batch of patches together, replay revisions after a reconnect, and render the result as keyed DOM nodes or plain text. Buttons stay disabled while a surface streams or after it fails. Your application still owns the transport, draft lifetime and authorization for every action.
 
 ## Quickstart
 
@@ -14,10 +20,11 @@ cd open-genui-protocol
 npm ci
 npm run typecheck
 npm test
-node example.mjs
 ```
 
-For the interactive demos, run `python3 -m http.server 8080 --bind 127.0.0.1` (or any static file server) and visit:
+Run `node example.mjs` to print a completed forecast card. Run `node site/serve.mjs` to preview the project site at the address it prints.
+
+For the original interactive demos, run `python3 -m http.server 8080 --bind 127.0.0.1` (or any static file server) and visit:
 
 - `http://127.0.0.1:8080/` — minimal forecast card where the action activates on completion.
 - `http://127.0.0.1:8080/replay.html` — self-contained replay & keyed-draft viewer (live price update while editing a field, plain-text fallback, failure branch, and reconnect parity check).
@@ -172,4 +179,4 @@ Released under the [MIT License](LICENSE).
 
 ## Maintainer handoff
 
-Read the [handoff](docs/HANDOFF.md), [requirements](docs/REQUIREMENTS.md), [roadmap](docs/ROADMAP.md), and [test guide](docs/TESTING.md).
+Read the [contributing guide](CONTRIBUTING.md), [handoff](docs/HANDOFF.md), [requirements](docs/REQUIREMENTS.md), [roadmap](docs/ROADMAP.md), and [test guide](docs/TESTING.md).

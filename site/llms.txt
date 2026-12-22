@@ -1,0 +1,31 @@
+# Open GenUI Protocol
+
+> Open GenUI Protocol is a TypeScript library for streaming JSON into browser UI. It checks revisions and applies patches together without replacing unrelated fields.
+
+MIT license. TypeScript source, ESM exports and no runtime dependencies. Node.js 22 or newer for development. By default, an event can contain up to 512 KiB of JSON, an update can carry 1 to 256 patches, and a flat surface can hold up to 128 items.
+
+## Guides
+
+- [Setup and verification](https://phil8-li.github.io/open-genui-protocol/setup.md): Run the local fixtures first.
+- [Overview](https://phil8-li.github.io/open-genui-protocol/index.md): Event lifecycle, entry points and host responsibilities.
+- [Compare rendering approaches and read the FAQ](https://phil8-li.github.io/open-genui-protocol/compare/index.md): Keyed fields, redraws, components, text and nested trees.
+- [Interactive checkout](https://phil8-li.github.io/open-genui-protocol/#demo): Change the price of Studio headphones while editing a promo code.
+
+## Source
+
+- [Repository and API reference](https://github.com/phil8-li/open-genui-protocol): Public entry points and examples.
+- [Architecture](https://github.com/phil8-li/open-genui-protocol/blob/main/docs/ARCHITECTURE.md): State, tree updates and integration boundaries.
+- [Tests](https://github.com/phil8-li/open-genui-protocol/blob/main/docs/TESTING.md): Acceptance scenario and package checks.
+- [License](https://github.com/phil8-li/open-genui-protocol/blob/main/LICENSE): MIT terms.
+
+## Run from source
+
+```sh
+git clone https://github.com/phil8-li/open-genui-protocol.git
+cd open-genui-protocol
+npm ci
+npm run typecheck
+npm test
+```
+
+Limit frame bytes before parsing JSON. Validate custom node schemas, scope drafts to a session and surface, and authorize each action in the host application. A model cannot grant permission to act.

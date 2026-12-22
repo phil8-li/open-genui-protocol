@@ -1,0 +1,97 @@
+/* A reading layout on the same type, surface and accent scales as the studio. */
+.comparison :is(.guide-bar, main) {
+  width: min(var(--wrap), 100% - 2 * var(--gutter));
+  margin-inline: auto;
+}
+.comparison :is(.guide-bar, .guide-links) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 22px;
+}
+.comparison .guide-bar {
+  justify-content: space-between;
+  padding-block: 18px;
+}
+.comparison header.guide-bar { border-bottom: 1px solid var(--line); }
+.comparison footer.guide-bar { border-top: 1px solid var(--line); }
+.comparison a:not(.skip) {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  color: var(--accent-text);
+  font-size: .9375rem;
+  font-weight: 550;
+  text-underline-offset: .24em;
+}
+.comparison a:hover { text-decoration: underline; }
+.comparison .guide-bar > a:first-child {
+  color: var(--text);
+  font: 600 1.125rem/1.2 var(--display);
+  letter-spacing: -.02em;
+}
+.comparison .guide-intro { padding-block: clamp(48px, 7vw, 94px); }
+.comparison h1 { max-width: 19ch; text-align: start; margin: 0; }
+.comparison .guide-intro p {
+  max-width: 56ch;
+  font-size: clamp(1rem, 1.5vw, 1.25rem);
+  margin-block: 22px 12px;
+}
+.comparison .guide-intro a { text-decoration: underline; }
+.comparison h2 { font-size: clamp(1.625rem, 3vw, 2.5rem); margin: 0 0 24px; }
+.comparison :is(p, dd, td) { color: var(--text-2); text-wrap: pretty; }
+.comparison .matrix {
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-frame);
+  background: var(--surface);
+}
+.comparison table {
+  border-spacing: 0;
+  width: 100%;
+  text-align: start;
+  font-size: .9375rem;
+  line-height: 1.55;
+}
+.comparison :is(th, td) {
+  padding: 20px clamp(16px, 2vw, 28px);
+  text-align: start;
+  vertical-align: top;
+}
+.comparison th { font-weight: 600; }
+.comparison thead { background: color-mix(in srgb, var(--accent-fill) 7%, var(--surface)); }
+.comparison tbody :is(th, td) { border-top: 1px solid var(--line); }
+.comparison tbody tr:first-child th { color: var(--accent-text); }
+.comparison th:first-child { width: 23%; }
+.comparison td { width: 38.5%; }
+.comparison .choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(30px, 6vw, 88px);
+  margin-block: clamp(56px, 8vw, 104px);
+}
+.comparison .choices h2 { font-size: clamp(1.375rem, 2.3vw, 1.75rem); margin-bottom: 14px; }
+.comparison .answers { margin: 0; border-bottom: 1px solid var(--line); }
+.comparison .answers div {
+  display: grid;
+  grid-template-columns: 34% 1fr;
+  gap: 10px 6%;
+  border-top: 1px solid var(--line);
+  padding-block: 24px;
+}
+.comparison dt { font: 600 1.1875rem/1.4 var(--display); letter-spacing: -.015em; }
+.comparison dd { margin: 0; max-width: 65ch; }
+.comparison main > .guide-links { padding-block: 26px 72px; }
+@media (max-width: 740px) {
+  .comparison :is(.choices, .answers div) { grid-template-columns: 1fr; }
+  .comparison .matrix { border: none; border-radius: 0; background: none; }
+  .comparison :is(table, tbody, tr, th, td) { display: block; }
+  .comparison thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .comparison tbody tr { border-top: 1px solid var(--line); padding-block: 20px; }
+  .comparison tbody tr:last-child { border-bottom: 1px solid var(--line); }
+  .comparison tbody :is(th, td) { border: 0; padding: 0; width: auto; }
+  .comparison tbody th:first-child { width: auto; font: 600 1.1875rem/1.4 var(--display); }
+  .comparison td { margin-top: 8px; }
+  .comparison td:last-child::before { content: 'Your part: '; color: var(--text); font-weight: 550; }
+}

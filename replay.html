@@ -4,9 +4,25 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Open GenUI Protocol — Replay &amp; Keyed-Draft Viewer</title>
+  <link rel="canonical" href="https://phil8-li.github.io/open-genui-protocol/replay.html" />
+  <meta name="description" content="Replay a checkout one revision at a time. Edit a delivery note during a price update and compare keyed DOM, plain text and reconnect results." />
   <style>
-    :root { color-scheme: light dark; }
+    :root {
+      color-scheme: light dark;
+      --line: #8884;
+      --field: #8888;
+      --error-bg: #d1242f18;
+      --error: #d1242f;
+      --code: #8881;
+      --badge: #8886;
+    }
+    button, input, select, textarea { text-rendering: inherit; }
+    button { min-height: 36px; }
+    button:enabled { cursor: pointer; }
+    h1 { font-size: clamp(1.5rem, 4vw, 2rem); }
     body {
+      text-rendering: geometricPrecision;
+      overflow-wrap: anywhere;
       font-family: system-ui, -apple-system, sans-serif;
       max-width: 960px;
       margin: 2rem auto;
@@ -21,21 +37,21 @@
       align-items: center;
       margin: 1rem 0;
       padding: 0.75rem;
-      border: 1px solid #8884;
+      border: 1px solid var(--line);
       border-radius: 8px;
     }
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
       gap: 1rem;
       margin-top: 1rem;
     }
     .panel {
-      border: 1px solid #8884;
+      border: 1px solid var(--line);
       border-radius: 8px;
       padding: 1rem;
     }
-    .panel h3 { margin-top: 0; font-size: 1rem; }
+    .panel > h2 { margin-top: 0; font-size: 1rem; }
     #surface [data-node-type="field"] {
       display: flex;
       flex-direction: column;
@@ -43,9 +59,10 @@
       margin: 0.75rem 0;
     }
     #surface input {
+      min-width: 0;
       padding: 0.45rem 0.6rem;
       font: inherit;
-      border: 1px solid #8888;
+      border: 1px solid var(--field);
       border-radius: 6px;
     }
     #surface button {
@@ -57,14 +74,15 @@
       margin-top: 0.75rem;
       padding: 0.6rem 0.75rem;
       border-radius: 6px;
-      border: 1px solid #d1242f;
-      background: #d1242f18;
+      border: 1px solid var(--error);
+      background: var(--error-bg);
     }
     pre {
       margin: 0;
       padding: 0.75rem;
       border-radius: 6px;
-      background: #8881;
+      background: var(--code);
+      white-space: pre-wrap;
       overflow-x: auto;
       font-size: 0.85rem;
     }
@@ -73,7 +91,7 @@
       padding: 0.15rem 0.5rem;
       border-radius: 999px;
       font-size: 0.85rem;
-      border: 1px solid #8886;
+      border: 1px solid var(--badge);
     }
     .log { margin-top: 0.75rem; font-size: 0.9rem; min-height: 1.5rem; }
   </style>
@@ -81,14 +99,16 @@
 <body>
   <header>
     <h1>GenUI Replay &amp; Keyed-Draft Viewer</h1>
-    <a href="./index.html">&larr; Basic demo</a>
+    <a href="./index.html">&larr; Home</a>
   </header>
   <p>
     Type into <strong>Delivery note</strong> while stepping revisions or triggering a live price update.
     Keyed reconciliation keeps the <code>&lt;input&gt;</code> mounted so your draft and focus stay intact.
   </p>
 
-  <div class="controls">
+  <noscript>The delivery note stays editable while a price changes. Completion enables confirmation; failure disables it. <a href="https://github.com/phil8-li/open-genui-protocol#public-entry-points">Read the API guide</a>.</noscript>
+  <p id="unavailable" role="alert" hidden>Replay unavailable. <a href="./replay.html">Retry</a></p>
+  <div class="controls" inert>
     <button id="prev" type="button">Prev</button>
     <button id="next" type="button">Next</button>
     <button id="delayed-price" type="button">Update price in 2s (keep typing!)</button>
@@ -104,32 +124,38 @@
 
   <div class="grid">
     <section class="panel">
-      <h3>Keyed DOM Surface <span id="status-badge" class="badge"></span></h3>
+      <h2>Keyed DOM Surface <span id="status-badge" class="badge"></span></h2>
       <div id="surface"></div>
       <div id="action-log" class="log"></div>
     </section>
 
     <section class="panel">
-      <h3>Plain-Text Fallback (<code>renderText</code>)</h3>
+      <h2>Plain-Text Fallback (<code>renderText</code>)</h2>
       <pre id="text-fallback"></pre>
     </section>
   </div>
 
   <div class="grid">
     <section class="panel">
-      <h3>Snapshot State</h3>
+      <h2>Snapshot State</h2>
       <pre id="snapshot-json"></pre>
     </section>
 
     <section class="panel">
-      <h3>Reconnect Parity Check</h3>
+      <h2>Reconnect Parity Check</h2>
       <pre id="reconnect-output">Click "Verify reconnect from step" to replay from the current snapshot.</pre>
     </section>
   </div>
 
   <script type="module">
-    import { createDraftScope, renderKeyed, renderText, replay } from "./dist/index.js"
-    import { checkoutEvents, checkoutFailedEvents } from "./fixtures/checkout-replay.mjs"
+    const [runtime, fixture] = await Promise.all([
+      import("./dist/index.js"), import("./fixtures/checkout-replay.mjs"),
+    ]).catch(error => {
+      document.querySelector("#unavailable").hidden = false
+      throw error
+    })
+    const { createDraftScope, renderKeyed, renderText, replay } = runtime
+    const { checkoutEvents, checkoutFailedEvents } = fixture
 
     const surfaceEl = document.querySelector("#surface")
     const statusBadge = document.querySelector("#status-badge")
@@ -230,6 +256,7 @@
     })
 
     draw()
+    document.querySelector(".controls").inert = false
   </script>
 </body>
 </html>

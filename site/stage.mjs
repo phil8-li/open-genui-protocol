@@ -1,0 +1,62 @@
+// One explicit manifest for the offline checks, preview server and Pages artifact.
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { parseArgs } from 'node:util'
+
+const root = dirname(import.meta.dirname)
+const landing = [
+  'index.html', 'styles.css', 'app.js', 'studio.js', 'shader.js', 'family-shader.js', 'favicon.svg',
+  'fonts/InstrumentSans-latin.woff2', 'fonts/InterVariable-latin.woff2',
+  'fonts/LICENSE-OFL.txt', 'fonts/LICENSE-Inter.txt', 'og.jpg',
+  'entity.json', 'index.md', 'setup.md', 'llms.txt', 'compare/index.md', 'compare/index.html',
+  'compare/compare.css', 'robots.txt', 'sitemap.xml',
+]
+const library = [
+  'dist/events.js', 'dist/index.js', 'dist/tree.js', 'replay.html', 'fixtures/checkout-replay.mjs', 'LICENSE',
+]
+
+export function publication({ preview = false } = {}) {
+  const files = new Map()
+  for (const name of [...landing, ...library]) {
+    const source = join(root, landing.includes(name) ? 'site' : '', name)
+    if ((name === 'compare/compare.css' || (preview && name === 'og.jpg')) && !existsSync(source)) continue
+    if (realpathSync(source) !== source) throw new Error(`Refusing symlink: ${name}`)
+    files.set(name, readFileSync(source))
+  }
+  files.set('.nojekyll', Buffer.alloc(0))
+  return files
+}
+
+function stage(destination, files) {
+  mkdirSync(destination, { recursive: true })
+  // Only refresh a previous artifact; never recursively delete a caller-supplied path.
+  if (!lstatSync(destination).isDirectory() ||
+      (readdirSync(destination).length && !existsSync(join(destination, '.nojekyll')))) {
+    throw new Error('Choose an empty directory or a previous Pages stage')
+  }
+  const allowed = new Set([...landing, ...library, '.nojekyll'])
+  const directories = new Set([...allowed].map(dirname))
+  const previous = []
+  function inspect(prefix) {
+    for (const entry of readdirSync(join(destination, prefix), { withFileTypes: true })) {
+      const name = prefix + entry.name
+      if (entry.isDirectory() && directories.has(name)) inspect(`${name}/`)
+      else if (entry.isFile() && allowed.has(name)) previous.push(join(destination, name))
+      else throw new Error(`Unexpected staging entry: ${name}`)
+    }
+  }
+  inspect('')
+  for (const file of previous) unlinkSync(file)
+  for (const [name, contents] of files) {
+    const target = join(destination, name)
+    mkdirSync(dirname(target), { recursive: true })
+    writeFileSync(target, contents, { flag: 'wx' })
+  }
+  console.log(`Staged ${files.size} files in ${destination}`)
+}
+
+if (import.meta.main) {
+  const { positionals, values } = parseArgs({ allowPositionals: true, options: { preview: { type: 'boolean' } } })
+  if (positionals.length !== 1) throw new Error('Usage: node site/stage.mjs <directory> [--preview]')
+  stage(resolve(positionals[0]), publication(values))
+}
