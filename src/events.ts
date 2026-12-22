@@ -52,9 +52,11 @@ export type ParseSurfaceEventOptions = Readonly<{
   wireBytes?: number
 }>
 
+export type EventRejectionCategory = "event_too_large" | "invalid_event"
+
 export type ParseSurfaceEventResult =
   | Readonly<{ ok: true; event: SurfaceEvent; byteLength: number }>
-  | Readonly<{ ok: false; code: "event_too_large" | "invalid_event"; message: string }>
+  | Readonly<{ ok: false; code: EventRejectionCategory; message: string }>
 
 const textEncoder = new TextEncoder()
 
@@ -82,9 +84,15 @@ const isRevision = (value: unknown): value is number =>
   value >= 0 &&
   value < Number.MAX_SAFE_INTEGER
 
-const hasExactKeys = (value: Record<string, unknown>, expected: readonly string[]): boolean =>
-  Object.keys(value).length === expected.length &&
-  expected.every((key) => Object.hasOwn(value, key))
+function hasExactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
+  let count = 0
+  for (const key in value) {
+    if (!Object.hasOwn(value, key)) continue
+    if (!expected.includes(key)) return false
+    count++
+  }
+  return count === expected.length
+}
 
 type JsonCheckStatus = "ok" | "invalid" | "too_large"
 
@@ -117,7 +125,10 @@ function checkJsonValue(value: unknown, maxDepth: number, maxVisits: number, out
   }
   type Frame = { source: object; copy: object | undefined; depth: number }
   const stack: Frame[] = [{ source: value, copy: out?.value, depth: 0 }]
-  const ancestors = new Set<object>()
+  // Most events have only a handful of ancestors. Promote once on deep inputs
+  // to keep cycle detection linear even when callers raise the depth limit.
+  const path: object[] = []
+  let ancestors: Set<object> | undefined
   // Shared subgraphs may expand exponentially. Validation-only callers can
   // reuse completed visits at the same or a stricter depth. Parsing instead
   // counts the expanded data against its byte/visit budget.
@@ -126,17 +137,27 @@ function checkJsonValue(value: unknown, maxDepth: number, maxVisits: number, out
   while (stack.length) {
     const { source, copy, depth } = stack.pop()!
     if (depth < 0) {
-      ancestors.delete(source)
+      if (ancestors) ancestors.delete(source)
+      else path.pop()
       checked?.set(source, -depth - 1)
       continue
     }
     if (checked && (checked.get(source) ?? -1) >= depth) continue
-    if (ancestors.has(source) || Object.getOwnPropertySymbols(source).length) return "invalid"
+    if (ancestors ? ancestors.has(source) : path.includes(source)) return "invalid"
+    if (Object.getOwnPropertySymbols(source).length) return "invalid"
     const array = Array.isArray(source)
-    if (array ? Object.getPrototypeOf(source) !== Array.prototype : !isPlainObject(source)) return "invalid"
+    const proto = Object.getPrototypeOf(source)
+    if (array ? proto !== Array.prototype : proto !== Object.prototype && proto !== null) return "invalid"
     const names = Object.getOwnPropertyNames(source)
-    const count = array ? source.length : names.length
-    if (array && names.length !== count + 1) return "invalid"
+    let count = names.length
+    if (array) {
+      const length = Object.getOwnPropertyDescriptor(source, "length")
+      if (!length || length.configurable || length.enumerable || typeof length.value !== "number" ||
+          !Number.isSafeInteger(length.value) || length.value < 0) return "invalid"
+      count = length.value
+      // A proxy's get trap must agree, but never use its result as a loop bound.
+      if (names.length !== count + 1 || Reflect.get(source, "length") !== count) return "invalid"
+    }
     if (count && depth >= maxDepth) return "invalid"
     visits += count
     if (visits > maxVisits) return "too_large"
@@ -165,7 +186,9 @@ function checkJsonValue(value: unknown, maxDepth: number, maxVisits: number, out
       } else if (typeof child === "object") {
         if (!entered) {
           entered = true
-          ancestors.add(source)
+          if (!ancestors && path.length === 8) ancestors = new Set(path)
+          if (ancestors) ancestors.add(source)
+          else path.push(source)
           stack.push({ source, copy, depth: -depth - 1 })
         }
         const nested = !copy ? undefined : Array.isArray(child) ? [] : {}

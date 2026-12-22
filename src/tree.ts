@@ -123,16 +123,22 @@ function freezePayload(value: object): boolean {
 }
 
 type Ownership = { readonly immutable: boolean }
+const uncloneable = Symbol("uncloneable payload")
 function detach<T extends { children?: readonly SurfaceNode[] }>(source: T, ownership: Ownership): T {
   // Match structuredClone's own enumerable string keys. Spreading the input
   // would also invoke symbol getters and leak untracked symbol-keyed objects.
   const copy = {} as T
-  for (const key of Object.keys(source) as (keyof T)[]) {
+  for (const key in source) {
+    if (!Object.hasOwn(source, key)) continue
     let value = source[key]
     if (key !== "children" && value !== null &&
         (typeof value === "object" || typeof value === "function" || typeof value === "symbol")) {
-      value = structuredClone(value)
-      if (ownership.immutable && !freezePayload(value as object)) throw new TypeError("Mutable payload")
+      try {
+        value = structuredClone(value)
+      } catch {
+        throw uncloneable
+      }
+      if (ownership.immutable && !freezePayload(value as object)) throw uncloneable
     }
     if (key === "__proto__") {
       Object.defineProperty(copy, key, { value, enumerable: true, writable: true, configurable: true })
@@ -141,33 +147,47 @@ function detach<T extends { children?: readonly SurfaceNode[] }>(source: T, owne
   return copy
 }
 
-// Iterative admission, even for a chain deeper than structuredClone's call stack.
-// Writes only to a fresh index or an uncommitted transaction overlay.
-function admit<N extends SurfaceNode>(
-  node: N, parent: string, index: number, depth: number, rootId: string,
+// Traverse sibling lists with one frame per open parent, none per leaf. Only
+// the fresh index or the transaction overlay sees partially admitted nodes.
+function admitChildren<N extends SurfaceNode>(
+  container: SurfaceTree<N> | N, depth: number, rootId: string, remaining: number,
   options: ResolvedTreeOptions<N>, ownership: Ownership,
-  register: (entry: Entry<N>) => boolean,
-): N | null {
-  const result: N[] = []
-  const stack = [{ node, parent, index, depth, output: result }]
+  register: (entry: Entry<N>) => TreeRejectionCategory | undefined,
+): TreeRejectionCategory | undefined {
+  if (!container.children) return
+  const output: N[] = []
+  const stack = [{ children: container.children as readonly N[], count: container.children.length,
+    parent: container.id, depth, output }]
+  container.children = output
+  if (!Number.isSafeInteger(stack[0].count) || stack[0].count < 0) return "invalid_input"
+  remaining -= stack[0].count
+  if (remaining < 0) return "max_nodes"
   while (stack.length) {
-    const frame = stack.pop()!
-    if (frame.depth > options.maxDepth || !isRecord(frame.node)) return null
-    const copy = detach(frame.node, ownership)
-    if (!validNode(copy, rootId)) return null
-    const children = copy.children as readonly N[] | undefined
-    if (children) {
-      if (children.length + stack.length >= options.maxNodes) return null
-      const output: N[] = []
-      copy.children = output
-      for (let i = children.length - 1; i >= 0; i--) {
-        stack.push({ node: children[i], parent: copy.id, index: i, depth: frame.depth + 1, output })
-      }
+    const frame = stack[stack.length - 1]
+    const index = frame.output.length
+    if (index === frame.count) {
+      stack.pop()
+      continue
     }
-    frame.output.push(copy)
-    if (!register({ node: copy, parent: frame.parent, index: frame.index, depth: frame.depth })) return null
+    if (frame.depth > options.maxDepth) return "max_depth"
+    const source = frame.children[index]
+    if (!isRecord(source)) return "invalid_input"
+    const node = detach(source, ownership)
+    if (!validNode(node, rootId)) return "invalid_input"
+    const failure = register({ node, parent: frame.parent, index, depth: frame.depth })
+    if (failure) return failure
+    frame.output.push(node)
+    if (node.children) {
+      const children = node.children as readonly N[]
+      const count = children.length
+      if (!Number.isSafeInteger(count) || count < 0) return "invalid_input"
+      remaining -= count
+      if (remaining < 0) return "max_nodes"
+      const output: N[] = []
+      node.children = output
+      if (count) stack.push({ children, count, parent: node.id, depth: frame.depth + 1, output })
+    }
   }
-  return result[0]
 }
 
 // Seal all descendants before exposing the first parent to a schema hook.
@@ -183,93 +203,220 @@ function initialize<N extends SurfaceNode>(
   if (!isValidRoot(root)) return null
   const ownership = { immutable }
   const copy = detach(root, ownership)
-  if (!isValidRoot(copy) || copy.children.length > options.maxNodes) return null
+  if (!isValidRoot(copy)) return null
   const index: Index<N> = new Map()
-  const register = (entry: Entry<N>) => {
-    if (index.size >= options.maxNodes || index.has(entry.node.id)) return false
+  const failure = admitChildren<N>(copy, 1, copy.id, options.maxNodes, options, ownership, (entry) => {
+    // On this private index a duplicate can abort immediately after set().
+    const size = index.size
     index.set(entry.node.id, entry)
-    return true
-  }
-  const children: N[] = []
-  for (let i = 0, count = copy.children.length; i < count; i++) {
-    const next = admit(copy.children[i], copy.id, i, 1, copy.id, options, ownership, register)
-    if (!next) return null
-    children.push(next)
-  }
+    if (index.size === size) return "duplicate_id"
+  })
+  if (failure) return null
   if (immutable || options.validateNode) for (const { node } of index.values()) seal(node)
   if (options.validateNode) {
     for (const { node } of index.values()) if (!options.validateNode(node)) return null
   }
-  copy.children = children
   if (immutable) {
-    Object.freeze(children)
+    Object.freeze(copy.children)
     Object.freeze(copy)
   }
   return { root: copy, index, immutable }
 }
 
+export type TreeRejectionCategory =
+  | "invalid_input" | "max_patches" | "max_nodes" | "max_depth" | "unknown_node"
+  | "out_of_range" | "duplicate_id" | "replacement_id_mismatch" | "validation_failed"
+  | "uncloneable_payload" | "reentrant_apply"
+
+export type TreeResyncReason =
+  | "unknown_node" | "out_of_range" | "duplicate_id" | "replacement_id_mismatch"
+  | "limit_exceeded" | "schema_violation" | "invalid_patch" | "reentrant_apply"
+
+function resyncReason(category: TreeRejectionCategory): TreeResyncReason {
+  switch (category) {
+    case "max_patches": case "max_nodes": case "max_depth": return "limit_exceeded"
+    case "validation_failed": return "schema_violation"
+    case "invalid_input": case "uncloneable_payload": return "invalid_patch"
+    default: return category
+  }
+}
+
+// Frozen arrays fall off the fast slice path on some engines. The source is
+// always a dense, detached sibling list, so indexed copies are sufficient.
+function copyArray<T>(source: readonly T[]): T[] {
+  const result = new Array<T>(source.length)
+  for (let i = 0; i < source.length; i++) result[i] = source[i]
+  return result
+}
+
+function copyReplace<T>(source: readonly T[], index: number, node: T): T[] {
+  const result = copyArray(source)
+  result[index] = node
+  return result
+}
+
+function copyInsert<T>(source: readonly T[], index: number, node: T): T[] {
+  const result = new Array<T>(source.length + 1)
+  for (let i = 0; i < index; i++) result[i] = source[i]
+  result[index] = node
+  for (let i = index; i < source.length; i++) result[i + 1] = source[i]
+  return result
+}
+
+function copyRemove<T>(source: readonly T[], index: number): T[] {
+  const result = new Array<T>(source.length - 1)
+  for (let i = 0; i < index; i++) result[i] = source[i]
+  for (let i = index + 1; i < source.length; i++) result[i - 1] = source[i]
+  return result
+}
+
+function accepted<N extends SurfaceNode>(node: N, options: ResolvedTreeOptions<N>): boolean {
+  try { return !!options.validateNode!(node) } catch { return false }
+}
+
+type Commit = { changedEntries: number; changedNodes: number }
+
+// A same-ID leaf replacement preserves size, depth, and every index position.
+// Stage the new path alone. Even a throwing ancestor hook sees the old index.
+function replaceLeaf<N extends SurfaceNode>(
+  store: Store<N>, target: Entry<N>, next: N, options: ResolvedTreeOptions<N>,
+): Commit | TreeRejectionCategory {
+  if (next.children) next.children = [] // don't seal the caller's empty list
+  const path = new Array<N>(target.depth)
+  const { root, index, immutable } = store
+  let entry = target
+  for (let i = 0; ; i++) {
+    if (immutable || options.validateNode) seal(next)
+    // Match the general transaction's admission check, then its final path check.
+    if (i === 0 && options.validateNode && !accepted(next, options)) return "validation_failed"
+    path[i] = next
+    if (entry.parent === root.id) break
+    const above = index.get(entry.parent)!
+    const children = copyReplace(above.node.children!, entry.index, next)
+    next = { ...above.node, children }
+    entry = above
+  }
+  const children = copyReplace(root.children, entry.index, next)
+  const snapshot = { ...root, children }
+  if (immutable) {
+    Object.freeze(children)
+    Object.freeze(snapshot)
+  }
+  if (options.validateNode) {
+    for (const node of path) if (!accepted(node, options)) return "validation_failed"
+  }
+  for (let i = 0; i < path.length; i++) index.get(path[i].id)!.node = path[i]
+  store.root = snapshot
+  return { changedEntries: path.length, changedNodes: 1 }
+}
+
+class Overlay<N extends SurfaceNode> {
+  readonly changes = new Map<string, Entry<N> | null>()
+  // Path copies and shifted siblings affect entries, not logical node counts.
+  readonly touched = new Set<string>()
+  size: number
+
+  constructor(private readonly index: Index<N>) { this.size = index.size }
+
+  get(id: string) {
+    const entry = this.changes.get(id)
+    return entry === undefined ? this.index.get(id) : entry
+  }
+
+  remove(target: N) {
+    const removed: SurfaceNode[] = [target]
+    while (removed.length) {
+      const node = removed.pop()!
+      this.changes.set(node.id, null)
+      this.touched.add(node.id)
+      this.size--
+      if (node.children) for (const child of node.children) removed.push(child)
+    }
+  }
+}
+
 /** No writes reach the live index until every operation and schema check passes. */
 function transact<N extends SurfaceNode>(
   store: Store<N>, patches: readonly SurfacePatch<N>[], options: ResolvedTreeOptions<N>,
-): number | null {
-  if (!Array.isArray(patches)) return null
+): Commit | TreeRejectionCategory {
+  if (!Array.isArray(patches)) return "invalid_input"
   const count = patches.length
-  if (count > options.maxPatches) return null
+  if (!Number.isSafeInteger(count) || count < 0) return "invalid_input"
+  if (count > options.maxPatches) return "max_patches"
   let { root } = store
-  let size = store.index.size
   const { immutable } = store
-  const changes = new Map<string, Entry<N> | null>()
-  const lookup = (id: string) => changes.has(id) ? changes.get(id) : store.index.get(id)
+  let overlay: Overlay<N> | undefined
   for (let i = 0; i < count; i++) {
     const patch: SurfacePatch<N> = patches[i]
-    if (!isRecord(patch)) return null
+    if (!isRecord(patch)) return "invalid_input"
     const { op, transition } = patch
-    if (transition !== undefined && !isTransition(transition)) return null
-    let parent: string, index: number
+    if (transition !== undefined && !isTransition(transition)) return "invalid_input"
+    let parent: string, index: number, target: Entry<N> | null | undefined
     if (op === "insert") {
       parent = patch.parentId
       index = patch.index
     } else if (op === "replace" || op === "remove") {
-      const target = lookup(patch.nodeId)
-      if (!target) return null
+      const id = patch.nodeId
+      if (typeof id !== "string" || !id) return "invalid_input"
+      target = overlay ? overlay.get(id) : store.index.get(id)
+      if (!target) return "unknown_node"
       parent = target.parent
       index = target.index
-      const removed: SurfaceNode[] = [target.node]
-      while (removed.length) {
-        const node = removed.pop()!
-        changes.set(node.id, null)
-        size--
-        if (node.children) for (const child of node.children) removed.push(child)
-      }
-    } else return null
+    } else return "invalid_input"
 
-    let entry = parent === root.id ? undefined : lookup(parent)
+    if (typeof parent !== "string" || !parent) return "invalid_input"
+    let entry = parent === root.id ? undefined : overlay ? overlay.get(parent) : store.index.get(parent)
     const container = parent === root.id ? root : entry?.node
-    if (!container?.children || !Number.isSafeInteger(index) || index < 0 || index > container.children.length) return null
-    let children = container.children.slice() as N[]
-    if (op === "remove") {
-      children.splice(index, 1)
-    } else {
-      const added: Entry<N>[] = []
-      const next = admit(patch.node, parent, index, (entry?.depth ?? 0) + 1, root.id, options, store, (inserted) => {
-        if (size >= options.maxNodes || lookup(inserted.node.id)) return false
-        size++
-        changes.set(inserted.node.id, inserted)
-        added.push(inserted)
-        return true
-      })
-      if (!next) return null
-      if (op === "replace" && next.id !== children[index].id) return null
-      if (immutable || options.validateNode) for (const item of added) seal(item.node)
-      if (options.validateNode) {
-        for (const item of added) if (!options.validateNode(item.node)) return null
+    if (!container) return "unknown_node"
+    if (!container.children) return "invalid_input"
+    const siblings = container.children as readonly N[]
+    if (!Number.isSafeInteger(index) || index < 0 || index > siblings.length) return "out_of_range"
+    const depth = (entry?.depth ?? 0) + 1
+    let next: N | undefined
+    if (op !== "remove") {
+      if (depth > options.maxDepth) return "max_depth"
+      const source = patch.node
+      if (!isRecord(source)) return "invalid_input"
+      next = detach(source, store)
+      if (!validNode(next, root.id)) return "invalid_input"
+      if (target) {
+        if (next.id !== target.node.id) return "replacement_id_mismatch"
+        if (count === 1 && !target.node.children?.length && (!next.children || next.children.length === 0)) {
+          return replaceLeaf(store, target, next, options)
+        }
       }
-      children.splice(index, op === "replace" ? 1 : 0, next)
+    }
+
+    overlay ??= new Overlay(store.index)
+    const tx: Overlay<N> = overlay
+    if (target) tx.remove(target.node)
+    let children: N[]
+    if (!next) {
+      children = copyRemove(siblings, index)
+    } else {
+      const added: N[] = []
+      const register = (item: Entry<N>): TreeRejectionCategory | undefined => {
+        const id = item.node.id
+        if (tx.get(id)) return "duplicate_id"
+        if (tx.size >= options.maxNodes) return "max_nodes"
+        tx.size++
+        tx.changes.set(id, item)
+        tx.touched.add(id)
+        added.push(item.node)
+      }
+      const failure = register({ node: next, parent, index, depth }) ??
+        admitChildren(next, depth + 1, root.id, options.maxNodes - tx.size, options, store, register)
+      if (failure) return failure
+      if (immutable || options.validateNode) for (const node of added) seal(node)
+      if (options.validateNode) {
+        for (const node of added) if (!accepted(node, options)) return "validation_failed"
+      }
+      children = target ? copyReplace(siblings, index, next) : copyInsert(siblings, index, next)
     }
     if (op !== "replace") {
       for (let i = index + (op === "insert" ? 1 : 0); i < children.length; i++) {
         const id = children[i].id
-        changes.set(id, { ...lookup(id)!, index: i })
+        tx.changes.set(id, { ...tx.get(id)!, index: i })
       }
     }
 
@@ -278,10 +425,9 @@ function transact<N extends SurfaceNode>(
     while (entry) {
       const node = { ...entry.node, children }
       if (immutable || options.validateNode) seal(node)
-      changes.set(node.id, { ...entry, node })
-      const above = entry.parent === root.id ? undefined : lookup(entry.parent)
-      children = (above?.node ?? root).children!.slice() as N[]
-      children[entry.index] = node
+      tx.changes.set(node.id, { ...entry, node })
+      const above = entry.parent === root.id ? undefined : tx.get(entry.parent)
+      children = copyReplace((above?.node ?? root).children as readonly N[], entry.index, node)
       entry = above
     }
     root = { ...root, children }
@@ -290,25 +436,46 @@ function transact<N extends SurfaceNode>(
       Object.freeze(root)
     }
   }
+  if (!overlay) return { changedEntries: 0, changedNodes: 0 }
   if (options.validateNode) {
-    for (const entry of changes.values()) {
-      if (entry && !options.validateNode(entry.node)) return null
+    for (const entry of overlay.changes.values()) {
+      if (entry && !accepted(entry.node, options)) return "validation_failed"
     }
   }
-  for (const [id, entry] of changes) {
+  for (const [id, entry] of overlay.changes) {
     if (entry) store.index.set(id, entry)
     else store.index.delete(id)
   }
   store.root = root
-  return changes.size
+  return { changedEntries: overlay.changes.size, changedNodes: overlay.touched.size }
 }
+
+export type TreeSessionStats = Readonly<{
+  size: number
+  commits: number
+  /** Rejected top-level batches. The category counts also include reentrant attempts. */
+  rejected: number
+  lastChangedEntries: number
+  /** Distinct IDs added, replaced or removed by the last commit. */
+  lastChangedNodes: number
+  totalChangedNodes: number
+  lastRejectionCategory: TreeRejectionCategory | null
+  rejectionsByCategory: Readonly<Partial<Record<TreeRejectionCategory, number>>>
+  lastResyncReason: TreeResyncReason | null
+  subscriberCount: number
+}>
+
+export type TreeSessionEvent<N extends SurfaceNode> =
+  | { type: "commit"; snapshot: SurfaceTree<N>; changedEntries: number; changedNodes: number; size: number }
+  | { type: "reject"; snapshot: SurfaceTree<N>; rejectionCategory: TreeRejectionCategory; resyncReason: TreeResyncReason }
 
 export type TreeSession<N extends SurfaceNode> = {
   readonly size: number
   snapshot(): SurfaceTree<N>
   getNode(id: string): N | undefined
   apply(patches: readonly SurfacePatch<N>[]): SurfaceTree<N> | null
-  stats(): Readonly<{ size: number; commits: number; rejected: number; lastChangedEntries: number }>
+  stats(): TreeSessionStats
+  subscribe(listener: (event: TreeSessionEvent<N>) => void): () => void
 }
 
 export function createTreeSession<N extends SurfaceNode>(
@@ -320,28 +487,68 @@ export function createTreeSession<N extends SurfaceNode>(
     const store = initialize(root, limits, true)
     if (!store) return null
     let busy = false, commits = 0, rejected = 0, lastChangedEntries = 0
+    let lastChangedNodes = 0, totalChangedNodes = 0
+    let lastRejectionCategory: TreeRejectionCategory | null = null
+    let lastResyncReason: TreeResyncReason | null = null
+    const rejectionsByCategory: Partial<Record<TreeRejectionCategory, number>> = {}
+    const subscribers = new Set<{ listener: (event: TreeSessionEvent<N>) => void }>()
+    let notifyingRejection = false
+    const notify = (event: TreeSessionEvent<N>) => {
+      Object.freeze(event)
+      // A listener can remove itself or another listener; new listeners start
+      // with the next event. An observer failure must never affect a commit.
+      for (const subscription of [...subscribers]) {
+        if (!subscribers.has(subscription)) continue
+        try { subscription.listener(event) } catch { /* isolate host callbacks */ }
+      }
+    }
+    const reject = (category: TreeRejectionCategory) => {
+      if (category !== "reentrant_apply") rejected++
+      rejectionsByCategory[category] = (rejectionsByCategory[category] ?? 0) + 1
+      lastRejectionCategory = category
+      lastResyncReason = resyncReason(category)
+      // Don't recursively notify if a rejection listener itself calls apply.
+      if (subscribers.size && !notifyingRejection) {
+        notifyingRejection = true
+        try {
+          notify({ type: "reject", snapshot: store.root, rejectionCategory: category, resyncReason: lastResyncReason })
+        } finally {
+          notifyingRejection = false
+        }
+      }
+      return null
+    }
     return {
       get size() { return store.index.size },
       snapshot: () => store.root,
       getNode: (id) => store.index.get(id)?.node,
-      stats: () => ({ size: store.index.size, commits, rejected, lastChangedEntries }),
+      stats: () => ({
+        size: store.index.size, commits, rejected, lastChangedEntries, lastChangedNodes, totalChangedNodes,
+        lastRejectionCategory, rejectionsByCategory: { ...rejectionsByCategory }, lastResyncReason,
+        subscriberCount: subscribers.size,
+      }),
+      subscribe(listener) {
+        const subscription = { listener }
+        subscribers.add(subscription)
+        return () => { subscribers.delete(subscription) }
+      },
       apply(patches) {
-        if (busy) return null
+        if (busy) return reject("reentrant_apply")
         busy = true
         try {
-          const changed = transact(store, patches, limits)
-          if (changed !== null) {
-            commits++
-            lastChangedEntries = changed
-            return store.root
-          }
-        } catch {
-          // Throwing schema hooks and uncloneable values reject the entire batch.
+          const result = transact(store, patches, limits)
+          if (typeof result === "string") return reject(result)
+          commits++
+          lastChangedEntries = result.changedEntries
+          lastChangedNodes = result.changedNodes
+          totalChangedNodes += result.changedNodes
+          if (subscribers.size) notify({ type: "commit", snapshot: store.root, ...result, size: store.index.size })
+          return store.root
+        } catch (error) {
+          return reject(error === uncloneable ? "uncloneable_payload" : "invalid_input")
         } finally {
           busy = false
         }
-        rejected++
-        return null
       },
     }
   } catch {
@@ -361,14 +568,16 @@ export function patchTree<N extends SurfaceNode>(
     if (!limits || !Array.isArray(patches) || patches.length > limits.maxPatches) return null
     const immutable = options?.immutable === true
     const cached = immutable && !limits.validateNode && indexes.get(root)
-    let store: Store<N> | null
-    if (cached && cached.maxDepth === limits.maxDepth && cached.maxNodes === limits.maxNodes) {
-      indexes.delete(root)
-      store = cached.store as Store<N>
-    } else {
-      store = initialize(root, limits, immutable)
+    const reusable = cached && cached.maxDepth === limits.maxDepth && cached.maxNodes === limits.maxNodes
+    const store = reusable ? cached.store as Store<N> : initialize(root, limits, immutable)
+    if (!store) return null
+    if (reusable) indexes.delete(root)
+    try {
+      if (typeof transact(store, patches, limits) === "string") return null
+    } finally {
+      // Rejections and throwing inputs leave both root and index unchanged.
+      if (reusable && store.root === root) indexes.set(root, cached)
     }
-    if (!store || transact(store, patches, limits) === null) return null
     // Hooks see frozen structure, even on the writable path. Return a new
     // mutable copy and verify its shape without callbacks or recursive cloning.
     if (!immutable && limits.validateNode) {
