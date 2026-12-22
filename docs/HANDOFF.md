@@ -10,24 +10,24 @@ A price changes while a user edits a field. Preserve the local draft and focus. 
 
 ## Latest verification
 
-- Implementation `619020e`, baseline `a27f926`; Node.js v24.23.0, npm 11.21.3, Linux. No new dependencies.
-- `npm run build`, `npm run typecheck`, `npm test` (33/33, previously 18), `node example.mjs`, `git diff --exit-code dist/`, `npm pack --dry-run` (nine files), offline clean tarball install and strict TypeScript/ESM [consumer](../fixtures/consumer.mts) covering all three entry points passed.
+- Implementation `55d03af`, baseline `a27f926`; Node.js v24.23.0, npm 11.21.3, Linux. No new dependencies.
+- `npm run build`, `npm run typecheck`, `npm test` (35/35, previously 18), `node example.mjs`, `git diff --exit-code dist/`, `npm pack --dry-run` (nine files), offline clean tarball install and strict TypeScript/ESM [consumer](../fixtures/consumer.mts) covering all three entry points passed.
 - The [stress tests](../test.mjs) include 100,000-node and 50,000-level trees, 100,000 handler lifetimes, 1,000 simultaneous surfaces, ring eviction and failed-batch rollback. The writable default detaches mutable data on every call. Opt into `{ immutable: true }` or a session to share frozen JSON branches. Wide child arrays still cost their width. Hosts should not mutate flat states or selector inputs.
 
 ### Timings
 
-`node bench.mjs`, medians in milliseconds. See [testing](TESTING.md) for inputs and how to reproduce. These are observations, not guarantees.
+`node --expose-gc bench.mjs <baseline-checkout>`, medians in milliseconds. See [testing](TESTING.md) for inputs and how to reproduce. These are observations, not guarantees.
 
 | Workload | Before | After | Ratio |
 | --- | ---: | ---: | ---: |
-| 10k nodes, 200 sequential `patchTree` batches, writable default | 3807.161 | 469.890 | 8.10× |
-| Same baseline vs `patchTree` with `{ immutable: true }` | 3807.161 | 4.929 | 772.46× |
-| Same baseline vs `createTreeSession` including admission | 3807.161 | 4.883 | 779.68× |
-| 1k combined `apply` and keyed render, 128 items | 63.781 | 6.868 | 9.29× |
-| 1k keyed renders alone | 41.046 | 1.919 | 21.39× |
-| 50k `parseSurfaceEvent` calls | 286.322 | 151.650 | 1.89× |
+| 10k nodes, 200 sequential `patchTree` batches, writable default | 3803.064 | 538.522 | 7.06× |
+| Same baseline vs `patchTree` with `{ immutable: true }` | 3803.064 | 5.151 | 738.37× |
+| Same baseline vs `createTreeSession` including admission | 3803.064 | 5.166 | 736.24× |
+| 1k combined `apply` and keyed render, 128 items | 47.808 | 7.723 | 6.19× |
+| 1k keyed renders alone | 31.679 | 1.324 | 23.93× |
+| 50k `parseSurfaceEvent` calls | 261.893 | 148.519 | 1.76× |
 
-The compact batch measured 69,788 bytes versus 186,677 for the ordinary JSON array. An earlier `node --expose-gc bench.mjs <baseline-checkout>` stress run at `71f7771` processed 52,432,284 bytes across 12,250 revisions with 32 snapshots retained. Post-GC heap delta was −1,253,472 bytes; unrelated collections make this noisy, not evidence of negative allocation or a peak memory bound.
+The compact batch measured 69,788 bytes versus 186,677 for the ordinary JSON array. The optional sustained-load test processed 52,432,284 bytes across 12,250 revisions with 32 snapshots retained. Post-GC heap delta was −1,333,288 bytes; unrelated collections make this noisy, not evidence of negative allocation or a peak memory bound.
 
 ## Unverified cases and remaining limitations
 
