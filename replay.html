@@ -40,6 +40,13 @@
       border: 1px solid var(--line);
       border-radius: 8px;
     }
+    .controls select {
+      min-height: 36px;
+      padding: 0.25rem 0.5rem;
+      font: inherit;
+      border: 1px solid var(--field);
+      border-radius: 6px;
+    }
     .grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
@@ -58,7 +65,8 @@
       gap: 0.25rem;
       margin: 0.75rem 0;
     }
-    #surface input {
+    #surface input,
+    #surface select {
       min-width: 0;
       padding: 0.45rem 0.6rem;
       font: inherit;
@@ -109,6 +117,15 @@
   <noscript>The delivery note stays editable while a price changes. Completion enables confirmation; failure disables it. <a href="https://github.com/phil8-li/open-genui-protocol#public-entry-points">Read the API guide</a>.</noscript>
   <p id="unavailable" role="alert" hidden>Replay unavailable. <a href="./replay.html">Retry</a></p>
   <div class="controls" inert>
+    <label>
+      Scenario
+      <select id="scenario-select">
+        <option value="checkout">Checkout (default)</option>
+        <option value="failed">Checkout (failure branch)</option>
+        <option value="reorder-options">Reorder + shipping options</option>
+        <option value="conflict-resync">Conflict + resync recovery</option>
+      </select>
+    </label>
     <button id="prev" type="button">Prev</button>
     <button id="next" type="button">Next</button>
     <button id="delayed-price" type="button">Update price in 2s (keep typing!)</button>
@@ -119,6 +136,7 @@
     <label>
       <input id="failure-mode" type="checkbox" /> Failure branch
     </label>
+    <button id="try-failed-batch" type="button">Trigger invalid batch (last op missing)</button>
     <button id="verify-reconnect" type="button">Verify reconnect from step</button>
   </div>
 
@@ -147,6 +165,13 @@
     </section>
   </div>
 
+  <div class="grid">
+    <section class="panel">
+      <h2>Observability</h2>
+      <pre id="observability-output"></pre>
+    </section>
+  </div>
+
   <script type="module">
     const [runtime, fixture] = await Promise.all([
       import("./dist/index.js"), import("./fixtures/checkout-replay.mjs"),
@@ -154,8 +179,14 @@
       document.querySelector("#unavailable").hidden = false
       throw error
     })
-    const { createDraftScope, renderKeyed, renderText, replay } = runtime
-    const { checkoutEvents, checkoutFailedEvents } = fixture
+    const { apply, createDraftScope, renderKeyed, renderText, replay } = runtime
+    const {
+      checkoutEvents,
+      checkoutFailedEvents,
+      checkoutFailedBatchEvent,
+      checkoutReorderOptionsEvents,
+      checkoutConflictEvents,
+    } = fixture
 
     const surfaceEl = document.querySelector("#surface")
     const statusBadge = document.querySelector("#status-badge")
@@ -163,17 +194,234 @@
     const textFallbackEl = document.querySelector("#text-fallback")
     const snapshotJsonEl = document.querySelector("#snapshot-json")
     const reconnectOutEl = document.querySelector("#reconnect-output")
+    const observabilityOutEl = document.querySelector("#observability-output")
     const slider = document.querySelector("#slider")
     const stepLabel = document.querySelector("#step-label")
     const failureToggle = document.querySelector("#failure-mode")
+    const scenarioSelect = document.querySelector("#scenario-select")
+    const tryFailedBatchBtn = document.querySelector("#try-failed-batch")
 
     const draftScopes = createDraftScope()
+    const observer = typeof runtime.createSurfaceObserver === "function"
+      ? runtime.createSurfaceObserver()
+      : null
+
     let step = 0
+    let activeScenario = "checkout"
     let activeEvents = checkoutEvents
-    let replayed = replay(activeEvents)
+    let activeEventIndices = checkoutEvents.map((_, i) => i)
+    let replayed = replay(activeEvents, observer ? { observer } : undefined)
+    let previousSnapshot = null
+    let lastRejectionCategory = null
+    let lastResyncReason = null
+    let lastFallbackNotice = null
+    let lastConflictLog = []
 
     function currentDrafts(surfaceId) {
       return draftScopes.forSurface(surfaceId)
+    }
+
+    function stripOptionsFallback(events) {
+      const stripNode = (node) => {
+        if (!node || typeof node !== "object") return node
+        const copy = { ...node }
+        if ("options" in copy) {
+          const opts = Array.isArray(copy.options) ? copy.options.map((o) => o.label).join(", ") : ""
+          delete copy.options
+          if (opts) copy.placeholder = opts
+        }
+        return copy
+      }
+      return events.map((ev) => {
+        if (ev.type === "surface.started") {
+          return {
+            ...ev,
+            data: {
+              ...ev.data,
+              root: { ...ev.data.root, children: ev.data.root.children.map(stripNode) },
+            },
+          }
+        }
+        if (ev.type === "surface.updated") {
+          return {
+            ...ev,
+            data: {
+              ...ev.data,
+              patch: ev.data.patch.map((op) => (op.node ? { ...op, node: stripNode(op.node) } : op)),
+            },
+          }
+        }
+        return ev
+      })
+    }
+
+    function replayConflictFallback(events, initialState) {
+      const snapshots = []
+      const indices = []
+      const conflicts = []
+      let state = initialState
+      let resyncRequired = false
+      for (let i = 0; i < events.length; i++) {
+        const ev = events[i]
+        if (resyncRequired) {
+          if (ev.type === "surface.started") {
+            state = apply(undefined, ev)
+            resyncRequired = false
+            conflicts.push({ index: i, outcome: "resynced", resyncReason: "snapshot_reset" })
+            snapshots.push(state)
+            indices.push(i)
+          }
+          continue
+        }
+        try {
+          state = apply(state, ev)
+          snapshots.push(state)
+          indices.push(i)
+        } catch (err) {
+          const code = err?.code ?? "invalid_event"
+          if (code === "stale_revision" && ev.type === "surface.updated" && state) {
+            if (ev.data.nextRevision <= state.revision || ev.data.baseRevision < state.revision) {
+              conflicts.push({ index: i, outcome: "dropped", rejectionCategory: code, resyncReason: "stale_revision" })
+              continue
+            }
+            resyncRequired = true
+            conflicts.push({ index: i, outcome: "resync_required", rejectionCategory: code, resyncReason: "revision_gap" })
+            continue
+          }
+          resyncRequired = true
+          conflicts.push({ index: i, outcome: "resync_required", rejectionCategory: code, resyncReason: code })
+        }
+      }
+      return { snapshots, final: state, indices, conflicts }
+    }
+
+    function computeFallbackDiff(prev, next) {
+      if (!prev || prev.id !== next.id) {
+        return {
+          changedNodes: next.items.length,
+          rerenderedNodes: next.items.length,
+          untouchedNodes: 0,
+        }
+      }
+      const prevById = new Map(prev.items.map((item) => [item.id, item]))
+      let changed = 0
+      for (const item of next.items) {
+        const prior = prevById.get(item.id)
+        if (!prior || JSON.stringify(prior) !== JSON.stringify(item)) changed++
+      }
+      const nextIds = new Set(next.items.map((item) => item.id))
+      for (const item of prev.items) {
+        if (!nextIds.has(item.id)) changed++
+      }
+      const rerendered = Math.min(next.items.length, changed)
+      const untouched = Math.max(0, next.items.length - rerendered)
+      return { changedNodes: changed, rerenderedNodes: rerendered, untouchedNodes: untouched }
+    }
+
+    function updateObservability(metrics, snapshot) {
+      const stats = observer?.stats?.()
+      const rejectionCategory = lastRejectionCategory ?? stats?.lastRejectionCategory ?? null
+      const resyncReason =
+        lastResyncReason ??
+        stats?.lastResyncReason ??
+        (snapshot.status === "failed" ? "surface_failed" : null)
+      const readout = {
+        scenario: activeScenario,
+        revision: snapshot.revision,
+        status: snapshot.status,
+        changedNodes: metrics.changedNodes,
+        rerenderedNodes: metrics.rerenderedNodes,
+        untouchedNodes: metrics.untouchedNodes,
+        rejectionCategory,
+        resyncReason,
+      }
+      if (metrics.mode) readout.renderMode = metrics.mode
+      if (lastConflictLog.length) readout.conflicts = lastConflictLog
+      if (lastFallbackNotice) readout.note = lastFallbackNotice
+      observabilityOutEl.textContent = JSON.stringify(readout, null, 2)
+    }
+
+    function loadScenario(name) {
+      activeScenario = name
+      lastRejectionCategory = null
+      lastResyncReason = null
+      lastFallbackNotice = null
+      lastConflictLog = []
+      previousSnapshot = null
+      observer?.reset?.()
+
+      if (name === "checkout") {
+        failureToggle.checked = false
+        activeEvents = checkoutEvents
+        activeEventIndices = activeEvents.map((_, i) => i)
+        replayed = replay(activeEvents, observer ? { observer } : undefined)
+      } else if (name === "failed") {
+        failureToggle.checked = true
+        activeEvents = checkoutFailedEvents
+        activeEventIndices = activeEvents.map((_, i) => i)
+        replayed = replay(activeEvents, observer ? { observer } : undefined)
+      } else if (name === "reorder-options") {
+        failureToggle.checked = false
+        activeEvents = checkoutReorderOptionsEvents
+        try {
+          replayed = replay(activeEvents, observer ? { observer } : undefined)
+          activeEventIndices = activeEvents.map((_, i) => i)
+        } catch (err) {
+          activeEvents = stripOptionsFallback(checkoutReorderOptionsEvents)
+          activeEventIndices = activeEvents.map((_, i) => i)
+          replayed = replay(activeEvents, observer ? { observer } : undefined)
+          lastFallbackNotice = `Runtime lacks selectable options (${err?.code ?? "unsupported"}); showing text-field fallback.`
+          actionLog.textContent = lastFallbackNotice
+        }
+      } else if (name === "conflict-resync") {
+        failureToggle.checked = false
+        activeEvents = checkoutConflictEvents
+        const conflicts = []
+        let usedNative = false
+        try {
+          const nativeReplay = replay(activeEvents, {
+            conflictPolicy: "resync",
+            ...(observer ? { observer } : {}),
+            onConflict: (diag) => conflicts.push(diag),
+          })
+          // If the loaded runtime ignores conflictPolicy, it would have thrown on stale_revision.
+          usedNative = true
+          replayed = nativeReplay
+          const indices = []
+          for (const snap of replayed.snapshots) {
+            const matchIdx = activeEvents.findIndex(
+              (ev, idx) =>
+                (indices.length === 0 || idx > indices[indices.length - 1]) &&
+                ((ev.type === "surface.started" && ev.data.revision === snap.revision && snap.status === "streaming") ||
+                  (ev.type === "surface.updated" && ev.data.nextRevision === snap.revision && snap.status === "streaming") ||
+                  (ev.type === "surface.completed" && ev.data.revision === snap.revision && snap.status === "completed") ||
+                  (ev.type === "surface.failed" && ev.data.revision === snap.revision && snap.status === "failed")),
+            )
+            indices.push(matchIdx >= 0 ? matchIdx : Math.min(indices.length, activeEvents.length - 1))
+          }
+          activeEventIndices = indices
+          lastConflictLog = conflicts
+          if (conflicts.length) {
+            const last = conflicts[conflicts.length - 1]
+            lastRejectionCategory = last.rejectionCategory ?? null
+            lastResyncReason = last.resyncReason ?? null
+          }
+        } catch {
+          if (!usedNative) {
+            const fallback = replayConflictFallback(activeEvents)
+            replayed = { snapshots: fallback.snapshots, final: fallback.final }
+            activeEventIndices = fallback.indices
+            lastConflictLog = fallback.conflicts
+            const last = fallback.conflicts[fallback.conflicts.length - 1]
+            lastRejectionCategory = last?.rejectionCategory ?? "stale_revision"
+            lastResyncReason = last?.resyncReason ?? "snapshot_reset"
+            lastFallbackNotice = "Runtime lacks native conflictPolicy; emulated resync recovery in viewer."
+          }
+        }
+      }
+
+      step = 0
+      draw()
     }
 
     function draw() {
@@ -184,8 +432,13 @@
       stepLabel.textContent = `${step} / ${replayed.snapshots.length - 1} (rev ${snapshot.revision})`
       statusBadge.textContent = snapshot.status
 
+      let capturedMetrics = null
       renderKeyed(surfaceEl, snapshot, {
         drafts,
+        ...(observer ? { observer } : {}),
+        onMetrics: (metrics) => {
+          capturedMetrics = metrics
+        },
         onDraft: (id, value) => {
           textFallbackEl.textContent = renderText(snapshot, { drafts })
           actionLog.textContent = `Draft saved for "${id}" (${value.length} chars)`
@@ -195,6 +448,10 @@
           actionLog.textContent = `Host authorized action "${id}" with note: ${JSON.stringify(note)}`
         },
       })
+
+      const metrics = capturedMetrics ?? computeFallbackDiff(previousSnapshot, snapshot)
+      updateObservability(metrics, snapshot)
+      previousSnapshot = snapshot
 
       textFallbackEl.textContent = renderText(snapshot, { drafts })
       snapshotJsonEl.textContent = JSON.stringify(snapshot, null, 2)
@@ -215,11 +472,68 @@
       draw()
     })
 
+    scenarioSelect.addEventListener("change", () => {
+      loadScenario(scenarioSelect.value)
+    })
+
     failureToggle.addEventListener("change", () => {
-      activeEvents = failureToggle.checked ? checkoutFailedEvents : checkoutEvents
-      replayed = replay(activeEvents)
-      step = Math.min(step, replayed.snapshots.length - 1)
-      draw()
+      const nextScenario = failureToggle.checked ? "failed" : "checkout"
+      scenarioSelect.value = nextScenario
+      loadScenario(nextScenario)
+    })
+
+    // Preserve active input focus inside #surface when clicking the failed-batch test button.
+    tryFailedBatchBtn.addEventListener("mousedown", (event) => {
+      if (surfaceEl.contains(document.activeElement)) event.preventDefault()
+    })
+
+    tryFailedBatchBtn.addEventListener("click", () => {
+      const snapshot = replayed.snapshots[step]
+      const drafts = currentDrafts(snapshot.id)
+      const beforeJson = JSON.stringify(snapshot)
+      const input = surfaceEl.querySelector('input[data-field-input="delivery-note"]')
+      const hadFocus = Boolean(input && document.activeElement === input)
+      const beforeDraft = drafts.get("delivery-note") ?? ""
+      const beforeValue = input ? input.value : ""
+
+      const eventToTry =
+        snapshot.id === checkoutFailedBatchEvent.data.surfaceId &&
+        snapshot.revision === checkoutFailedBatchEvent.data.baseRevision
+          ? checkoutFailedBatchEvent
+          : {
+              ...checkoutFailedBatchEvent,
+              data: {
+                ...checkoutFailedBatchEvent.data,
+                surfaceId: snapshot.id,
+                baseRevision: snapshot.revision,
+                nextRevision: snapshot.revision + 1,
+                patch: checkoutFailedBatchEvent.data.patch.map((op) =>
+                  op.op === "insert" ? { ...op, parentId: snapshot.id } : op,
+                ),
+              },
+            }
+
+      try {
+        apply(snapshot, eventToTry, observer ? { observer } : undefined)
+        actionLog.textContent = "Unexpectedly accepted invalid batch"
+      } catch (err) {
+        const code = err?.code ?? "unknown_error"
+        const snapshotUnchanged = JSON.stringify(snapshot) === beforeJson
+        const draftIntact = (drafts.get("delivery-note") ?? "") === beforeDraft && (!input || input.value === beforeValue)
+        const focusIntact = !hadFocus || document.activeElement === input
+        lastRejectionCategory = code
+        lastResyncReason =
+          typeof runtime.classifyResyncReason === "function"
+            ? runtime.classifyResyncReason(code)
+            : code
+        actionLog.textContent =
+          `Atomic rollback: SurfaceError("${code}") — snapshot unchanged: ${snapshotUnchanged}, ` +
+          `draft intact: ${draftIntact}, focus intact: ${focusIntact}`
+        updateObservability(
+          { changedNodes: 0, rerenderedNodes: 0, untouchedNodes: snapshot.items.length },
+          snapshot,
+        )
+      }
     })
 
     document.querySelector("#delayed-price").addEventListener("click", () => {
@@ -229,17 +543,28 @@
       if (input) input.focus()
       actionLog.textContent = "Focus is in Delivery note — keep typing! Price updates in 2 seconds..."
       setTimeout(() => {
-        step = 1
+        step = Math.min(1, replayed.snapshots.length - 1)
         draw()
         const stillFocused = document.activeElement === surfaceEl.querySelector('input[data-field-input="delivery-note"]')
-        actionLog.textContent = `Price updated to rev 1. Input stayed focused: ${stillFocused}`
+        actionLog.textContent = `Price updated to rev ${replayed.snapshots[step].revision}. Input stayed focused: ${stillFocused}`
       }, 2000)
     })
 
     document.querySelector("#verify-reconnect").addEventListener("click", () => {
       const fromSnapshot = replayed.snapshots[step]
-      const remaining = activeEvents.slice(step + 1)
-      const resumed = replay(remaining, { initialState: fromSnapshot })
+      const eventIndex = activeEventIndices[step] ?? step
+      const remaining = activeEvents.slice(eventIndex + 1)
+      let resumed
+      if (activeScenario === "conflict-resync") {
+        try {
+          resumed = replay(remaining, { initialState: fromSnapshot, conflictPolicy: "resync" })
+        } catch {
+          const fallback = replayConflictFallback(remaining, fromSnapshot)
+          resumed = { final: fallback.final }
+        }
+      } else {
+        resumed = replay(remaining, { initialState: fromSnapshot })
+      }
       const equal = JSON.stringify(resumed.final) === JSON.stringify(replayed.final)
       reconnectOutEl.textContent = JSON.stringify(
         {
