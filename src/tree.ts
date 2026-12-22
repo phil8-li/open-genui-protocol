@@ -124,15 +124,19 @@ function freezePayload(value: object): boolean {
 
 type Ownership = { readonly immutable: boolean }
 function detach<T extends { children?: readonly SurfaceNode[] }>(source: T, ownership: Ownership): T {
-  const copy = { ...source }
-  for (const key of Object.keys(copy) as (keyof T)[]) {
-    if (key === "children") continue
-    const value = copy[key]
-    if (value !== null && (typeof value === "object" || typeof value === "function" || typeof value === "symbol")) {
-      const detached = structuredClone(value)
-      if (ownership.immutable && !freezePayload(detached as object)) throw new TypeError("Mutable payload")
-      copy[key] = detached
+  // Match structuredClone's own enumerable string keys. Spreading the input
+  // would also invoke symbol getters and leak untracked symbol-keyed objects.
+  const copy = {} as T
+  for (const key of Object.keys(source) as (keyof T)[]) {
+    let value = source[key]
+    if (key !== "children" && value !== null &&
+        (typeof value === "object" || typeof value === "function" || typeof value === "symbol")) {
+      value = structuredClone(value)
+      if (ownership.immutable && !freezePayload(value as object)) throw new TypeError("Mutable payload")
     }
+    if (key === "__proto__") {
+      Object.defineProperty(copy, key, { value, enumerable: true, writable: true, configurable: true })
+    } else copy[key] = value
   }
   return copy
 }
@@ -192,7 +196,7 @@ function initialize<N extends SurfaceNode>(
     if (!next) return null
     children.push(next)
   }
-  if (immutable) for (const { node } of index.values()) seal(node)
+  if (immutable || options.validateNode) for (const { node } of index.values()) seal(node)
   if (options.validateNode) {
     for (const { node } of index.values()) if (!options.validateNode(node)) return null
   }
@@ -256,7 +260,7 @@ function transact<N extends SurfaceNode>(
       })
       if (!next) return null
       if (op === "replace" && next.id !== children[index].id) return null
-      if (immutable) for (const item of added) seal(item.node)
+      if (immutable || options.validateNode) for (const item of added) seal(item.node)
       if (options.validateNode) {
         for (const item of added) if (!options.validateNode(item.node)) return null
       }
@@ -273,7 +277,7 @@ function transact<N extends SurfaceNode>(
     // remove + insert may temporarily violate a nonempty-group constraint.
     while (entry) {
       const node = { ...entry.node, children }
-      if (immutable) seal(node)
+      if (immutable || options.validateNode) seal(node)
       changes.set(node.id, { ...entry, node })
       const above = entry.parent === root.id ? undefined : lookup(entry.parent)
       children = (above?.node ?? root).children!.slice() as N[]
@@ -365,6 +369,11 @@ export function patchTree<N extends SurfaceNode>(
       store = initialize(root, limits, immutable)
     }
     if (!store || transact(store, patches, limits) === null) return null
+    // Hooks see frozen structure, even on the writable path. Return a new
+    // mutable copy and verify its shape without callbacks or recursive cloning.
+    if (!immutable && limits.validateNode) {
+      return initialize(store.root, { ...limits, validateNode: undefined }, false)?.root ?? null
+    }
     if (immutable && !limits.validateNode) {
       indexes.set(store.root, { store, maxNodes: limits.maxNodes, maxDepth: limits.maxDepth })
     }

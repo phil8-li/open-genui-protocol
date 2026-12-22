@@ -1416,3 +1416,39 @@ test("writable item edits cannot leave stale IDs, duplicates, content or button 
   assert.equal(root.children[0].tagName, "BUTTON")
   assert.equal(root.children[0].disabled, true)
 })
+
+test("tree admission ignores symbols and preserves own __proto__ data without aliasing", () => {
+  const key = Symbol("metadata"), hidden = Symbol("getter")
+  const meta = { n: 1 }
+  const node = { ...leaf("a"), [key]: meta, ["__proto__"]: meta, get [hidden]() { throw Error("unexpected read") } }
+  const root = { id: "r", children: [node], [key]: meta }
+  const insert = { op: "insert", parentId: "r", index: 1, node: { ...leaf("b"), [key]: meta } }
+  const session = createTreeSession(root)
+  const outputs = [session.apply([insert]), patchTree(root, [insert]), patchTree(root, [insert], { immutable: true })]
+  meta.n = 2
+  for (const tree of outputs) {
+    for (const item of [tree, ...tree.children]) assert.deepEqual(Object.getOwnPropertySymbols(item), [])
+    assert.equal(Object.getPrototypeOf(tree.children[0]), Object.prototype)
+    assert.deepEqual(tree.children[0].__proto__, { n: 1 })
+  }
+  assert.equal(session.getNode("a")[key], undefined)
+})
+
+test("writable custom validation cannot corrupt the live index or retain result references", () => {
+  const root = { id: "r", children: [leaf("a"), leaf("b")] }
+  const invalid = { validateNode(node) { if (node.id === "a") node.id = "b"; return true } }
+  assert.equal(patchTree(root, [], invalid), null)
+  const empty = { id: "r", children: [] }
+  assert.equal(patchTree(empty, [{ op: "insert", parentId: "r", index: 0, node: root.children[0] }], invalid), null)
+  const parent = { id: "r", children: [group("g", leaf("a"))] }
+  assert.equal(patchTree(parent, [replace(leaf("a", "new"))], { validateNode(node) {
+    if (node.children?.[0]?.text === "new") node.children[0].id = "g"
+    return true
+  } }), null)
+  let retained
+  const next = patchTree(root, [replace(leaf("a", "new"))], { validateNode(node) { retained = node; return true } })
+  assert.notEqual(next.children[0], retained)
+  next.children[0].text = "editable"
+  assert.equal(next.children[0].text, "editable")
+  assert.deepEqual(root.children, [leaf("a"), leaf("b")])
+})
