@@ -277,6 +277,46 @@ test("G3: an event that cannot be parsed belongs to no surface", () => {
   assert.throws(() => replaySurfaces(events), { code: "invalid_event" })
 })
 
+test("replaySurfaces has a bound for open surfaces and for surfaces that wait for their start", () => {
+  const ids = (n, prefix) => Array.from({ length: n }, (_, i) => `${prefix}${i}`), seen = [], options = { conflictPolicy: "resync", onConflict: (diag) => seen.push(diag) }
+  const refused = () => seen.filter((diag) => diag.rejectionCategory === "too_many_items")
+  const lost = ids(5000, "lost").map((id) => update(id, 3, [put("p", "x")])), starts = ids(500, "s").map((id) => start(id, [text("p", "0")]))
+  const result = replaySurfaces([...lost, ...starts, update("s0", 0, [put("p", "1")]), update("s499", 0, [put("p", "1")])], options)
+  // Unknown ids cannot take the room of real surfaces, and every refused event is reported.
+  assert.deepEqual([...result.keys()], ids(64, "s"))
+  assert.equal(result.get("s0").final.revision, 1)
+  assert.equal(refused().length, 5000 - 64 + 500 - 64 + 1)
+  assert.deepEqual([refused()[0].surfaceId, refused()[0].eventIndex, refused()[0].outcome, refused().at(-1).surfaceId], ["lost64", 64, "rejected", "s499"])
+
+  // A surface that waited can still start while there is room, and a resumed one always goes on.
+  seen.length = 0
+  const events = [update("late", 0, [put("p", "1")]), start("a", [text("p", "0")]), start("late", [text("p", "0")]), start("b", [text("p", "0")])]
+  const two = replaySurfaces(events, { ...options, maxSurfaces: 2 })
+  assert.deepEqual([[...two].map(([id, { final }]) => [id, final.revision]), refused().map(({ surfaceId }) => surfaceId)], [[["late", 1], ["a", 0]], ["b"]])
+  const next = replaySurfaces([update("late", 1, [put("p", "2")]), start("c", [])], { ...options, maxSurfaces: 1, resume: two })
+  assert.deepEqual([[...next.keys()], next.get("late").final.revision], [["late", "a"], 2])
+  assert.equal(replaySurfaces(starts, { ...options, maxSurfaces: 500 }).size, 500)
+
+  assert.throws(() => replaySurfaces(starts), { code: "too_many_items" })
+  assert.equal(replaySurfaces(starts, { conflictPolicy: "drop-stale" }).size, 64)
+  for (const maxSurfaces of [0, 1.5, NaN, "2"]) assert.throws(() => replaySurfaces([], { maxSurfaces }), RangeError)
+})
+
+test("replaySurfaces: the waiting events of all surfaces share one limit of bytes, and an applied one gives its room back", () => {
+  const big = (id, base) => update(id, base, Array.from({ length: 100 }, () => put("p", "x".repeat(4000)))), size = JSON.stringify(big("s0", 1)).length, room = Math.floor(4 * 1024 * 1024 / size)
+  const ids = Array.from({ length: room + 3 }, (_, i) => `s${i}`), full = []
+  const early = ids.map((id) => big(id, 1)), options = { conflictPolicy: "resync", onConflict: (diag) => { if (diag.rejectionCategory === "event_too_large") full.push(diag.surfaceId) } }
+  const starts = ids.map((id) => start(id, [text("p", "0")])), missing = ids.map((id) => update(id, 0, [put("p", "1")]))
+  const result = replaySurfaces([...starts, ...early, ...missing], options)
+  assert.deepEqual(full, ids.slice(room))
+  assert.deepEqual(ids.map((id) => result.get(id).final.revision), ids.map((_, i) => i < room ? 2 : 1))
+  assert.equal(result.get(ids.at(-1)).checkpoint.resyncRequired, true)
+  // The gap of each surface closes before the next one opens, so nothing is refused.
+  full.length = 0
+  const healed = replaySurfaces([...starts, ...ids.flatMap((_, i) => [early[i], missing[i]])], options)
+  assert.deepEqual([full, ids.every((id) => healed.get(id).final.revision === 2)], [[], true])
+})
+
 // ---------------------------------------------------------------------------
 // G5: gaps that close
 // ---------------------------------------------------------------------------

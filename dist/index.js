@@ -811,7 +811,7 @@ const MAX_RETIRED_EPOCHS = 16;
 function requiredRevision(event) {
     return event.type === "surface.updated" ? event.data.baseRevision : event.data.revision;
 }
-function createReplayer(options, initialState, checkpoint) {
+function createReplayer(options, initialState, checkpoint, pool = { bytes: 0 }) {
     const maxSnapshots = options?.maxSnapshots;
     const policy = options?.conflictPolicy ?? "strict";
     const observer = options?.observer;
@@ -830,6 +830,7 @@ function createReplayer(options, initialState, checkpoint) {
     let keepsLater = false;
     let canClose = false;
     let waiting = [];
+    let counted = 0;
     const lost = new Map();
     function commit(next) {
         state = next;
@@ -877,18 +878,22 @@ function createReplayer(options, initialState, checkpoint) {
         keepsLater = gap;
         canClose = gap;
     }
+    function countWaiting() {
+        const bytes = waiting.reduce((sum, entry) => sum + entry.bytes, 0);
+        pool.bytes += bytes - counted;
+        counted = bytes;
+    }
     function keep(entry) {
         const { epoch } = entry.event.data;
         const required = requiredRevision(entry.event);
         const terminal = entry.event.type !== "surface.updated";
-        let bytes = entry.bytes;
-        for (const { event, bytes: size } of waiting) {
+        for (const { event } of waiting) {
             if (event.data.epoch === epoch && requiredRevision(event) === required &&
                 (event.type !== "surface.updated") === terminal)
                 return true;
-            bytes += size;
         }
-        if (waiting.length < MAX_WAITING_EVENTS && bytes <= MAX_WAITING_BYTES) {
+        countWaiting();
+        if (waiting.length < MAX_WAITING_EVENTS && pool.bytes + entry.bytes <= MAX_WAITING_BYTES) {
             waiting.push(entry);
             return true;
         }
@@ -1001,9 +1006,11 @@ function createReplayer(options, initialState, checkpoint) {
         }
         const waits = epoch !== undefined ? inBarrier || keepsLater : sameRun && keepsLater;
         const kept = !waits || keep({ event, bytes, eventIndex });
-        report(refused ?? describe(event, eventIndex, "dropped", kept ? null : "event_too_large"));
+        const category = kept ? null : "event_too_large";
+        report(refused ? { ...refused, rejectionCategory: category ?? refused.rejectionCategory } : describe(event, eventIndex, "dropped", category));
     }
     return {
+        get started() { return state !== undefined; },
         receive(parsed, eventIndex) {
             if (!parsed.ok) {
                 const reason = classifyResyncReason(parsed.code);
@@ -1037,6 +1044,7 @@ function createReplayer(options, initialState, checkpoint) {
                 else {
                     receiveLater(event, byteLength, eventIndex);
                 }
+                countWaiting();
                 return;
             }
             if (policy === "drop-stale" && state !== undefined && event.data.epoch === state.epoch && isStaleForState(state, event)) {
@@ -1093,40 +1101,56 @@ export function replay(events, options) {
 }
 export function replaySurfaces(events, options) {
     checkReplayOptions(options);
+    const maxSurfaces = options?.maxSurfaces ?? 64;
+    if (!Number.isSafeInteger(maxSurfaces) || maxSurfaces < 1)
+        throw new RangeError("Invalid maxSurfaces");
     const replayers = new Map();
+    const pool = { bytes: 0 };
     if (options?.resume) {
         for (const [surfaceId, { final, checkpoint }] of options.resume) {
-            replayers.set(surfaceId, createReplayer(options, final, checkpoint));
+            replayers.set(surfaceId, createReplayer(options, final, checkpoint, pool));
         }
     }
+    let open = replayers.size;
     let eventIndex = -1;
+    const refuse = (event, code, message) => {
+        const diag = {
+            surfaceId: event?.data.surfaceId ?? null,
+            eventType: event?.type ?? null,
+            outcome: "rejected",
+            revision: null,
+            changedNodes: 0,
+            rejectionCategory: code,
+            resyncReason: classifyResyncReason(code),
+            eventIndex,
+        };
+        options?.observer?.recordApply(diag);
+        options?.onConflict?.(diag);
+        if ((options?.conflictPolicy ?? "strict") === "strict")
+            throw new SurfaceError(code, message);
+    };
     for (const raw of events) {
         eventIndex += 1;
         const parsed = parseSurfaceEventResult(raw, options);
         if (!parsed.ok) {
-            const diag = {
-                surfaceId: null,
-                eventType: null,
-                outcome: "rejected",
-                revision: null,
-                changedNodes: 0,
-                rejectionCategory: parsed.code,
-                resyncReason: classifyResyncReason(parsed.code),
-                eventIndex,
-            };
-            options?.observer?.recordApply(diag);
-            options?.onConflict?.(diag);
-            if ((options?.conflictPolicy ?? "strict") === "strict")
-                throw new SurfaceError(parsed.code, parsed.message);
+            refuse(null, parsed.code, parsed.message);
             continue;
         }
-        const { surfaceId } = parsed.event.data;
-        let replayer = replayers.get(surfaceId);
+        const { event } = parsed;
+        let replayer = replayers.get(event.data.surfaceId);
+        const started = replayer?.started === true;
+        if (!started && (open >= maxSurfaces ||
+            (!replayer && event.type !== "surface.started" && replayers.size - open >= maxSurfaces))) {
+            refuse(event, "too_many_items", `More than ${maxSurfaces} surfaces`);
+            continue;
+        }
         if (!replayer) {
-            replayer = createReplayer(options, undefined, undefined);
-            replayers.set(surfaceId, replayer);
+            replayer = createReplayer(options, undefined, undefined, pool);
+            replayers.set(event.data.surfaceId, replayer);
         }
         replayer.receive(parsed, eventIndex);
+        if (!started && replayer.started)
+            open += 1;
     }
     const results = new Map();
     for (const [surfaceId, replayer] of replayers) {

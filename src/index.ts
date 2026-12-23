@@ -1123,6 +1123,7 @@ function requiredRevision(event: SurfaceEvent): number {
 }
 
 type Replayer = {
+  readonly started: boolean
   receive(parsed: ParseSurfaceEventResult, eventIndex: number): void
   result(): ReplayResult | undefined
 }
@@ -1131,6 +1132,7 @@ function createReplayer(
   options: ReplayOptions | undefined,
   initialState: State | undefined,
   checkpoint: ReplayCheckpoint | undefined,
+  pool = { bytes: 0 },
 ): Replayer {
   const maxSnapshots = options?.maxSnapshots
   const policy: ConflictPolicy = options?.conflictPolicy ?? "strict"
@@ -1153,6 +1155,7 @@ function createReplayer(
   let keepsLater = false
   let canClose = false
   let waiting: WaitingEvent[] = []
+  let counted = 0 // the part of `pool` that belongs to this surface
   // For each run, the revision after the newest event that did not fit.
   const lost = new Map<string | undefined, number>()
 
@@ -1216,18 +1219,23 @@ function createReplayer(
     canClose = gap
   }
 
+  function countWaiting(): void {
+    const bytes = waiting.reduce((sum, entry) => sum + entry.bytes, 0)
+    pool.bytes += bytes - counted
+    counted = bytes
+  }
+
   /** Returns false when the buffer is full. A duplicate counts as kept. */
   function keep(entry: WaitingEvent): boolean {
     const { epoch } = entry.event.data
     const required = requiredRevision(entry.event)
     const terminal = entry.event.type !== "surface.updated"
-    let bytes = entry.bytes
-    for (const { event, bytes: size } of waiting) {
+    for (const { event } of waiting) {
       if (event.data.epoch === epoch && requiredRevision(event) === required &&
           (event.type !== "surface.updated") === terminal) return true
-      bytes += size
     }
-    if (waiting.length < MAX_WAITING_EVENTS && bytes <= MAX_WAITING_BYTES) {
+    countWaiting()
+    if (waiting.length < MAX_WAITING_EVENTS && pool.bytes + entry.bytes <= MAX_WAITING_BYTES) {
       waiting.push(entry)
       return true
     }
@@ -1348,10 +1356,13 @@ function createReplayer(
     // An event that was refused for another reason than a gap is not tried again.
     const waits = epoch !== undefined ? inBarrier || keepsLater : sameRun && keepsLater
     const kept = !waits || keep({ event, bytes, eventIndex })
-    report(refused ?? describe(event, eventIndex, "dropped", kept ? null : "event_too_large"))
+    const category = kept ? null : "event_too_large" // no room: other surfaces can fill the buffer too
+    report(refused ? { ...refused, rejectionCategory: category ?? refused.rejectionCategory } : describe(event, eventIndex, "dropped", category))
   }
 
   return {
+    get started() { return state !== undefined },
+
     receive(parsed, eventIndex): void {
       if (!parsed.ok) {
         const reason = classifyResyncReason(parsed.code)
@@ -1382,6 +1393,7 @@ function createReplayer(
         } else {
           receiveLater(event, byteLength, eventIndex)
         }
+        countWaiting()
         return
       }
 
@@ -1447,47 +1459,67 @@ export function replay(events: Iterable<unknown>, options?: ReplayOptions): Repl
  * `resume` to go on. A surface without a start has no entry: with "resync",
  * `onConflict` reports it. An event that cannot be parsed belongs to no surface:
  * "strict" throws, the other policies report it with `surfaceId: null`.
+ *
+ * At most `maxSurfaces` surfaces open (default 64), and as many can wait for
+ * their start. The waiting events of all surfaces share 4 MiB. An event for one
+ * surface too many is refused with `too_many_items`: "strict" throws, the other
+ * policies report it. Surfaces in `resume` always go on.
  */
 export function replaySurfaces(
   events: Iterable<unknown>,
   options?: Omit<ReplayOptions, "initialState" | "checkpoint"> & {
     resume?: ReadonlyMap<string, ReplayResult>
+    maxSurfaces?: number
   },
 ): ReadonlyMap<string, ReplayResult> {
   checkReplayOptions(options)
+  const maxSurfaces = options?.maxSurfaces ?? 64
+  if (!Number.isSafeInteger(maxSurfaces) || maxSurfaces < 1) throw new RangeError("Invalid maxSurfaces")
   const replayers = new Map<string, Replayer>()
+  const pool = { bytes: 0 }
   if (options?.resume) {
     for (const [surfaceId, { final, checkpoint }] of options.resume) {
-      replayers.set(surfaceId, createReplayer(options, final, checkpoint))
+      replayers.set(surfaceId, createReplayer(options, final, checkpoint, pool))
     }
   }
+  let open = replayers.size
   let eventIndex = -1
+  const refuse = (event: SurfaceEvent | null, code: SurfaceErrorCode, message: string): void => {
+    const diag: ApplyDiagnostic = {
+      surfaceId: event?.data.surfaceId ?? null,
+      eventType: event?.type ?? null,
+      outcome: "rejected",
+      revision: null,
+      changedNodes: 0,
+      rejectionCategory: code,
+      resyncReason: classifyResyncReason(code),
+      eventIndex,
+    }
+    options?.observer?.recordApply(diag)
+    options?.onConflict?.(diag)
+    if ((options?.conflictPolicy ?? "strict") === "strict") throw new SurfaceError(code, message)
+  }
   for (const raw of events) {
     eventIndex += 1
     const parsed = parseSurfaceEventResult(raw, options)
     if (!parsed.ok) {
-      const diag: ApplyDiagnostic = {
-        surfaceId: null,
-        eventType: null,
-        outcome: "rejected",
-        revision: null,
-        changedNodes: 0,
-        rejectionCategory: parsed.code,
-        resyncReason: classifyResyncReason(parsed.code),
-        eventIndex,
-      }
-      options?.observer?.recordApply(diag)
-      options?.onConflict?.(diag)
-      if ((options?.conflictPolicy ?? "strict") === "strict") throw new SurfaceError(parsed.code, parsed.message)
+      refuse(null, parsed.code, parsed.message)
       continue
     }
-    const { surfaceId } = parsed.event.data
-    let replayer = replayers.get(surfaceId)
+    const { event } = parsed
+    let replayer = replayers.get(event.data.surfaceId)
+    const started = replayer?.started === true
+    if (!started && (open >= maxSurfaces ||
+        (!replayer && event.type !== "surface.started" && replayers.size - open >= maxSurfaces))) {
+      refuse(event, "too_many_items", `More than ${maxSurfaces} surfaces`)
+      continue
+    }
     if (!replayer) {
-      replayer = createReplayer(options, undefined, undefined)
-      replayers.set(surfaceId, replayer)
+      replayer = createReplayer(options, undefined, undefined, pool)
+      replayers.set(event.data.surfaceId, replayer)
     }
     replayer.receive(parsed, eventIndex)
+    if (!started && replayer.started) open += 1
   }
   const results = new Map<string, ReplayResult>()
   for (const [surfaceId, replayer] of replayers) {

@@ -134,7 +134,7 @@ if (checkpoint.resyncRequired) requestSnapshot(final.id, final.revision)
 
 An event that arrives too early waits. When the missing one arrives, all of them apply in order. The event that closes the gap reports `resynced` with `revision_gap`, and the ones that waited report `applied` with their own `eventIndex`.
 
-- For each surface, 64 events or 4 MiB can wait. An event that does not fit is `dropped` with the category `event_too_large`, and `resyncRequired` stays true until its revision has passed.
+- For each surface, 64 events can wait, and 4 MiB in one call of `replay` or `replaySurfaces`. An event that does not fit is reported with the category `event_too_large`, and `resyncRequired` stays true until its revision has passed.
 - A snapshot drops waiting events that it already contains, and those of other runs. It applies the rest. A `surface.failed` that waits at the revision of the snapshot is dropped too: the snapshot recovers from it.
 - If a waiting event cannot apply, the surface stays at the last good revision. Then only a snapshot helps.
 - Events wait only inside one `replay` call. A gap that you carry over with `checkpoint` needs a snapshot, as before.
@@ -154,6 +154,9 @@ for (const { final } of surfaces.values()) renderKeyed(rootFor(final.id), final,
 
 Each surface has its own `ReplayResult`, with the snapshots of this call. A surface without a start has no entry; `onConflict` names it. An event that cannot be parsed belongs to no surface: `"strict"` throws, and the other policies
 report it with `surfaceId: null` and go on.
+
+At most 64 surfaces open in one call, and as many can wait for their start. Pass `maxSurfaces` to change it. An event for one surface too many is refused with `too_many_items`: `"strict"` throws, and the other policies report it with
+its `surfaceId` and go on. Surfaces in `resume` always go on.
 
 ## Try an action again after a failed send
 

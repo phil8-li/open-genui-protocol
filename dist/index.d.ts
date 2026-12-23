@@ -210,9 +210,15 @@ export declare function replay(events: Iterable<unknown>, options?: ReplayOption
  * `resume` to go on. A surface without a start has no entry: with "resync",
  * `onConflict` reports it. An event that cannot be parsed belongs to no surface:
  * "strict" throws, the other policies report it with `surfaceId: null`.
+ *
+ * At most `maxSurfaces` surfaces open (default 64), and as many can wait for
+ * their start. The waiting events of all surfaces share 4 MiB. An event for one
+ * surface too many is refused with `too_many_items`: "strict" throws, the other
+ * policies report it. Surfaces in `resume` always go on.
  */
 export declare function replaySurfaces(events: Iterable<unknown>, options?: Omit<ReplayOptions, "initialState" | "checkpoint"> & {
     resume?: ReadonlyMap<string, ReplayResult>;
+    maxSurfaces?: number;
 }): ReadonlyMap<string, ReplayResult>;
 export type FieldReading = Readonly<{
     id: string;
