@@ -76,48 +76,10 @@ export const { createRoot, hydrateRoot } = reactDomClient;
   return null
 }
 
-const EXAMPLE_CSS = `
-:root { --bg: #fafafc; --surface: #ffffff; --text: #111318; --text-2: #525866; --accent: #5b21b6; --accent-on: #ffffff; --alert: #ac2337; --line: rgba(17, 19, 24, 0.16); }
-* { box-sizing: border-box; }
-body { margin: 0; padding: 20px; background: var(--bg); color: var(--text); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
-main { max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
-[data-node-type="group"] > [data-part="title"] { font-weight: 600; margin-bottom: 8px; }
-[data-node-type="group"] > [data-slot] { display: flex; flex-direction: column; gap: 12px; }
-[data-node-type="group"][data-layout="row"] > [data-slot] { flex-direction: row; flex-wrap: wrap; align-items: flex-end; }
-[data-node-type="group"][data-layout="grid"] > [data-slot] { display: grid; grid-template-columns: repeat(var(--genui-columns, 2), minmax(0, 1fr)); }
-[data-node-type="group"][data-gap="small"] > [data-slot] { gap: 6px; }
-[data-node-type="group"][data-gap="large"] > [data-slot] { gap: 20px; }
-[data-node-type="group"][data-scroll="true"] { overflow: auto; max-height: 160px; border: 1px solid var(--line); border-radius: 10px; padding: 12px; background: var(--surface); }
-[data-node-type="field"], [data-node-type="checkbox"], [data-node-type="progress"] { display: flex; flex-direction: column; gap: 4px; }
-[data-node-type="checkbox"] > [data-part="row"] { display: flex; align-items: center; gap: 8px; }
-input:not([type="checkbox"]):not([type="radio"]), select, textarea { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); width: 100%; }
-[aria-invalid="true"] { border-color: var(--alert); }
-button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--text); cursor: pointer; }
-button[data-tone="primary"] { background: var(--accent); border-color: var(--accent); color: var(--accent-on); }
-button[data-tone="danger"] { background: var(--alert); border-color: var(--alert); color: #fff; }
-button[disabled], button[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-[data-node-type="notice"], [data-surface-alert] { padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); }
-[data-node-type="notice"][data-tone="success"] { border-left: 3px solid #00685c; }
-[data-node-type="notice"][data-tone="error"], [data-surface-alert] { border-color: var(--alert); color: var(--alert); }
-[data-part="error"] { color: var(--alert); font-size: 13px; margin: 0; }
-[data-part="description"], [data-part="summary"], [data-part="detail"], [data-part="message"] { color: var(--text-2); font-size: 13px; margin: 0; }
-[data-part="conflict"] { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px; border: 1px solid var(--accent); border-radius: 8px; font-size: 13px; }
-table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--line); }
-caption { text-align: left; font-weight: 600; margin-bottom: 6px; }
-th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; }
-[data-align="end"] { text-align: right; font-variant-numeric: tabular-nums; }
-[data-node-type="chart"] { margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
-[data-node-type="chart"] svg { width: 100%; max-width: 520px; height: auto; display: block; margin: 8px 0; }
-[data-node-type="chart"] svg text { fill: var(--text-2); }
-[data-node-type="chart"] rect, [data-node-type="chart"] circle { fill: var(--accent); cursor: pointer; }
-[data-node-type="chart"] polyline { stroke: var(--accent); stroke-width: 2; }
-[data-node-type="chart"] [data-part="axis"] { stroke: var(--line); }
-[data-node-type="chart"] [data-selected="true"] { fill: var(--alert); }
-[data-node-type="disclosure"] > [data-slot] { padding: 10px 12px; border-left: 2px solid var(--line); margin-top: 6px; }
-[data-node-type="asset"] img { max-width: 100%; height: auto; border-radius: 8px; }
-@media (max-width: 600px) { [data-node-type="group"][data-layout="grid"] > [data-slot] { grid-template-columns: 1fr; } }
-`
+const docsMd = readFileSync(join(rootDir, "docs/RENDERERS.md"), "utf8")
+const docsCssMatch = docsMd.match(/```css\n([\s\S]*?)```/)
+assert.ok(docsCssMatch, "Expected an example CSS block in docs/RENDERERS.md")
+const EXAMPLE_CSS = `${docsCssMatch[1]}\nbody { margin: 0; padding: 20px; background: var(--bg); }\nmain { max-width: 960px; margin: 0 auto; }\n`
 
 const server = createServer((req, res) => {
   const path = decodeURIComponent(req.url.split("?")[0])
@@ -329,7 +291,7 @@ try {
             const want = ctrl === "text" ? "Hello world" : "Line 1\nLine 2"
             const wantSel = ctrl === "text" ? "2,7" : "3,8"
             const keepFocus = evKind !== "removeReturn"
-            const keepSel = evKind !== "removeReturn" && evKind !== "kindChange"
+            const keepSel = evKind !== "removeReturn"
             return {
               ok: inp.value === want && (!keepFocus || a === inp) && (!keepSel || `${inp.selectionStart},${inp.selectionEnd}` === wantSel),
               detail: { val: inp.value, focused: a === inp, sel: `${inp.selectionStart},${inp.selectionEnd}`, blurs: window.__blurs },
@@ -443,9 +405,9 @@ try {
   await runMatrix(false)
   await runMatrix(true)
 
-  // ------------------------------------------------------------------ 2. Parity: 5,000 random changes, seed 20261223
+  // ------------------------------------------------------------------ 2. Parity: 5,000 random nested changes across all 13 components, compared every event
   await page.goto(`${baseUrl}/__test__`)
-  const parityMismatches = await page.evaluate(async ({ sessionModUrl }) => {
+  const parityRes = await page.evaluate(async ({ sessionModUrl }) => {
     const { createSurfaceSession } = await import(sessionModUrl)
     const { mountSurface } = await import("/dist/dom.js")
     let seed = 20261223
@@ -456,79 +418,155 @@ try {
       return ((t ^ (t >>> 14)) >>> 0) / 4294967296
     }
     const pick = (n) => Math.floor(next() * n)
+    const one = (...a) => a[pick(a.length)]
+    const maybe = (o) => (next() < 0.4 ? o : {})
     let serial = 0
-    const makeNode = (id = `n${serial++}`, allowGroup = true) => {
-      const k = pick(allowGroup ? 9 : 8)
-      if (k === 0) return { id, type: "text", text: `t${pick(50)}`, tone: ["neutral", "positive", "negative"][pick(3)] }
-      if (k === 1) return { id, type: "heading", text: `h${pick(50)}`, level: 2 + pick(3) }
-      if (k === 2) return { id, type: "notice", text: `msg${pick(20)}`, tone: ["info", "warning", "error"][pick(3)] }
-      if (k === 3) return { id, type: "button", text: `b${pick(20)}`, action: { name: "go" } }
-      if (k === 4) return { id, type: "field", label: `L${pick(9)}`, kind: ["text", "multiline", "number"][pick(3)], value: `v${pick(9)}` }
-      if (k === 5) return {
-        id, type: "field", label: `S${pick(9)}`, placeholder: "Pick",
-        options: ["a", "b", "c"].slice(0, 1 + pick(3)).map((v) => ({ value: v, label: `${v}${pick(5)}` })),
-      }
-      if (k === 6) return { id, type: "checkbox", label: `C${pick(9)}`, checked: pick(2) === 1 }
-      if (k === 7) return { id, type: "progress", label: `P${pick(9)}`, value: Number((pick(10) / 10).toFixed(1)) }
-      return { id, type: "group", title: `G${pick(9)}`, children: [makeNode(`n${serial++}`, false)] }
+    const leaf = {
+      heading: () => ({ text: `h${pick(20)}`, level: 1 + pick(6) }),
+      text: () => ({ text: `t${pick(20)}`, ...maybe({ tone: one("neutral", "positive", "warning", "negative") }), ...maybe({ live: "polite" }) }),
+      notice: () => ({ text: `n${pick(20)}`, tone: one("info", "success", "warning", "error") }),
+      button: () => ({ text: `b${pick(20)}`, ...maybe({ action: { name: "go" } }), ...maybe({ disabled: true }) }),
+      field: () => ({
+        label: `L${pick(9)}`, ...maybe({ value: `v${pick(4)}` }), kind: one("text", "multiline", "email"),
+        ...maybe({ options: [{ value: "", label: "Any" }, { value: "v1", label: "V1" }, { value: "v2", label: "V2", disabled: true }] }),
+        ...maybe({ description: "d" }), ...maybe({ error: "e" }), ...maybe({ required: true }), ...maybe({ placeholder: "p" }),
+      }),
+      checkbox: () => ({ label: `C${pick(9)}`, ...maybe({ checked: true }), ...maybe({ error: "x" }) }),
+      progress: () => ({ label: `P${pick(9)}`, ...maybe({ value: Number((pick(10) / 10).toFixed(1)) }), ...maybe({ detail: "d" }) }),
+      chart: () => ({ label: "Ch", kind: one("bar", "line"), points: ["a", "b", "c"], series: [{ name: "s", values: [pick(9) - 4, pick(9) - 4, pick(9) - 4] }], ...maybe({ selected: String(pick(3)) }), ...maybe({ summary: "s" }) }),
+      asset: () => ({ label: "A", uri: "/__sample__.svg", mediaType: one("image/svg+xml", "audio/mpeg", "text/plain") }),
+      row: () => ({ cells: { a: pick(9), b: "x" } }),
+    }
+    const box = {
+      group: () => ({ ...maybe({ title: `G${pick(9)}` }), ...maybe({ layout: "grid", columns: 1 + pick(3) }), ...maybe({ hidden: true }), ...maybe({ scroll: true }) }),
+      disclosure: () => ({ label: `D${pick(9)}`, ...maybe({ open: true }) }),
+      table: () => ({ label: "T", columns: [{ key: "a", label: "A" }, ...(next() < 0.5 ? [{ key: "b", label: "B", align: "end" }] : [])], ...maybe({ selectable: true }) }),
+    }
+    const makeNode = (depth = 0, id = `n${serial++}`, inTable = false) => {
+      if (inTable) return { id, type: "row", ...leaf.row() }
+      const type = depth < 2 && next() < 0.35
+        ? one("group", "disclosure", "table")
+        : one("heading", "text", "notice", "button", "field", "checkbox", "progress", "chart", "asset")
+      return box[type]
+        ? { id, type, ...box[type](), children: Array.from({ length: pick(3) }, () => makeNode(depth + 1, undefined, type === "table")) }
+        : { id, type, ...leaf[type]() }
     }
 
+    const mountOptions = { resolveAsset: (a) => (a.mediaType.startsWith("audio/") ? null : a.uri) }
     const session = createSurfaceSession({ onAction: () => ({ status: "succeeded" }) })
     session.receive({
       v: 2, type: "surface.started",
-      data: { surfaceId: "p", revision: 0, root: { children: Array.from({ length: 16 }, () => makeNode()) } },
+      data: { surfaceId: "p", revision: 0, root: { children: Array.from({ length: 6 }, () => makeNode()) } },
     })
     const live = document.querySelector("#root")
     live.replaceChildren()
-    const mLive = mountSurface(live, session, "p")
+    const mLive = mountSurface(live, session, "p", mountOptions)
 
-    const norm = (el) => {
-      const html = el.innerHTML.replace(/genui-\d+-/g, "genui-N-")
-      const vals = [...el.querySelectorAll("input,select,textarea")].map((c) => c.type === "checkbox" || c.type === "radio" ? String(c.checked) : c.value).join("|")
-      return html + "::" + vals
+    const shot = (el) => {
+      const line = (n) => {
+        if (n.nodeType !== 1) return n.data
+        const g18 = n === document.activeElement && n.tagName === "BUTTON" && n.getAttribute("aria-disabled") === "true" && n.getAttribute("data-action-state") !== "pending"
+        const attrs = [...n.attributes]
+          .filter((a) => (a.value || a.name !== "style") && !(g18 && a.name === "aria-disabled"))
+          .map((a) => `${a.name}="${a.value}"`)
+        if (g18) attrs.push('disabled=""')
+        return `<${n.tagName} ${attrs.sort().join(" ")}>${[...n.childNodes].map(line).join("")}</>`
+      }
+      return [...el.childNodes].map(line).join("").replace(/genui-\d+-/g, "genui-N-") + "::" +
+        [...el.querySelectorAll("input,select,textarea,button")].map((c) => c.type === "checkbox" || c.type === "radio" ? String(c.checked) : c.value).join("|")
+    }
+    const allIds = (view) => {
+      const out = []
+      const walk = (p) => { for (const c of view.getChildIds(p)) { out.push(c); walk(c) } }
+      walk("p")
+      return out
+    }
+    const inside = (view, id, anc) => {
+      for (let p = id; p && p !== "p"; p = view.getParentId(p)) if (p === anc) return true
+      return false
     }
 
     let bad = 0
+    let focusLost = 0
+    let compared = 0
     for (let i = 0; i < 5000; i++) {
       const view = session.surface("p")
-      const rootKids = [...view.getChildIds("p")]
-      const patch = []
+      const ids = allIds(view)
+      const id = ids[pick(ids.length)]
+      const node = id && view.getNode(id)
+      const containers = ["p", ...ids.filter((x) => ["group", "disclosure"].includes(view.getNode(x).type))]
+      const tables = ids.filter((x) => view.getNode(x).type === "table")
+      const focusables = [...live.querySelectorAll("input,select,textarea,button")].filter((e) => !e.disabled && e.getClientRects().length)
+      if (next() < 0.25 && focusables.length) focusables[pick(focusables.length)].focus()
+      const a = document.activeElement
+      const owner = a && a !== document.body && a.closest?.("[data-node-id]")?.getAttribute("data-node-id")
+      const ownerType = owner && view.getNode(owner)?.type
+
       const r = next()
-      if ((r < 0.25 && rootKids.length < 40) || rootKids.length === 0) {
-        patch.push({ op: "insert", parentId: "p", index: pick(rootKids.length + 1), node: makeNode() })
-      } else if (r < 0.45) {
-        patch.push({ op: "remove", nodeId: rootKids[pick(rootKids.length)] })
-      } else if (r < 0.65 && rootKids.length > 1) {
-        const id = rootKids[pick(rootKids.length)]
-        patch.push({ op: "move", nodeId: id, parentId: "p", index: pick(rootKids.length) })
-      } else if (r < 0.85) {
-        const id = rootKids[pick(rootKids.length)]
-        const node = view.getNode(id)
-        if (node.type === "text") patch.push({ op: "append", nodeId: id, text: "+" })
-        else if (node.type === "field") patch.push({ op: "set", nodeId: id, props: { label: `L${pick(99)}` } })
-        else patch.push({ op: "replace", nodeId: id, node: makeNode(id, false) })
+      const patch = []
+      if ((r < 0.22 && ids.length < 36) || ids.length === 0) {
+        const p = one(...containers, ...tables)
+        const isTbl = p !== "p" && view.getNode(p).type === "table"
+        patch.push({ op: "insert", parentId: p, index: pick(view.getChildIds(p).length + 1), node: makeNode(1, undefined, isTbl) })
+      } else if (r < 0.34 && node) {
+        patch.push({ op: "remove", nodeId: id })
+      } else if (r < 0.54 && node) {
+        const parentOk = (p) => (node.type === "row") === (p !== "p" && view.getNode(p).type === "table")
+        const ps = ["p", ...ids].filter((p) => !inside(view, p, id) && (p === "p" || box[view.getNode(p).type]) && parentOk(p))
+        if (ps.length) {
+          const p = one(...ps)
+          patch.push({ op: "move", nodeId: id, parentId: p, index: pick(view.getChildIds(p).filter((x) => x !== id).length + 1) })
+        }
+      } else if (r < 0.68 && node) {
+        if (node.type === "text" && next() < 0.4) {
+          patch.push({ op: "append", nodeId: id, text: "+" })
+        } else {
+          const nextProps = (leaf[node.type] ?? box[node.type])()
+          const gone = Object.keys(node.props).filter((k) => !(k in nextProps) && k !== "action")
+          patch.push({ op: "set", nodeId: id, props: nextProps, unset: gone })
+        }
+      } else if (r < 0.78 && node && node.type !== "row") {
+        patch.push({ op: "replace", nodeId: id, node: makeNode(1, id, false) })
+      } else if (r < 0.90 && node) {
+        const t = node.type
+        if (t === "field") view.setInput(id, `v${pick(4)}`)
+        else if (t === "checkbox" || t === "disclosure") view.setInput(id, next() < 0.5)
+        else if (t === "table") { const k = view.getChildIds(id); if (k.length) view.setInput(id, one(...k)) }
+        else if (t === "chart") view.setInput(id, String(pick(3)))
+      } else if (r < 0.95) {
+        for (const x of ids) if (view.getNode(x).input?.conflict) view.resolveConflict(x, one("mine", "theirs"))
       } else {
-        const id = rootKids[pick(rootKids.length)]
-        const node = view.getNode(id)
-        if (node.type === "field" && !node.props.options) view.setInput(id, `u${pick(99)}`)
-        else if (node.type === "checkbox") view.setInput(id, pick(2) === 1)
-        else patch.push({ op: "replace", nodeId: id, node: makeNode(id, false) })
+        // Multi-op unwrap or snapshot
+        const grp = ids.find((x) => view.getNode(x).type === "group" && view.getChildIds(x).length > 0 && view.getParentId(x) === "p")
+        if (grp && next() < 0.5) {
+          for (const ch of view.getChildIds(grp)) patch.push({ op: "move", nodeId: ch, parentId: "p", index: 0 })
+          patch.push({ op: "remove", nodeId: grp })
+        } else {
+          const snap = structuredClone(view.snapshot())
+          const kids = [...snap.children]
+          for (let k = kids.length - 1; k > 0; k--) { const j = pick(k + 1); [kids[k], kids[j]] = [kids[j], kids[k]] }
+          session.receive({ v: 2, type: "surface.started", data: { surfaceId: "p", revision: view.info().revision + 1, root: { children: kids } } })
+        }
       }
+
       if (patch.length) {
         session.receive({ v: 2, type: "surface.updated", data: { surfaceId: "p", baseRevision: view.info().revision, nextRevision: view.info().revision + 1, patch } })
       }
-      if (i % 50 === 49 || i === 4999) {
-        const fresh = document.createElement("main")
-        const mFresh = mountSurface(fresh, session, "p")
-        if (norm(live) !== norm(fresh)) bad += 1
-        mFresh.dispose()
+      compared += 1
+      const fresh = document.createElement("main")
+      const mFresh = mountSurface(fresh, session, "p", mountOptions)
+      if (shot(live) !== shot(fresh)) bad += 1
+      mFresh.dispose()
+      if (owner && session.surface("p").getNode(owner)?.type === ownerType && document.activeElement !== a && a.isConnected && !a.disabled && a.getClientRects().length) {
+        focusLost += 1
       }
     }
     mLive.dispose()
-    return bad
+    return { bad, focusLost, compared }
   }, { sessionModUrl })
-  assert.equal(parityMismatches, 0, `Expected 0 parity mismatches, got ${parityMismatches}`)
-  console.log("Parity (5,000 random changes, seed 20261223): 0 mismatches")
+  assert.equal(parityRes.bad, 0, `Expected 0 parity mismatches across ${parityRes.compared} events, got ${parityRes.bad}`)
+  assert.equal(parityRes.focusLost, 0, `Expected 0 focus losses across ${parityRes.compared} events, got ${parityRes.focusLost}`)
+  console.log(`Parity (${parityRes.compared} random nested events, all 13 components, compared every event, seed 20261223): 0 mismatches, 0 focus losses`)
 
   // ------------------------------------------------------------------ 3. Named G12, G13, G18, focus recovery, security, listener leaks
   const named = await page.evaluate(async ({ sessionModUrl }) => {
@@ -536,6 +574,31 @@ try {
     const { mountSurface } = await import("/dist/dom.js")
     const root = document.querySelector("#root")
     root.replaceChildren()
+
+    // G12 in browser: unset select shows placeholder, offered "" selects its option, off-list shows (not offered) + aria-invalid
+    const s12 = createSurfaceSession()
+    s12.receive({
+      v: 2, type: "surface.started",
+      data: {
+        surfaceId: "s", revision: 0,
+        root: {
+          children: [
+            { id: "p1", type: "field", label: "Plan", placeholder: "Pick plan", options: [{ value: "a", label: "Alpha" }, { value: "b", label: "Beta" }] },
+            { id: "p2", type: "field", label: "Filter", value: "", options: [{ value: "", label: "Any" }, { value: "x", label: "X" }] },
+          ],
+        },
+      },
+    })
+    const m12 = mountSurface(root, s12, "s")
+    const sel1 = m12.element("p1").querySelector("select")
+    const sel2 = m12.element("p2").querySelector("select")
+    const g12Placeholder = sel1.value === "" && sel1.selectedOptions[0].textContent === "Pick plan"
+    const g12EmptyOffered = sel2.value === "" && sel2.selectedOptions[0].textContent === "Any"
+    sel1.value = "b"
+    sel1.dispatchEvent(new Event("change", { bubbles: true }))
+    s12.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: 0, nextRevision: 1, patch: [{ op: "set", nodeId: "p1", props: { options: [{ value: "a", label: "Alpha" }] } }] } })
+    const g12OffList = sel1.value === "b" && sel1.getAttribute("aria-invalid") === "true" && /\(not offered\)/.test(sel1.selectedOptions[0].textContent)
+    m12.dispose()
 
     // G13: reader prose selection survives append
     const s13 = createSurfaceSession()
@@ -564,18 +627,43 @@ try {
     const blurredDisabled = btn.disabled === true
     m18.dispose()
 
-    // Focus recovery on removal
+    // Focus recovery on removal and updates (chart value update, Keep mine conflict, field -> text)
     const sf = createSurfaceSession()
-    sf.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [{ id: "a", type: "field", label: "A" }, { id: "b", type: "field", label: "B" }] } } })
+    sf.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [{ id: "a", type: "field", label: "A", value: "v0" }, { id: "c", type: "chart", label: "C", points: ["x", "y"], series: [{ name: "s", values: [1, 2] }] }, { id: "b", type: "field", label: "B" }] } } })
     const mf = mountSurface(root, sf, "s")
+    mf.element("c").querySelector("details").open = true
+    const chartRadio = mf.element("c").querySelectorAll("input")[1]
+    chartRadio.focus()
+    sf.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: 0, nextRevision: 1, patch: [{ op: "set", nodeId: "c", props: { series: [{ name: "s", values: [1, 4] }] } }] } })
+    const chartRadioKept = document.activeElement === chartRadio
+
+    sf.surface("s").setInput("a", "mine")
+    sf.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: 1, nextRevision: 2, patch: [{ op: "set", nodeId: "a", props: { value: "theirs" } }] } })
+    const keepBtn = mf.element("a").querySelector('[data-conflict-action="mine"]')
+    keepBtn.focus()
+    keepBtn.click()
+    const conflictRecovered = document.activeElement !== document.body && root.contains(document.activeElement)
+
     const ia = mf.element("a").querySelector("input")
-    const ib = mf.element("b").querySelector("input")
     ia.focus()
-    sf.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: 0, nextRevision: 1, patch: [{ op: "remove", nodeId: "a" }] } })
-    const movedToNext = document.activeElement === ib
-    sf.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: 1, nextRevision: 2, patch: [{ op: "remove", nodeId: "b" }] } })
+    sf.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: 2, nextRevision: 3, patch: [{ op: "replace", nodeId: "a", node: { id: "a", type: "text", text: "Sent" } }] } })
+    const typeChangeRecovered = document.activeElement !== document.body && root.contains(document.activeElement)
+
+    sf.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: 3, nextRevision: 4, patch: [{ op: "remove", nodeId: "c" }] } })
+    const ib = mf.element("b").querySelector("input")
+    ib.focus()
+    sf.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: 4, nextRevision: 5, patch: [{ op: "remove", nodeId: "b" }] } })
     const movedToRoot = document.activeElement === root && root.getAttribute("tabindex") === "-1"
     mf.dispose()
+
+    // Moving a selected row into another selectable table keeps destination selection checked
+    const st = createSurfaceSession()
+    const mkTbl = (id, rows, selected) => ({ id, type: "table", label: id, selectable: true, selected, columns: [{ key: "a", label: "A" }], children: rows.map((r) => ({ id: r, type: "row", cells: { a: r } })) })
+    st.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [mkTbl("t1", ["r1", "r2"], "r1"), mkTbl("t2", ["r8", "r9"], "r9")] } } })
+    const mt = mountSurface(root, st, "s")
+    st.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: 0, nextRevision: 1, patch: [{ op: "move", nodeId: "r1", parentId: "t2", index: 0 }] } })
+    const rowMoveRadioKept = mt.element("r9").querySelector("input").checked === true
+    mt.dispose()
 
     // 1,000 mounts and disposals
     const sl = createSurfaceSession()
@@ -587,18 +675,138 @@ try {
       if (ml.stats().listeners !== 0) leaks += 1
     }
 
-    return { g13Ok, pendingFocused, doneFocused, blurredDisabled, movedToNext, movedToRoot, leaks }
+    return { g12Placeholder, g12EmptyOffered, g12OffList, g13Ok, pendingFocused, doneFocused, blurredDisabled, chartRadioKept, conflictRecovered, typeChangeRecovered, movedToRoot, rowMoveRadioKept, leaks }
   }, { sessionModUrl })
   assert.deepEqual(named, {
+    g12Placeholder: true,
+    g12EmptyOffered: true,
+    g12OffList: true,
     g13Ok: true,
     pendingFocused: true,
     doneFocused: true,
     blurredDisabled: true,
-    movedToNext: true,
+    chartRadioKept: true,
+    conflictRecovered: true,
+    typeChangeRecovered: true,
     movedToRoot: true,
+    rowMoveRadioKept: true,
     leaks: 0,
   })
-  console.log("Named G13, G18, focus recovery, and 1,000 mount/dispose checks passed")
+
+  // Unwrap, container type change, and deferred sibling order (with and without moveBefore, including CDP IME)
+  for (const disableMB of [false, true]) {
+    await page.goto(`${baseUrl}/__test__`)
+    if (disableMB) await page.evaluate(() => { delete Element.prototype.moveBefore })
+
+    // Unwrap with focus, selection, scroll, and IME
+    await page.evaluate(async ({ sessionModUrl }) => {
+      const { createSurfaceSession } = await import(sessionModUrl)
+      const { mountSurface } = await import("/dist/dom.js")
+      const root = document.querySelector("#root")
+      root.replaceChildren()
+      const s = createSurfaceSession()
+      s.receive({
+        v: 2, type: "surface.started",
+        data: {
+          surfaceId: "u", revision: 0,
+          root: {
+            children: [
+              { id: "box", type: "group", children: [{ id: "f", type: "field", label: "Name", value: "" }, { id: "log", type: "field", label: "Log", kind: "multiline", value: Array(40).fill("line").join("\n") }] },
+              { id: "z", type: "field", label: "Other", value: "" },
+            ],
+          },
+        },
+      })
+      window.__s = s
+      window.__m = mountSurface(root, s, "u")
+      window.__ends = 0
+      const i = window.__m.element("f").querySelector("input")
+      i.addEventListener("compositionend", () => { window.__ends += 1 })
+      i.focus()
+      window.__m.element("log").querySelector("textarea").scrollTop = 50
+    }, { sessionModUrl })
+    await cdp.send("Input.imeSetComposition", { text: "にほ", selectionStart: 2, selectionEnd: 2 })
+    await page.evaluate(() => {
+      window.__s.receive({
+        v: 2, type: "surface.updated",
+        data: {
+          surfaceId: "u", baseRevision: 0, nextRevision: 1,
+          patch: [{ op: "move", nodeId: "f", parentId: "u", index: 0 }, { op: "move", nodeId: "log", parentId: "u", index: 1 }, { op: "remove", nodeId: "box" }],
+        },
+      })
+    })
+    const unwrapMidEnds = await page.evaluate(() => window.__ends)
+    await cdp.send("Input.insertText", { text: "日本" })
+    const unwrapRes = await page.evaluate(() => ({
+      connected: window.__m.element("f").isConnected,
+      val: window.__s.surface("u").getNode("f").input.value,
+      scroll: window.__m.element("log").querySelector("textarea").scrollTop,
+    }))
+    assert.equal(unwrapMidEnds, 0, `Unwrap broke composition early (moveBefore=${!disableMB})`)
+    assert.deepEqual(unwrapRes, { connected: true, val: "日本", scroll: 50 })
+
+    // Container type change (group -> open disclosure) with focus, scroll, and IME
+    await page.evaluate(async ({ sessionModUrl }) => {
+      const { createSurfaceSession } = await import(sessionModUrl)
+      const { mountSurface } = await import("/dist/dom.js")
+      const root = document.querySelector("#root")
+      window.__m?.dispose()
+      root.replaceChildren()
+      const kids = [{ id: "f", type: "field", label: "Name", value: "" }, { id: "log", type: "field", label: "Log", kind: "multiline", value: Array(40).fill("line").join("\n") }]
+      const s = createSurfaceSession()
+      s.receive({ v: 2, type: "surface.started", data: { surfaceId: "c", revision: 0, root: { children: [{ id: "box", type: "group", title: "A", children: kids }] } } })
+      window.__s = s
+      window.__kids = kids
+      window.__m = mountSurface(root, s, "c")
+      window.__m.element("f").querySelector("input").focus()
+      window.__m.element("log").querySelector("textarea").scrollTop = 50
+    }, { sessionModUrl })
+    await cdp.send("Input.imeSetComposition", { text: "にほ", selectionStart: 2, selectionEnd: 2 })
+    await page.evaluate(() => {
+      window.__s.receive({
+        v: 2, type: "surface.updated",
+        data: { surfaceId: "c", baseRevision: 0, nextRevision: 1, patch: [{ op: "replace", nodeId: "box", node: { id: "box", type: "disclosure", label: "A", open: true, children: window.__kids } }] },
+      })
+    })
+    await cdp.send("Input.insertText", { text: "日本" })
+    const ctRes = await page.evaluate(() => ({
+      type: window.__m.element("box").getAttribute("data-node-type"),
+      focused: document.activeElement === window.__m.element("f").querySelector("input"),
+      val: window.__s.surface("c").getNode("f").input.value,
+      scroll: window.__m.element("log").querySelector("textarea").scrollTop,
+    }))
+    assert.deepEqual(ctRes, { type: "disclosure", focused: true, val: "日本", scroll: 50 })
+
+    // Deferred sibling order without moveBefore
+    if (disableMB) {
+      await page.evaluate(async ({ sessionModUrl }) => {
+        const { createSurfaceSession } = await import(sessionModUrl)
+        const { mountSurface } = await import("/dist/dom.js")
+        const root = document.querySelector("#root")
+        window.__m?.dispose()
+        root.replaceChildren()
+        const s = createSurfaceSession()
+        s.receive({ v: 2, type: "surface.started", data: { surfaceId: "d", revision: 0, root: { children: [{ id: "a", type: "text", text: "a" }, { id: "b", type: "text", text: "b" }, { id: "x", type: "field", label: "X", value: "" }] } } })
+        window.__s = s
+        window.__m = mountSurface(root, s, "d")
+        window.__m.element("x").querySelector("input").focus()
+      }, { sessionModUrl })
+      await cdp.send("Input.imeSetComposition", { text: "に", selectionStart: 1, selectionEnd: 1 })
+      await page.evaluate(() => {
+        window.__s.receive({
+          v: 2, type: "surface.updated",
+          data: { surfaceId: "d", baseRevision: 0, nextRevision: 1, patch: [{ op: "move", nodeId: "x", parentId: "d", index: 0 }, { op: "insert", parentId: "d", index: 0, node: { id: "n", type: "text", text: "n" } }] },
+        })
+      })
+      await cdp.send("Input.insertText", { text: "日" })
+      const ord = await page.evaluate(() => ({
+        dom: [...document.querySelector("#root").children].map((e) => e.getAttribute("data-node-id")).join(","),
+        want: window.__s.surface("d").getChildIds("d").join(","),
+      }))
+      assert.equal(ord.dom, ord.want, `Deferred move sibling order mismatch: ${ord.dom} vs ${ord.want}`)
+    }
+  }
+  console.log("Named G12, G13, G18, focus recovery, unwrap, container type change, deferred order, and 1,000 mount/dispose checks passed")
 
   // ------------------------------------------------------------------ 4. Accessibility + all 13 components + optional screenshots
   await page.goto(`${baseUrl}/__test__`)
@@ -660,6 +868,7 @@ try {
                 { id: "b_cancel", type: "button", text: "Cancel", tone: "danger", action: { name: "cancel" } },
               ],
             },
+            { id: "hidden_note", type: "text", text: "Should stay hidden", hidden: true },
           ],
         },
       },
@@ -690,11 +899,15 @@ try {
       }
     }
     const svgFocusable = root.querySelectorAll('svg[aria-hidden="true"] [tabindex]').length
-    return { controlCount: controls.length, missingNames, brokenDescribedBy, svgFocusable }
+    const rowYs = [...window.__showcase.element("r_us").children].map((e) => Math.round(e.getBoundingClientRect().top))
+    const hiddenRects = window.__showcase.element("hidden_note").getClientRects().length
+    return { controlCount: controls.length, missingNames, brokenDescribedBy, svgFocusable, rowSameLine: new Set(rowYs).size === 1, hiddenRects }
   })
   assert.deepEqual(a11y.missingNames, [], `Controls missing accessible names: ${a11y.missingNames}`)
   assert.deepEqual(a11y.brokenDescribedBy, [], `Broken aria-describedby: ${a11y.brokenDescribedBy}`)
   assert.equal(a11y.svgFocusable, 0, "SVG inside aria-hidden must have no focusable descendants")
+  assert.equal(a11y.rowSameLine, true, "Documented stylesheet must keep table cells on a single row")
+  assert.equal(a11y.hiddenRects, 0, "Documented stylesheet must hide hidden:true nodes")
 
   // Keyboard Tab walk: reaches each tabbable control once (radios share a group stop)
   const visited = []

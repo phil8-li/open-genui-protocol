@@ -1,7 +1,10 @@
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { join, resolve } from "node:path"
 import test from "node:test"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
+import { coreCatalog } from "../dist/catalog.js"
 import { mountSurface } from "../dist/dom.js"
 import { Surface } from "../dist/react.js"
 import { createSyntheticDom } from "../fixtures/dom.mjs"
@@ -535,4 +538,312 @@ test("React Surface renders SSR markup via renderToStaticMarkup", () => {
     }),
   )
   assert.equal(html, "<section><p>Hello SSR</p></section>")
+})
+
+test("unmet requirements remount full content when met, and text becoming group renders children", () => {
+  const { root } = enhanceSyntheticDom()
+  const session = createFakeSurfaceSession()
+  const children = [{ id: "a", type: "text", text: "one" }, { id: "b", type: "text", text: "two" }]
+  session.receive({
+    v: 2, type: "surface.started",
+    data: { surfaceId: "s", revision: 0, root: { requires: ["hologram@1"], fallback: "Upgrade", children } },
+  })
+  const mounted = mountSurface(root, session, "s")
+  assert.equal(mounted.stats().nodes, 0)
+
+  // Unmet -> met with identical nodes
+  session.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 1, root: { children } } })
+  assert.equal(mounted.stats().nodes, 2)
+  assert.ok(mounted.element("a"))
+  assert.ok(mounted.element("b"))
+
+  // Met -> unmet -> met again
+  session.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 2, root: { requires: ["hologram@1"], fallback: "Upgrade", children } } })
+  assert.equal(mounted.stats().nodes, 0)
+  session.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 3, root: { children } } })
+  assert.equal(mounted.stats().nodes, 2)
+
+  // Text node replaced by group with children
+  session.surface("s").apply([
+    { op: "replace", nodeId: "a", node: { id: "a", type: "group", title: "Ready", children: [{ id: "k1", type: "text", text: "x" }, { id: "k2", type: "field", label: "y" }] } },
+  ])
+  assert.equal(mounted.stats().nodes, 4)
+  assert.ok(mounted.element("k1"))
+  assert.ok(mounted.element("k2"))
+  mounted.dispose()
+})
+
+test("chart selection uses point index only, negative bars draw from zero line, and series key avoids collisions", () => {
+  const { root } = enhanceSyntheticDom()
+  const session = createFakeSurfaceSession()
+  session.receive({
+    v: 2, type: "surface.started",
+    data: {
+      surfaceId: "s", revision: 0,
+      root: {
+        children: [
+          { id: "c1", type: "chart", label: "Idx", points: ["2", "1", "0"], series: [{ name: "s", values: [5, 6, 7] }], selected: "0" },
+          { id: "c2", type: "chart", label: "Neg", points: ["a", "b", "c"], series: [{ name: "s", values: [-10, 0, 10] }] },
+          { id: "c3", type: "chart", label: "Key", series: [{ name: "a:1;b", values: [2] }] },
+        ],
+      },
+    },
+  })
+  const mounted = mountSurface(root, session, "s")
+
+  // Labels that look like indexes do not match other points
+  const rects1 = allDeep(mounted.element("c1"), (e) => e.tagName === "RECT")
+  assert.deepEqual(rects1.filter((r) => r.getAttribute("data-selected") === "true").map((r) => r.getAttribute("data-point")), ["0"])
+  const radios1 = allDeep(mounted.element("c1"), (e) => e.tagName === "INPUT")
+  assert.deepEqual(radios1.map((r) => Boolean(r.checked)), [true, false, false])
+
+  // Negative bar chart: zero axis at y=84, -10 and +10 bars equal height (70), 0 bar height 0
+  const axis = findDeep(mounted.element("c2"), (e) => e.getAttribute("data-part") === "axis")
+  assert.equal(axis.getAttribute("y1"), "84.0")
+  const heights = allDeep(mounted.element("c2"), (e) => e.tagName === "RECT").map((r) => Number(r.getAttribute("height")))
+  assert.equal(heights[0], 70)
+  assert.equal(heights[1], 0)
+  assert.equal(heights[2], 70)
+
+  // Series key collision check
+  session.surface("s").apply([
+    { op: "set", nodeId: "c3", props: { series: [{ name: "a", values: [1] }, { name: "b", values: [2] }] } },
+  ])
+  const ths = allDeep(mounted.element("c3"), (e) => e.tagName === "TH" && e.getAttribute("scope") === "col").map((e) => e.textContent)
+  assert.deepEqual(ths, ["Select", "Point", "a", "b"])
+  mounted.dispose()
+})
+
+test("select with offered empty value, table own-property cells, aria-live removal, and description before error", () => {
+  const { root } = enhanceSyntheticDom()
+  const session = createFakeSurfaceSession()
+  session.receive({
+    v: 2, type: "surface.started",
+    data: {
+      surfaceId: "s", revision: 0,
+      root: {
+        children: [
+          { id: "sel", type: "field", label: "Filter", value: "", options: [{ value: "", label: "Any" }, { value: "a", label: "A" }] },
+          { id: "tbl", type: "table", label: "T", columns: [{ key: "constructor", label: "C" }], children: [{ id: "r", type: "row", cells: { x: 1 } }] },
+          { id: "live", type: "text", text: "Hi", live: "assertive" },
+          { id: "fld", type: "field", label: "F", error: "Bad" },
+        ],
+      },
+    },
+  })
+  const mounted = mountSurface(root, session, "s")
+
+  const selEl = findDeep(mounted.element("sel"), (e) => e.tagName === "SELECT")
+  assert.equal(selEl.options.length, 2)
+  assert.equal(selEl.options[0].textContent, "Any")
+  assert.equal(selEl.value, "")
+
+  // Absent column named constructor renders empty text, not Object.constructor
+  const td = findDeep(mounted.element("r"), (e) => e.tagName === "TD")
+  assert.equal(td.textContent, "")
+
+  // Unsetting live removes aria-live
+  assert.equal(mounted.element("live").getAttribute("aria-live"), "assertive")
+  session.surface("s").apply([{ op: "set", nodeId: "live", unset: ["live"] }])
+  assert.equal(mounted.element("live").getAttribute("aria-live"), null)
+
+  // Description added after error inserts before error
+  session.surface("s").apply([{ op: "set", nodeId: "fld", props: { description: "Help" } }])
+  const parts = mounted.element("fld").children.map((c) => c.getAttribute("data-part")).filter(Boolean)
+  assert.deepEqual(parts, ["description", "error"])
+  mounted.dispose()
+})
+
+test("bounded listeners across repeated conflicts and table selectable toggles, plus refused setInput rollback", () => {
+  const { root } = enhanceSyntheticDom()
+  const session = createFakeSurfaceSession({ limits: { maxInputs: 1 } })
+  session.receive({
+    v: 2, type: "surface.started",
+    data: {
+      surfaceId: "s", revision: 0,
+      root: {
+        children: [
+          { id: "f", type: "field", label: "F", value: "0" },
+          { id: "cb", type: "checkbox", label: "C", checked: false },
+          { id: "t", type: "table", label: "T", columns: [{ key: "a", label: "A" }], children: Array.from({ length: 10 }, (_, i) => ({ id: "r" + i, type: "row", cells: { a: i } })) },
+        ],
+      },
+    },
+  })
+  const mounted = mountSurface(root, session, "s")
+  const before = mounted.stats().listeners
+
+  // 200 conflict cycles leave listener count bounded
+  for (let i = 1; i <= 200; i++) {
+    assert.equal(session.surface("s").setInput("f", "mine" + i), true)
+    session.surface("s").apply([{ op: "set", nodeId: "f", props: { value: "srv" + i } }])
+    assert.equal(session.surface("s").resolveConflict("f", "mine"), true)
+  }
+  assert.ok(mounted.stats().listeners - before <= 2, `Conflict listener leak: ${before} -> ${mounted.stats().listeners}`)
+
+  // Refused input on checkbox reverts checked back to false (maxInputs=1 already used by "f")
+  const cbInp = findDeep(mounted.element("cb"), (e) => e.tagName === "INPUT")
+  cbInp.checked = true
+  cbInp.dispatchEvent("change")
+  assert.equal(cbInp.checked, false)
+
+  // 200 selectable toggles on 10 rows leave listener count bounded
+  const beforeTbl = mounted.stats().listeners
+  for (let i = 0; i < 200; i++) {
+    session.surface("s").apply([{ op: "set", nodeId: "t", props: { selectable: i % 2 === 0 } }])
+  }
+  assert.ok(mounted.stats().listeners - beforeTbl <= 10, `Row radio listener leak: ${beforeTbl} -> ${mounted.stats().listeners}`)
+  mounted.dispose()
+  assert.equal(mounted.stats().listeners, 0)
+})
+
+test("fault isolation: onError dispose, undefined return, initial mount throw, reentrant setInput, container fallback, resolveAsset error", () => {
+  const catalog = {
+    id: "x", version: 1,
+    components: {
+      ...coreCatalog.components,
+      widget: { owns: "value", props: { value: { type: "string" } } },
+      box: { children: true, props: { n: { type: "number" } } },
+    },
+  }
+
+  // 1. dispose() called from onError mid-event leaves 0 nodes and 0 listeners
+  const { root: r1 } = enhanceSyntheticDom()
+  const s1 = createFakeSurfaceSession({ catalog })
+  s1.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [] } } })
+  let m1
+  m1 = mountSurface(r1, s1, "s", { components: { widget: () => { throw new Error("boom") } }, onError: () => m1.dispose() })
+  s1.surface("s").apply([
+    { op: "insert", parentId: "s", node: { id: "ok", type: "field", label: "Ok" } },
+    { op: "insert", parentId: "s", node: { id: "w", type: "widget" } },
+  ])
+  assert.equal(m1.stats().nodes, 0)
+  assert.equal(m1.stats().listeners, 0)
+  assert.equal(r1.children.length, 0)
+
+  // 2. Custom component returning undefined falls back and does not lock root; throwing session.surface cleans up root
+  const { root: r2 } = enhanceSyntheticDom()
+  const errs2 = []
+  const s2 = createFakeSurfaceSession({ catalog })
+  s2.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [{ id: "w", type: "widget", text: "fb" }] } } })
+  const m2 = mountSurface(r2, s2, "s", { components: { widget: () => undefined }, onError: (e, id) => errs2.push(id) })
+  assert.deepEqual(errs2, ["w"])
+  assert.equal(m2.element("w").getAttribute("data-fallback"), "true")
+  m2.dispose()
+
+  let unsubCalled = false
+  const brokenSession = {
+    ...s2,
+    subscribe() { return () => { unsubCalled = true } },
+    surface() { throw new Error("broken") },
+  }
+  assert.throws(() => mountSurface(r2, brokenSession, "s"), /broken/)
+  assert.equal(unsubCalled, true)
+  const recovered = mountSurface(r2, s2, "s")
+  recovered.dispose()
+
+  // 3. Reentrant setInput during custom component creation shows new value
+  const { root: r3 } = enhanceSyntheticDom()
+  const s3 = createFakeSurfaceSession({ catalog })
+  s3.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [{ id: "w", type: "widget" }] } } })
+  const m3 = mountSurface(r3, s3, "s", {
+    components: {
+      widget: (c) => {
+        const el = c.document.createElement("b")
+        const update = (n) => { el.textContent = String(n.input?.value ?? "none") }
+        update(c.node)
+        if (c.node.input.value === null) c.setInput("ready")
+        return { element: el, update }
+      },
+    },
+  })
+  assert.equal(m3.element("w").textContent, "ready")
+  m3.dispose()
+
+  // 4. Container custom component throwing on update preserves built-in children
+  const { root: r4 } = enhanceSyntheticDom()
+  const s4 = createFakeSurfaceSession({ catalog })
+  s4.receive({
+    v: 2, type: "surface.started",
+    data: { surfaceId: "s", revision: 0, root: { children: [{ id: "b", type: "box", n: 1, children: [{ id: "f", type: "field", label: "F" }] }] } },
+  })
+  const m4 = mountSurface(r4, s4, "s", {
+    components: {
+      box: (c) => {
+        const el = c.document.createElement("div")
+        return { element: el, slot: el, update() { throw new Error("fail") } }
+      },
+    },
+  })
+  s4.surface("s").apply([{ op: "set", nodeId: "b", props: { n: 2 } }])
+  assert.ok(m4.element("f"))
+  assert.ok(findDeep(m4.element("b"), (e) => e.getAttribute?.("data-node-id") === "f"))
+  m4.dispose()
+
+  // 5. resolveAsset errors are forwarded to onError
+  const { root: r5 } = enhanceSyntheticDom()
+  const errs5 = []
+  const s5 = createFakeSurfaceSession()
+  s5.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [{ id: "a", type: "asset", label: "A", uri: "/x", mediaType: "image/png" }] } } })
+  const m5 = mountSurface(r5, s5, "s", {
+    resolveAsset() { throw new Error("signer down") },
+    onError: (_, id) => errs5.push(id),
+  })
+  assert.deepEqual(errs5, ["a"])
+  m5.dispose()
+})
+
+test("display limits bound huge tables and charts and recover when reduced", () => {
+  const { root } = enhanceSyntheticDom()
+  const session = createFakeSurfaceSession()
+  session.receive({
+    v: 2, type: "surface.started",
+    data: {
+      surfaceId: "s", revision: 0,
+      root: {
+        children: [
+          {
+            id: "t", type: "table", label: "Huge",
+            columns: Array.from({ length: 300 }, (_, i) => ({ key: "k" + i, label: "C" + i })),
+            children: [{ id: "r1", type: "row", cells: { k0: "v" } }],
+          },
+          { id: "c", type: "chart", label: "Many", series: Array.from({ length: 150_000 }, () => ({ name: "", values: [] })) },
+          { id: "ok", type: "text", text: "old" },
+        ],
+      },
+    },
+  })
+  const mounted = mountSurface(root, session, "s")
+  assert.equal(mounted.element("t").getAttribute("data-limit-exceeded"), "true")
+  assert.equal(mounted.element("c").getAttribute("data-limit-exceeded"), "true")
+  assert.equal(allDeep(mounted.element("r1"), (e) => e.tagName === "TD").length, 0)
+
+  // Sibling updates still apply cleanly and table/chart recover when reduced within bounds
+  session.surface("s").apply([
+    { op: "set", nodeId: "ok", props: { text: "new" } },
+    { op: "set", nodeId: "t", props: { columns: [{ key: "k0", label: "C0" }] } },
+    { op: "set", nodeId: "c", props: { points: ["a"], series: [{ name: "s", values: [5] }] } },
+  ])
+  assert.equal(mounted.element("ok").children[0].data, "new")
+  assert.equal(mounted.element("t").getAttribute("data-limit-exceeded"), null)
+  assert.equal(allDeep(mounted.element("r1"), (e) => e.tagName === "TD").length, 1)
+  assert.equal(mounted.element("c").getAttribute("data-limit-exceeded"), null)
+  mounted.dispose()
+})
+
+test("fake session emits info:true on revision updates and package-lock.json uses public npm registry only", () => {
+  const session = createFakeSurfaceSession()
+  const changes = []
+  session.subscribe((c) => changes.push(c))
+  session.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [{ id: "a", type: "text", text: "0" }] } } })
+  session.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: 0, nextRevision: 1, patch: [{ op: "set", nodeId: "a", props: { text: "1" } }] } })
+  assert.equal(changes.at(-1).info, true)
+
+  const pkgRoot = resolve(new URL("..", import.meta.url).pathname.replaceAll("%20", " "))
+  const lock = JSON.parse(readFileSync(join(pkgRoot, "package-lock.json"), "utf8"))
+  for (const [name, entry] of Object.entries(lock.packages ?? {})) {
+    if (entry.resolved) {
+      assert.equal(new URL(entry.resolved).origin, "https://registry.npmjs.org", `Non-public lockfile entry ${name}`)
+    }
+  }
 })

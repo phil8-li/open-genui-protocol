@@ -397,7 +397,7 @@ export function createFakeSurfaceSession(options = {}) {
       placed,
       removed,
       updated: [...updatedSet],
-      info: false,
+      info: true,
     })
   }
 
@@ -448,7 +448,10 @@ export function createFakeSurfaceSession(options = {}) {
         if (!e) return false
         const def = Object.hasOwn(catalog.components, e.type) ? catalog.components[e.type] : undefined
         if (!def?.owns) return false
+        const maxInputs = options.limits?.maxInputs ?? 1000
         const prev = s.inputs.get(nodeId)
+        const userCount = [...s.inputs.values()].filter((r) => r.source === "user").length
+        if ((!prev || prev.source !== "user") && userCount >= maxInputs) return false
         const lastServer = prev ? prev.lastServer : e.rawProps[def.owns]
         s.inputs.set(nodeId, { owns: def.owns, value, source: "user", lastServer, conflict: prev?.conflict })
         if (buildViewNode(s, e)) {
@@ -596,9 +599,7 @@ export function createFakeSurfaceSession(options = {}) {
     s.rootChildren = []
     makeInfo(s)
 
-    if (s.missing.length === 0) {
-      for (const ch of data.root.children ?? []) insertSubtree(s, ch, s.id, undefined)
-    }
+    for (const ch of data.root.children ?? []) insertSubtree(s, ch, s.id, undefined)
     refreshChildSnap(s, s.id)
 
     const removed = []
@@ -671,9 +672,7 @@ export function createFakeSurfaceSession(options = {}) {
           view: null,
         }
         makeInfo(s)
-        if (s.missing.length === 0) {
-          for (const ch of ev.data.root.children ?? []) insertSubtree(s, ch, sid, undefined)
-        }
+        for (const ch of ev.data.root.children ?? []) insertSubtree(s, ch, sid, undefined)
         refreshChildSnap(s, sid)
         s.view = makeView(s)
         surfaces.set(sid, s)

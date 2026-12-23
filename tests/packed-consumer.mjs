@@ -17,8 +17,7 @@ const rootDir = resolve(new URL("..", import.meta.url).pathname.replaceAll("%20"
 const entriesFlag = flag("entries", "surface,dom,react,inspect")
 const extraEntries = entriesFlag.split(",").map((s) => s.trim()).filter(Boolean)
 
-const siblingTmp = resolve(rootDir, "../../tmp")
-const baseTmp = flag("tmp", existsSync(siblingTmp) ? siblingTmp : tmpdir())
+const baseTmp = flag("tmp", tmpdir())
 const workDir = join(baseTmp, `packed-consumer-${process.pid}-${Date.now()}`)
 mkdirSync(workDir, { recursive: true })
 
