@@ -204,6 +204,19 @@ test("G1: a value from the host replaces the one that waits, and a removed draft
   ui.render()
   assert.equal(ui.control().value, "a")
 
+  // Also when the value of the host is no option either.
+  const other = mount([field(["a", "b"])])
+  other.choose("b")
+  other.control().blur()
+  other.put(field(["a"]))
+  other.drafts.set("city", "typed")
+  other.render()
+  other.render()
+  other.drafts.delete("city")
+  other.put(field(["a", "b"]))
+  assert.equal(other.control().value, "a")
+  assert.deepEqual(other.take(), [["held", "b", "a"], ["held", "typed", "a"]])
+
   // Text that a select does not show stays in the map until the host takes it away.
   const typed = mount([field()])
   typed.choose("Reykjavik")

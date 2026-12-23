@@ -849,8 +849,8 @@ function createReplayer(options, initialState, checkpoint) {
     let keepsLater = false;
     let canClose = false;
     let waiting = [];
-    // The newest event that did not fit.
-    let lost;
+    // For each run, the revision after the newest event that did not fit.
+    const lost = new Map();
     function commit(next) {
         state = next;
         resyncSurfaceId = next.id;
@@ -914,9 +914,9 @@ function createReplayer(options, initialState, checkpoint) {
             waiting.push(entry);
             return true;
         }
-        if (!state || epoch === state.epoch) {
-            lost = { epoch, revision: Math.max(required + 1, lost && lost.epoch === epoch ? lost.revision : 0) };
-        }
+        lost.set(epoch, Math.max(required + 1, lost.get(epoch) ?? 0));
+        if (lost.size > MAX_RETIRED_EPOCHS)
+            lost.delete(lost.keys().next().value);
         return false;
     }
     /** Apply what waited, then lower the barrier if nothing is missing. */
@@ -943,9 +943,9 @@ function createReplayer(options, initialState, checkpoint) {
         }
         const { epoch, revision, status } = state;
         // Nothing of a run follows its terminal event.
-        if (lost && (lost.epoch !== epoch || lost.revision <= revision + (status === "streaming" ? 0 : 1)))
-            lost = undefined;
-        const gap = waiting.length > 0 || lost !== undefined;
+        if ((lost.get(epoch) ?? 0) <= revision + (status === "streaming" ? 0 : 1))
+            lost.delete(epoch);
+        const gap = waiting.length > 0 || lost.size > 0;
         setBarrier(gap ? "revision_gap" : null, gap);
         return diagnostics;
     }
@@ -979,8 +979,9 @@ function createReplayer(options, initialState, checkpoint) {
         // After a reset to a lower revision, waiting events count from the old numbers.
         const reset = previous?.epoch === epoch && revision < (previous?.revision ?? 0);
         waiting = waiting.filter((entry) => !reset && entry.event.data.epoch === epoch && requiredRevision(entry.event) >= revision);
-        if (reset)
-            lost = undefined;
+        for (const run of lost.keys())
+            if (reset || run !== epoch)
+                lost.delete(run);
         commit(next);
         const applied = describeApplied(event, eventIndex);
         const later = drain();
@@ -1671,7 +1672,8 @@ function syncSelectValue(doc, selectEl, binding, options, opts, serverValue, pla
     const { drafts } = binding;
     const key = binding.draftKey(binding.surfaceId, binding.nodeId);
     let held = heldDraftOf(binding, key);
-    let userValue = drafts ? drafts.get(key) : binding.dirty ? prevSelected : binding.kept;
+    const own = drafts ? drafts.get(key) : binding.dirty ? prevSelected : binding.kept;
+    let userValue = own;
     if (userValue === undefined && held) {
         if (held.parked) {
             userValue = held.value;
@@ -1695,7 +1697,7 @@ function syncSelectValue(doc, selectEl, binding, options, opts, serverValue, pla
     }
     if (userValue !== undefined) {
         if (resolved.source !== "draft") {
-            if (!held?.parked) {
+            if (own !== undefined) {
                 // Text from before the field had options was never on this control: it stays in the map.
                 const parked = binding.selectedValue === userValue;
                 if (parked)

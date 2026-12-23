@@ -369,6 +369,16 @@ test("G5: the buffer is bounded, and an event that did not fit keeps the barrier
   assert.deepEqual(twice.checkpoint, healthy)
 })
 
+test("G5: an event of the next run that did not fit is not forgotten when that run starts", () => {
+  const early = Array.from({ length: 65 }, (_, i) => step(i, "b")) // one too many
+  const result = resync([first("a"), ...early, step(0, "a"), first("b")])
+  assert.equal(result.shown, "b64")
+  assert.deepEqual(result.checkpoint, { resyncRequired: true, resyncReason: "revision_gap", retiredEpochs: ["a"] })
+  assert.equal(resync([first("a"), ...early, first("b"), step(64, "b")]).checkpoint.resyncRequired, false)
+  // A snapshot of the current run settles everything that waited.
+  assert.deepEqual(resync([first("a"), ...early, first("a", 1)]).checkpoint, healthy)
+})
+
 /** One valid stream: 1 to 4 surfaces, each with one or two runs, mixed in a random but valid order. */
 function makeStream(next) {
   const pick = (n) => Math.floor(next() * n)
