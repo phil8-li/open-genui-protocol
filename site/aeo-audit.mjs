@@ -94,7 +94,7 @@ for (const [file, content] of outputs()) check(text(file) === content, `${file}:
 page(home, '', e)
 page(compare, 'compare/', e.comparison)
 check(pkg.repository.url === `git+${e.repository}.git` && pkg.license === 'MIT' && !Object.keys(pkg.dependencies ?? {}).length, 'repository, license and runtime dependency count')
-check(pkg.engines.node === '>=22.0.0' && same(Object.keys(pkg.exports).sort(), ['.', './events', './tree']), 'engines and public entry points')
+check(pkg.engines.node === '>=22.0.0' && same(Object.keys(pkg.exports).sort(), ['.', './dom', './events', './inspect', './react', './surface', './tree']), 'engines and public entry points')
 const tests = source('test.mjs').match(/^test\(/gm)?.length
 check(plain(home).includes(`${tests} Node tests`) && text('index.md').includes(`${tests} Node tests`), 'test count matches source')
 check([`${GENUI_MAX_ITEMS} items`, `${GENUI_STREAM_MAX_EVENT_BYTES / 1024} KiB`, `${GENUI_STREAM_MAX_PATCHES} patches`].every(term => e.limits.includes(term)), 'documented limits match distribution')

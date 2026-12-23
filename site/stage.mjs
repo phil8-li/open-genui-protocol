@@ -13,6 +13,8 @@ const landing = [
 ]
 const library = [
   'dist/events.js', 'dist/index.js', 'dist/tree.js', 'replay.html', 'fixtures/checkout-replay.mjs', 'LICENSE',
+  'dist/surface.js', 'dist/protocol.js', 'dist/live-tree.js', 'dist/components.js', 'dist/actions.js', 'dist/catalog.js',
+  'dist/dom.js', 'dist/inspect.js', 'inspector.html', 'fixtures/interfaces.mjs',
 ]
 
 export function publication({ preview = false } = {}) {

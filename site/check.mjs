@@ -73,7 +73,7 @@ const forbidden = [
 function hygiene(name, body) {
   const lowered = body.toLowerCase()
   check(!forbidden.some(term => lowered.includes(term)) && !/\bg[o]\/\w/i.test(body), `${name}: private name or path`)
-  check(!/(?<![\w.+-])[\w.+-]+@[\w.-]+\.[a-z]{2,}\b/i.test(body), `${name}: email address`)
+  check(!/(?<![\w.+-])[\w.+-]+@(?!example\.(?:com|net|org)\b)[\w.-]+\.[a-z]{2,}\b/i.test(body), `${name}: email address`)
   check(!/curl\b[^|\n]*\|\s*(?:ba)?sh\b/i.test(body), `${name}: pipe to shell`)
 }
 for (const [name] of files) {

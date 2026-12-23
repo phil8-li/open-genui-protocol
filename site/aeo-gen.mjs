@@ -85,7 +85,7 @@ ${e.boundary}
 
 ## Get started
 
-Use Git, npm and Node.js 22 or newer. CI uses Node.js 24. The ${pkg.license}-licensed library has no runtime dependencies and three ES module entry points. The suite includes ${tests} Node tests.
+Use Git, npm and Node.js 22 or newer. CI uses Node.js 24. The ${pkg.license}-licensed library has no runtime dependencies and ${Object.keys(pkg.exports).length} ES module entry points. The suite includes ${tests} Node tests.
 
 ${commands}
 
