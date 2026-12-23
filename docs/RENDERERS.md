@@ -91,7 +91,8 @@ The package ships no stylesheet. The renderer emits semantic native elements and
 [data-node-type="field"], [data-node-type="checkbox"], [data-node-type="progress"] { display: flex; flex-direction: column; gap: 4px; }
 [data-node-type="checkbox"] > [data-part="row"] { display: flex; align-items: center; gap: 8px; }
 [data-surface-id] input:not([type="checkbox"]):not([type="radio"]), [data-surface-id] select, [data-surface-id] textarea { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); width: 100%; box-sizing: border-box; }
-[data-surface-id] [aria-invalid="true"] { border-color: var(--alert); }
+[data-surface-id] [data-node-id] [data-field-control][aria-invalid="true"] { border-color: var(--alert); }
+[data-surface-id] [data-node-id] [data-field-control]:disabled { background: var(--bg); color: var(--text-2); cursor: not-allowed; }
 [data-surface-id] button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--text); cursor: pointer; }
 [data-surface-id] button[data-tone="primary"] { background: var(--accent); border-color: var(--accent); color: var(--accent-on); }
 [data-surface-id] button[data-tone="danger"] { background: var(--alert); border-color: var(--alert); color: #fff; }
@@ -100,7 +101,7 @@ The package ships no stylesheet. The renderer emits semantic native elements and
 [data-node-type="notice"], [data-surface-alert] { padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); }
 [data-node-type="notice"][data-tone="success"] { border-left: 3px solid #00685c; }
 [data-node-type="notice"][data-tone="error"], [data-surface-alert] { border-color: var(--alert); color: var(--alert); }
-[data-part="error"] { color: var(--alert); font-size: 13px; margin: 0; }
+[data-part="error"] { color: var(--alert); font-size: 13px; font-weight: 400; margin: 0; }
 [data-part="description"], [data-part="summary"], [data-part="detail"], [data-part="message"], [data-part="limit"] { color: var(--text-2); font-size: 13px; margin: 0; }
 [data-part="conflict"] { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px; border: 1px solid var(--accent); border-radius: 8px; font-size: 13px; }
 [data-surface-id] table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--line); }
