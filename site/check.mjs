@@ -1,5 +1,5 @@
 // Offline gate for the exact public manifest. The AEO audit checks factual parity separately.
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
 import { parseArgs } from 'node:util'
 import { publication } from './stage.mjs'
 
@@ -99,7 +99,7 @@ for (const [name] of files) {
     check(!/\b100v[hw]\b|transition\s*:\s*all\b/i.test(css), `${name}: avoid 100vh, 100vw and transition: all`)
   }
 }
-for (const name of ['DESIGN.md', 'README.md', 'CONTRIBUTING.md', 'docs/HANDOFF.md']) hygiene(name, source(name))
+for (const name of ['DESIGN.md', 'README.md', 'CONTRIBUTING.md', 'CHANGELOG.md', 'AGENTS.md', ...readdirSync(new URL('../docs/', import.meta.url)).map(file => `docs/${file}`)]) hygiene(name, source(name))
 check(JSON.stringify(JSON.parse(source('package.json')).files) === '["dist"]', 'package.json: publish dist only')
 
 function tokens(entries, label) {

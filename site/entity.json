@@ -10,15 +10,15 @@
   "imageAlt": "Open GenUI Protocol checkout with a live price and a keyed surface tree",
   "modified": {
     "": "2026-12-23",
-    "compare/": "2026-12-22",
+    "compare/": "2026-12-23",
     "index.md": "2026-12-23",
-    "compare/index.md": "2026-12-22",
-    "setup.md": "2026-12-22",
-    "llms.txt": "2026-12-22",
+    "compare/index.md": "2026-12-23",
+    "setup.md": "2026-12-23",
+    "llms.txt": "2026-12-23",
     "replay.html": "2026-12-22"
   },
   "commands": ["npm ci", "npm run typecheck", "npm test"],
-  "limits": "By default, an event can contain up to 512 KiB of JSON, an update can carry 1 to 256 patches, and a flat surface can hold up to 128 items.",
+  "limits": "By default, an event of a flat surface can contain up to 512 KiB of JSON, an update can carry 1 to 256 patches, and the surface can hold up to 128 items. A nested surface can take events up to 4 MiB and hold up to 10,000 nodes.",
   "boundary": "Limit frame bytes before parsing JSON. Validate custom node schemas, scope drafts to a session and surface, and authorize each action in the host application. A model cannot grant permission to act.",
   "workflow": [
     ["surface.started", "Create a Studio headphones checkout with a price, a Promo code field and a disabled Confirm order button."],
@@ -30,8 +30,8 @@
     "title": "Compare streaming UI approaches | Open GenUI Protocol",
     "headline": "What should a price update replace?",
     "description": "Compare keyed DOM updates, full redraws, framework components and plain text for a checkout that changes while someone types.",
-    "fit": "Choose Open GenUI Protocol when a stream sends small edits to a form and each revision must succeed or fail as a unit. The built-in renderer supports headings, text, fields and buttons.",
-    "alternative": "Keep your existing components if they already manage focus and form state. For a read-only receipt, send text. For nested widgets, bring your own renderer and schema.",
+    "fit": "Choose Open GenUI Protocol when a stream sends small edits to a form and each revision must succeed or fail as a unit. The DOM renderer for nested surfaces has 13 components, from fields and buttons to tables and charts. The flat renderer has headings, text, fields and buttons.",
+    "alternative": "Keep your existing components if they already manage focus and form state. For a read-only receipt, send text. For components outside the catalog, add your own to the DOM renderer, or draw a session with your React components.",
     "columns": ["Approach", "When the price changes", "What you manage"],
     "rows": [
       ["Open GenUI Protocol", "Replace the price by ID. The promo code field stays mounted.", "Supply ordered events and stable IDs. Scope drafts and authorize actions."],
@@ -44,11 +44,11 @@
   "faq": [
     ["Do I need a model or an API key?", "No. The examples replay local JSON events. A model, server or test fixture can produce them."],
     ["What keeps the promo code field in focus?", "The keyed renderer reuses a field when its surface ID, node ID and type stay the same during an unrelated price update. Removing the field or changing its type can replace the element."],
-    ["What if the last patch targets a missing item?", "The whole batch fails. The apply function throws a SurfaceError and leaves the previous state intact. The separate patchTree API returns null for an invalid batch."],
-    ["Can I use my own components?", "Yes. Use the events entry point to validate envelopes without loading a renderer. For nested data, use the tree entry point with your own node validation and rendering code."],
-    ["Does replay reconnect the stream?", "No. The host reconnects and supplies the missing events in order. Pass the last accepted state as initialState to replay the remaining events."],
+    ["What if the last patch targets a missing item?", "The whole batch fails. The apply function throws a SurfaceError and leaves the previous state intact. A session returns the outcome rejected with a code and asks for a snapshot. The separate patchTree API returns null for an invalid batch."],
+    ["Can I use my own components?", "Yes. Add DOM components to mountSurface, or pass React components to the React adapter. To write another renderer, use the headless session: it tells you which nodes changed. The tree entry point holds your own node types without a session."],
+    ["Does replay reconnect the stream?", "No. The host reconnects and supplies the missing events. A session puts late events in order and asks for a snapshot when one stays away. With replay, pass the last accepted state as initialState."],
     ["Can a completed stream place an order?", "No. Completion enables the button. The host must validate the selected action and authorize the order separately. A failed stream keeps actions disabled."],
     ["Can I render without a browser?", "Yes. The renderText function produces a plain-text view from a surface state. Use it for a transcript or a fallback where controls are unavailable."],
-    ["What does the library depend on?", "The MIT-licensed package has no runtime dependencies. Use Node.js 22 or newer to build and test it. The keyed renderer needs a DOM."]
+    ["What does the library depend on?", "The MIT-licensed package has no runtime dependencies. React is an optional peer for the React adapter only. Use Node.js 22 or newer to build and test it. The DOM renderers need a DOM."]
   ]
 }

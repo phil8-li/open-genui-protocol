@@ -1,12 +1,15 @@
 // Regenerate the published guides and the marked block in the hand-authored home page.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
 
 const path = name => join(import.meta.dirname, name)
 const read = name => readFileSync(path(name), 'utf8')
 const pkg = JSON.parse(read('../package.json'))
-const tests = read('../test.mjs').match(/^test\(/gm).length
+// Some tests are made in loops, so this counts the declared ones and rounds down.
+const declared = ['../test.mjs', ...readdirSync(path('../tests')).filter(file => file.endsWith('.test.mjs')).map(file => `../tests/${file}`)]
+  .reduce((sum, file) => sum + (read(file).match(/^test\(/gm)?.length ?? 0), 0)
+export const tests = `${Math.floor(declared / 10) * 10}+`
 const e = JSON.parse(read('entity.json'))
 const { name, repository: repo, url, comparison: c, faq, author } = e
 const docs = `${repo}/blob/main`
@@ -75,9 +78,17 @@ For a second example, open the [standalone replay](${url}replay.html).
 
 ## What the package includes
 
+For nested interfaces with tables, charts, user values and actions:
+
+- \`${pkg.name}/surface\`: the headless session. It puts events in order, keeps what the user typed, gives each action an id and a result, and saves a checkpoint.
+- \`${pkg.name}/dom\` and \`${pkg.name}/react\`: draw a session with 13 built-in DOM components, or with your React components.
+- \`${pkg.name}/inspect\`: record, redact and replay a stream. Try the [inspector](${url}inspector.html).
+
+For flat surfaces, as in the studio on this site:
+
 - \`${pkg.name}\`: apply one event with \`apply\`, restore a sequence with \`replay\`, and display the result with \`renderKeyed\` or \`renderText\`.
 - \`${pkg.name}/events\`: validate JSON envelopes without a DOM.
-- \`${pkg.name}/tree\`: index nested nodes and apply a batch of replacements, inserts or removals atomically. Bring your own renderer for nested nodes.
+- \`${pkg.name}/tree\`: index nodes of your own types and apply a batch of operations atomically. Bring your own renderer.
 
 ${e.limits} An update must advance the base revision by one. If any patch fails, the previous state remains intact.
 
@@ -85,7 +96,7 @@ ${e.boundary}
 
 ## Get started
 
-Use Git, npm and Node.js 22 or newer. CI uses Node.js 24. The ${pkg.license}-licensed library has no runtime dependencies and ${Object.keys(pkg.exports).length} ES module entry points. The suite includes ${tests} Node tests.
+Use Git, npm and Node.js 22 or newer. CI uses Node.js 22, 24 and 26. The ${pkg.license}-licensed library has no runtime dependencies and ${Object.keys(pkg.exports).length} ES module entry points. The suite has ${tests} Node tests.
 
 ${commands}
 
@@ -104,13 +115,13 @@ Run the checkout example from source. It uses synthetic events and does not need
 
 ## 1. Check prerequisites
 
-Use Git, npm and Node.js 22 or newer (24 in CI). Check \`git --version\`, \`node --version\` and \`npm --version\`. Start in a directory where Git can create a new checkout. If you already have a checkout, start at \`npm ci\` in its root. This command replaces the local dependency directory using the committed lockfile.
+Use Git, npm and Node.js 22 or newer (22, 24 and 26 in CI). Check \`git --version\`, \`node --version\` and \`npm --version\`. Start in a directory where Git can create a new checkout. If you already have a checkout, start at \`npm ci\` in its root. This command replaces the local dependency directory using the committed lockfile.
 
 ## 2. Install, type-check and test
 
 ${commands}
 
-Expect a clean type check and zero failing Node tests. The test command builds the TypeScript distribution first. Run \`node example.mjs\` to print the forecast card. Look for \`id: 'card'\`, revision 0 and status \`completed\`.
+Expect a clean type check and zero failing Node tests. The test command builds the TypeScript distribution first. Run \`node example.mjs\` to print the forecast card. Look for \`id: 'card'\`, revision 0 and status \`completed\`. Run \`node examples/headless.mjs\` for a nested form with an action. The last line is \`button: Book [done] Booked\`.
 
 ## 3. Replay the checkout
 
@@ -135,7 +146,7 @@ The output starts with \`4 completed 2\` and includes a total of $114.50. Comple
 
 ${e.boundary}
 
-[API and examples](${repo}#public-entry-points) · [Testing](${docs}/docs/TESTING.md) · [Comparison](${url}compare/index.md) · [Issues](${repo}/issues)
+[API and examples](${docs}/docs/API.md) · [Testing](${docs}/docs/TESTING.md) · [Comparison](${url}compare/index.md) · [Issues](${repo}/issues)
 `
 
 const index = `# ${name}
@@ -153,7 +164,11 @@ ${pkg.license} license. TypeScript source, ESM exports and no runtime dependenci
 
 ## Source
 
-- [Repository and API reference](${repo}): Public entry points and examples.
+- [Repository](${repo}): What it does, the quick start and the entry points.
+- [Protocol](${docs}/docs/PROTOCOL.md): Messages, components, order, user values and actions.
+- [API reference](${docs}/docs/API.md): Every public name, with examples that run.
+- [Troubleshooting](${docs}/docs/TROUBLESHOOTING.md): Every error code and what to do.
+- [Guide for coding agents](${docs}/AGENTS.md): Map of the files, invariants, commands and budgets.
 - [Architecture](${docs}/docs/ARCHITECTURE.md): State, tree updates and integration boundaries.
 - [Tests](${docs}/docs/TESTING.md): Acceptance scenario and package checks.
 - [License](${docs}/LICENSE): ${pkg.license} terms.

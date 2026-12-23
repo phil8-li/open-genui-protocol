@@ -2,7 +2,7 @@
 
 > Open GenUI Protocol is a TypeScript library for streaming JSON into browser UI. It checks revisions and applies patches together without replacing unrelated fields.
 
-MIT license. TypeScript source, ESM exports and no runtime dependencies. Node.js 22 or newer for development. By default, an event can contain up to 512 KiB of JSON, an update can carry 1 to 256 patches, and a flat surface can hold up to 128 items.
+MIT license. TypeScript source, ESM exports and no runtime dependencies. Node.js 22 or newer for development. By default, an event of a flat surface can contain up to 512 KiB of JSON, an update can carry 1 to 256 patches, and the surface can hold up to 128 items. A nested surface can take events up to 4 MiB and hold up to 10,000 nodes.
 
 ## Guides
 
@@ -13,7 +13,11 @@ MIT license. TypeScript source, ESM exports and no runtime dependencies. Node.js
 
 ## Source
 
-- [Repository and API reference](https://github.com/phil8-li/open-genui-protocol): Public entry points and examples.
+- [Repository](https://github.com/phil8-li/open-genui-protocol): What it does, the quick start and the entry points.
+- [Protocol](https://github.com/phil8-li/open-genui-protocol/blob/main/docs/PROTOCOL.md): Messages, components, order, user values and actions.
+- [API reference](https://github.com/phil8-li/open-genui-protocol/blob/main/docs/API.md): Every public name, with examples that run.
+- [Troubleshooting](https://github.com/phil8-li/open-genui-protocol/blob/main/docs/TROUBLESHOOTING.md): Every error code and what to do.
+- [Guide for coding agents](https://github.com/phil8-li/open-genui-protocol/blob/main/AGENTS.md): Map of the files, invariants, commands and budgets.
 - [Architecture](https://github.com/phil8-li/open-genui-protocol/blob/main/docs/ARCHITECTURE.md): State, tree updates and integration boundaries.
 - [Tests](https://github.com/phil8-li/open-genui-protocol/blob/main/docs/TESTING.md): Acceptance scenario and package checks.
 - [License](https://github.com/phil8-li/open-genui-protocol/blob/main/LICENSE): MIT terms.
