@@ -3,7 +3,7 @@
 // Usage: node tests/packed-consumer.mjs [--entries surface,dom,react,inspect] [--tmp <dir>]
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { cpSync, existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 
@@ -69,6 +69,14 @@ try {
   run(process.execPath, [tscNoReact], noReactDir)
   run(process.execPath, ["consumer.mjs"], noReactDir)
   console.log("0.1.0 consumer.mts: typecheck + run passed without React")
+
+  if (["surface", "inspect"].every((entry) => extraEntries.includes(entry))) {
+    cpSync(join(rootDir, "fixtures/consumer-session.mts"), join(noReactDir, "consumer-session.mts"))
+    writeFileSync(join(noReactDir, "tsconfig.json"), readFileSync(join(noReactDir, "tsconfig.json"), "utf8").replace('"consumer.mts"', '"consumer-session.mts"'))
+    run(process.execPath, [tscNoReact], noReactDir)
+    run(process.execPath, ["consumer-session.mjs"], noReactDir)
+    console.log("consumer-session.mts: typecheck + run passed without React")
+  }
 
   // Import every non-React entry without React
   const nonReactSpecs = [
