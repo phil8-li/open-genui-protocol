@@ -1,6 +1,7 @@
 // Real-browser verification for mountSurface (./dom) and Surface (./react).
 // Usage:
-//   CHROME_BIN=... PLAYWRIGHT_MODULE=... node tests/surface-browser.mjs --session fake|real [--screenshots <dir>]
+//   CHROME_BIN=/path/to/chrome node tests/surface-browser.mjs [--session fake|real] [--screenshots <dir>]
+// CHROME_BIN defaults to /usr/bin/google-chrome. PLAYWRIGHT_MODULE replaces the pinned playwright-core.
 import assert from "node:assert/strict"
 import { createServer } from "node:http"
 import { existsSync, mkdirSync, readFileSync } from "node:fs"
@@ -27,14 +28,10 @@ if (sessionMode === "real" && !existsSync(join(rootDir, "dist/surface.js"))) {
   process.exit(2)
 }
 
-const chromeBin = process.env.CHROME_BIN
+const chromeBin = process.env.CHROME_BIN ?? "/usr/bin/google-chrome"
 const playwrightModule = process.env.PLAYWRIGHT_MODULE
-if (!chromeBin || !existsSync(chromeBin)) {
-  console.error("Missing CHROME_BIN pointing to a Chromium binary. Example:\n  export CHROME_BIN=/path/to/chrome-headless-shell")
-  process.exit(2)
-}
-if (!playwrightModule || !existsSync(playwrightModule)) {
-  console.error("Missing PLAYWRIGHT_MODULE pointing to playwright-core/index.mjs. Example:\n  export PLAYWRIGHT_MODULE=/path/to/playwright-core/index.mjs")
+if (!existsSync(chromeBin)) {
+  console.error(`No Chromium at ${chromeBin}. Example:\n  export CHROME_BIN=/path/to/chrome-headless-shell`)
   process.exit(2)
 }
 
@@ -117,14 +114,14 @@ const server = createServer((req, res) => {
   const file = resolve(rootDir, "." + path)
   if (!file.startsWith(rootDir + sep) || !existsSync(file)) { res.writeHead(404); return res.end() }
   const ext = extname(file)
-  const ct = /m?js$/.test(ext) ? "text/javascript; charset=utf-8" : ext === ".css" ? "text/css" : "text/plain"
+  const ct = /m?js$/.test(ext) ? "text/javascript; charset=utf-8" : ext === ".css" ? "text/css" : ext === ".html" ? "text/html; charset=utf-8" : "text/plain"
   res.writeHead(200, { ...headers, "Content-Type": ct })
   res.end(readFileSync(file))
 })
 
 await new Promise((ok) => server.listen(0, "127.0.0.1", ok))
 const baseUrl = `http://127.0.0.1:${server.address().port}`
-const { chromium } = await import(pathToFileURL(playwrightModule).href)
+const { chromium } = await import(playwrightModule ? pathToFileURL(playwrightModule).href : "playwright-core")
 const browser = await chromium.launch({ executablePath: chromeBin })
 
 const errors = []
@@ -1003,6 +1000,24 @@ try {
   assert.equal(reactRes.kept, true, "Expected controlled React input value, focus, and caret (2, 5) to survive")
   assert.equal(reactRes.updatedText, "v1")
   console.log(`React in Chromium passed: ${reactRes.deltaTotal} component rendered per leaf update (1,000 leaves), controlled input caret kept`)
+
+  // ------------------------------------------------------------------ 6. inspector.html: every interface at every step, no other host
+  if (sessionMode === "real") {
+    const { interfaces } = await import("../fixtures/interfaces.mjs")
+    const outside = []
+    page.on("request", (request) => { if (!request.url().startsWith(baseUrl)) outside.push(request.url()) })
+    await page.goto(`${baseUrl}/inspector.html`)
+    await page.waitForFunction(() => document.querySelector("#outline-output").textContent.length > 0)
+    for (const item of interfaces) {
+      await page.selectOption("#interface-select", item.id)
+      await page.waitForFunction((want) => document.querySelector("#outline-output").textContent === want, item.outline, { timeout: 5_000 })
+        .catch(async () => assert.equal(await page.textContent("#outline-output"), item.outline, `${item.id}: outline in the inspector`))
+      for (let k = 0; k <= item.events.length; k++) await page.evaluate((v) => { const s = document.querySelector("#slider"); s.value = v; s.dispatchEvent(new Event("input")) }, k)
+      assert.ok(await page.evaluate(() => document.querySelector("#surface").querySelectorAll("[data-node-id]").length > 0), `${item.id}: nothing is drawn`)
+    }
+    assert.deepEqual(outside, [], "The inspector asked another host")
+    console.log(`inspector.html passed: ${interfaces.length} interfaces at every step, no request to another host`)
+  }
 
   assert.deepEqual(errors, [], `Browser errors: ${errors.join("\n")}`)
   console.log(`surface-browser (${sessionMode}) passed cleanly.`)

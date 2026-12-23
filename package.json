@@ -6,6 +6,7 @@
   "engines": {
     "node": ">=22.0.0"
   },
+  "sideEffects": false,
   "files": [
     "dist"
   ],
@@ -54,10 +55,10 @@
     "test:smoke": "npm run build && node example.mjs && node examples/headless.mjs",
     "test:regression": "npm test",
     "test:browser": "npm run build && node tests/browser-cdp.mjs",
-    "test:integration": "npm run build && node tests/browser-cdp.mjs && node tests/surface-browser.mjs --session real",
+    "test:integration": "npm run build && node tests/browser-cdp.mjs && node fixtures/browser-ime.mjs && node tests/surface-browser.mjs --session real",
     "test:performance": "node --expose-gc bench-extended.mjs",
-    "test:stress": "node tests/stress/surface-stress.mjs --seconds 30",
-    "test:soak": "node tests/stress/surface-stress.mjs --seconds 600",
+    "test:stress": "npm run build && node tests/stress/surface-stress.mjs --seconds 30",
+    "test:soak": "npm run build && node tests/stress/surface-stress.mjs --seconds 600",
     "test:compatibility": "node tests/packed-consumer.mjs",
     "bench": "node bench.mjs",
     "bench:extended": "node --expose-gc bench-extended.mjs",
@@ -67,6 +68,7 @@
   "devDependencies": {
     "@types/react": "19.1.8",
     "@types/react-dom": "19.1.6",
+    "playwright-core": "1.63.0",
     "react": "19.1.0",
     "react-dom": "19.1.0",
     "typescript": "5.9.3"
