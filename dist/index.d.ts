@@ -43,6 +43,9 @@ export type DraftScope = {
 export declare function createDraftScope(): DraftScope;
 export type RenderKeyedOptions = {
     onSelect?: (id: string) => void;
+    /** Optional host-owned session set. Claim each (surface ID, button ID) once,
+     * before onSelect, including across remounts. Not authorization or durable dedup. */
+    actionKeys?: Set<string>;
     drafts?: Map<string, string>;
     onDraft?: (id: string, value: string) => void;
     draftKey?: (surfaceId: string, nodeId: string) => string;
@@ -73,8 +76,8 @@ export type HistoryBuffer = {
     jumpToRevision(revision: number): State | undefined;
     snapshots(): readonly State[];
 };
-/** A bounded single-surface timeline. A terminal event shares the revision of
- * the preceding streaming state. Jump selects the latest matching entry. */
+/** A bounded single-surface timeline. Repeating the current streaming snapshot
+ * is a no-op. Terminal events share its revision; jump selects the latest entry. */
 export declare function createHistoryBuffer({ maxSnapshots }?: {
     maxSnapshots?: number;
 }): HistoryBuffer;

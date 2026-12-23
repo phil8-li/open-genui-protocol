@@ -19,6 +19,8 @@ import {
   replay,
 } from "./dist/index.js"
 import {
+  GENUI_BATCH_MAX_BYTES,
+  GENUI_BATCH_MAX_EVENTS,
   GENUI_STREAM_MAX_DEPTH,
   GENUI_STREAM_MAX_EVENT_BYTES,
   GENUI_STREAM_MAX_PATCHES,
@@ -29,10 +31,11 @@ import {
 } from "./dist/events.js"
 import {
   GENUI_TREE_MAX_DEPTH,
+  GENUI_TREE_MAX_NODES,
   nodeMap,
   patchTree,
 } from "./dist/tree.js"
-import { state, finish } from "./example.mjs"
+import { state, start, finish } from "./example.mjs"
 import { checkoutEvents, checkoutFailedEvents } from "./fixtures/checkout-replay.mjs"
 
 const update = (patch, baseRevision = 0) => ({
@@ -1059,6 +1062,86 @@ test("P2: replay captures snapshots per revision and reconnect from any snapshot
   )
 })
 
+test("session action keys gate reentry, remount and replay, not other surfaces or legacy clients", () => {
+  const { root } = createSyntheticDom()
+  const actionKeys = new Set()
+  const done = apply(state, finish)
+  const selected = []
+  const button = () => root.queryByNodeId("more")
+  const options = { actionKeys, onSelect(id) {
+    selected.push(id)
+    if (selected.length === 1) button().onclick?.()
+  } }
+  renderKeyed(root, state, options)
+  assert.equal(button().onclick, null)
+  renderKeyed(root, done, options)
+  const click = button().onclick
+  click()
+  click()
+  assert.deepEqual(selected, ["more"])
+  assert.equal(button().disabled, true)
+  disposeKeyed(root)
+  renderKeyed(root, replay([start, finish]).final, options)
+  assert.equal(button().disabled, true)
+  assert.equal(button().onclick, null)
+  renderKeyed(root, { ...done, id: "other" }, options)
+  button().onclick()
+  assert.equal(selected.length, 2)
+  renderKeyed(root, done, { ...options, actionKeys: new Set() })
+  button().onclick()
+  assert.equal(selected.length, 3)
+  render(root, done, options.onSelect)
+  button().onclick()
+  button().onclick()
+  assert.equal(selected.length, 5)
+})
+
+test("a shared action key is claimed before calling a throwing handler across two mounts", () => {
+  const roots = [createSyntheticDom().root, createSyntheticDom().root]
+  const actionKeys = new Set()
+  let calls = 0
+  const options = { actionKeys, onSelect() { calls++; throw Error("host") } }
+  const done = apply(state, finish)
+  for (const root of roots) renderKeyed(root, done, options)
+  assert.throws(() => roots[0].queryByNodeId("more").onclick(), /host/)
+  roots[1].queryByNodeId("more").onclick?.()
+  assert.equal(calls, 1)
+  assert.equal(actionKeys.size, 1)
+  const other = { ...done, id: "other" }
+  renderKeyed(roots[0], other, options)
+  const stale = roots[0].queryByNodeId("more").onclick
+  renderKeyed(roots[0], state, options)
+  stale()
+  assert.equal(calls, 1)
+  assert.equal(actionKeys.size, 1)
+})
+
+test("duplicate streaming snapshots do not evict history or drop a terminal event after undo", () => {
+  for (const events of [checkoutEvents, checkoutFailedEvents]) {
+    const { snapshots, final } = replay(events)
+    const ring = createHistoryBuffer({ maxSnapshots: 3 })
+    const streaming = snapshots.at(-2)
+    ring.push(snapshots.at(-3))
+    ring.push(streaming)
+    ring.push(structuredClone(streaming))
+    assert.equal(ring.size, 2)
+    assert.equal(ring.current(), streaming)
+    ring.push(final)
+    assert.equal(ring.back(), streaming)
+    ring.push(streaming)
+    assert.equal(ring.forward(), final)
+    assert.equal(ring.jumpToRevision(streaming.revision), final)
+    assert.deepEqual(ring.snapshots(), snapshots.slice(-3))
+  }
+  const history = createHistoryBuffer()
+  history.push(state)
+  const edit = structuredClone(state)
+  edit.items[0].text = "different"
+  history.push(edit)
+  assert.equal(history.current(), edit)
+  assert.equal(history.back(), state)
+})
+
 // Indexed tree snapshots and atomic rollback.
 const leaf = (id, text = "") => ({ type: "text", id, text })
 const replace = (node) => ({ op: "replace", nodeId: node.id, node })
@@ -1168,6 +1251,9 @@ test("iterative 50k-deep admission and updates avoid recursion", () => {
   assert.equal(session.stats().lastChangedEntries, n)
   assert.equal(nodeMap(next, options).get("end").text, "new")
   assert.equal(nodeMap(root, options).get("end").text, "")
+  const writable = patchTree(root, [replace(leaf("end", "new"))], { ...options, validateNode: () => true })
+  assert.equal(nodeMap(writable, options).get("end").text, "new")
+  assert.equal(Object.isFrozen(writable.children[0]), false)
 })
 
 test("JSON byte counts match UTF-8 JSON, including escaping, aliases, lone surrogates and __proto__", () => {
@@ -1432,6 +1518,14 @@ test("tree admission ignores symbols and preserves own __proto__ data without al
     assert.deepEqual(tree.children[0].__proto__, { n: 1 })
   }
   assert.equal(session.getNode("a")[key], undefined)
+  const nested = { value: 1 }
+  let reads = 0
+  const custom = { id: "a", type: "custom", get text() { reads++; return nested } }
+  const snapshot = patchTree({ id: "r", children: [custom] }, [], { immutable: true })
+  assert.equal(reads, 1)
+  nested.value = 2
+  assert.deepEqual(snapshot.children[0].text, { value: 1 })
+  assert.ok(Object.isFrozen(snapshot.children[0].text))
 })
 
 test("writable custom validation cannot corrupt the live index or retain result references", () => {
@@ -1451,4 +1545,137 @@ test("writable custom validation cannot corrupt the live index or retain result 
   next.children[0].text = "editable"
   assert.equal(next.children[0].text, "editable")
   assert.deepEqual(root.children, [leaf("a"), leaf("b")])
+})
+
+test("default node and depth ceilings admit the boundary, not one more", () => {
+  assert.equal(GENUI_TREE_MAX_DEPTH, 64)
+  assert.equal(GENUI_STREAM_MAX_DEPTH, 64)
+  assert.equal(GENUI_TREE_MAX_NODES, 10_000)
+  let chain = leaf("end")
+  for (let i = 1; i < 64; i++) chain = group(`g${i}`, chain)
+  const deep = { id: "card", children: [chain] }
+  const wide = { id: "card", children: Array.from({ length: 10_000 }, (_, i) => leaf(`n${i}`)) }
+  for (const fn of [nodeMap, createTreeSession, root => patchTree(root, [])]) {
+    assert.ok(fn(deep))
+    assert.equal(fn({ ...deep, children: [group("extra", chain)] }), null)
+    assert.ok(fn(wide))
+    assert.equal(fn({ ...wide, children: [...wide.children, leaf("extra")] }), null)
+  }
+  let root = { value: true }
+  for (let depth = 3; depth < 64; depth++) root = { nested: root }
+  const event = { ...start, data: { ...start.data, root } }
+  assert.ok(parseSurfaceEvent(event))
+  assert.equal(parseSurfaceEvent({ ...event, data: { ...event.data, root: { nested: root } } }), null)
+
+  const drop = { op: "remove", nodeId: "n0" }
+  const add = { op: "insert", parentId: "card", index: 0, node: leaf("new") }
+  const session = createTreeSession(wide)
+  const original = session.snapshot()
+  assert.equal(session.apply([add, drop]), null)
+  assert.equal(session.snapshot(), original)
+  assert.equal(patchTree(wide, [add, drop]), null)
+  const next = session.apply([drop, add])
+  assert.equal(next.children[0].id, "new")
+  assert.deepEqual(patchTree(wide, [drop, add]), next)
+  assert.deepEqual(wide, original)
+})
+
+test("single splices update sibling positions without modifying old snapshots or failed batches", () => {
+  const root = { id: "r", children: [group("g", leaf("a"), leaf("b"), leaf("c"))] }
+  const session = createTreeSession(root)
+  const initial = session.snapshot()
+  const add = { op: "insert", parentId: "g", index: 0, node: leaf("new") }
+  const afterAdd = session.apply([add])
+  assert.equal(session.stats().lastChangedEntries, 5)
+  assert.equal(session.apply([add]), null)
+  assert.equal(session.snapshot(), afterAdd)
+  assert.equal(session.apply([replace(leaf("b", "edited"))]).children[0].children[2].text, "edited")
+  const afterRemove = session.apply([{ op: "remove", nodeId: "a" }])
+  assert.equal(session.stats().lastChangedEntries, 4)
+  assert.equal(session.apply([replace(leaf("c", "last"))]).children[0].children[2].text, "last")
+  assert.deepEqual(afterRemove.children[0].children, [leaf("new"), leaf("b", "edited"), leaf("c")])
+  assert.deepEqual(afterAdd.children[0].children, [leaf("new"), ...root.children[0].children])
+  assert.deepEqual(initial, root)
+})
+
+test("default item and op ceilings apply during the batch, not just to its net change", () => {
+  assert.equal(GENUI_MAX_ITEMS, 128)
+  assert.equal(GENUI_STREAM_MAX_PATCHES, 256)
+  const children = Array.from({ length: 128 }, (_, i) => leaf(`n${i}`))
+  const initial = list => apply(undefined, { ...start, data: { ...start.data, root: { children: list } } })
+  const full = initial(children)
+  assert.throws(() => initial([...children, leaf("extra")]), { code: "too_many_items" })
+  const drop = { op: "remove", nodeId: "n0" }
+  const add = { op: "insert", parentId: "card", index: 0, node: leaf("new") }
+  assert.throws(() => apply(full, update([add, drop])), { code: "too_many_items" })
+  assert.equal(apply(full, update([drop, add])).items[0].id, "new")
+  const ops = Array.from({ length: 256 }, (_, i) => replace(leaf("n0", `${i}`)))
+  const tooMany = [...ops, drop]
+  assert.equal(apply(full, update(ops)).items[0].text, "255")
+  assert.throws(() => apply(full, update(tooMany)), { code: "invalid_event" })
+  const tree = { id: "card", children }
+  const session = createTreeSession(tree)
+  for (const run of [patches => patchTree(tree, patches), session.apply]) {
+    assert.equal(run(tooMany), null)
+    assert.equal(run(ops).children[0].text, "255")
+  }
+  assert.deepEqual(full.items, children)
+})
+
+test("UTF-8 event and compact batch budgets accept exactly the limit and reject one extra byte or row", () => {
+  assert.equal(GENUI_STREAM_MAX_EVENT_BYTES, 512 * 1024)
+  assert.equal(GENUI_BATCH_MAX_BYTES, 4 * 1024 * 1024)
+  assert.equal(GENUI_BATCH_MAX_EVENTS, 4096)
+  const event = { ...start, data: { ...start.data, root: { text: "界" } } }
+  event.data.root.text += "x".repeat(GENUI_STREAM_MAX_EVENT_BYTES - Buffer.byteLength(JSON.stringify(event)))
+  assert.equal(parseSurfaceEventResult(event).byteLength, GENUI_STREAM_MAX_EVENT_BYTES)
+  event.data.root.text += "x"
+  assert.equal(parseSurfaceEventResult(event).code, "event_too_large")
+  assert.ok(parseSurfaceEvent(finish, { wireBytes: GENUI_STREAM_MAX_EVENT_BYTES }))
+  assert.equal(parseSurfaceEvent(finish, { wireBytes: GENUI_STREAM_MAX_EVENT_BYTES + 1 }), null)
+  const rows = Array(4096).fill(finish)
+  const encoded = encodeSurfaceEventBatch(rows)
+  assert.equal(decodeSurfaceEventBatch(encoded).length, 4096)
+  assert.equal(encodeSurfaceEventBatch([...rows, finish]), null)
+  assert.equal(decodeSurfaceEventBatch(encoded.slice(0, -1) + ",[2,null,0]]"), null)
+  const events = Array.from({ length: 9 }, () => ({ ...start, data: { ...start.data, root: { text: "界" } } }))
+  const padding = GENUI_BATCH_MAX_BYTES - Buffer.byteLength(encodeSurfaceEventBatch(events))
+  events.forEach(({ data }, i) => { data.root.text += "x".repeat(Math.floor(padding / 9) + Number(i < padding % 9)) })
+  const frame = encodeSurfaceEventBatch(events)
+  assert.equal(Buffer.byteLength(frame), GENUI_BATCH_MAX_BYTES)
+  assert.deepEqual(decodeSurfaceEventBatch(frame), events)
+  assert.equal(decodeSurfaceEventBatch(frame + " "), null)
+  events[0].data.root.text += "x"
+  assert.equal(encodeSurfaceEventBatch(events), null)
+})
+
+test("mid-stream faults do not commit a prefix, corrupt the index, or advance the revision", () => {
+  const first = update([replace(leaf("rain", "updated"))])
+  const previous = apply(state, first)
+  const before = structuredClone(previous)
+  const invalid = [remove, replace(leaf("missing")), replace(leaf("title"))]
+  assert.throws(() => apply(previous, update(invalid, 1)), { code: "unknown_node" })
+  assert.throws(() => apply(previous, start), { code: "invalid_start" })
+  assert.throws(() => apply(previous, first), { code: "stale_revision" })
+  assert.throws(() => apply(previous, finish), { code: "stale_revision" })
+  for (const version of [0, 2, "1", null]) {
+    const frame = JSON.parse(encodeSurfaceEventBatch([start, first]))
+    frame[0] = version
+    assert.equal(decodeSurfaceEventBatch(JSON.stringify(frame)), null)
+  }
+  const terminal = { ...finish, data: { ...finish.data, revision: 1 } }
+  const completed = apply(previous, terminal)
+  assert.throws(() => apply(completed, terminal), { code: "inactive_surface" })
+  const root = { id: "card", children: previous.items }
+  const session = createTreeSession(root)
+  const initial = session.snapshot()
+  assert.equal(session.apply(invalid), null)
+  assert.equal(session.snapshot(), initial)
+  assert.equal(session.getNode("rain"), initial.children[1])
+  assert.equal(session.stats().commits, 0)
+  assert.equal(patchTree(root, invalid), null)
+  assert.equal(patchTree(root, invalid, { immutable: true }), null)
+  assert.deepEqual(session.apply([remove]).children, apply(previous, update([remove], 1)).items)
+  assert.deepEqual(previous, before)
+  assert.deepEqual(initial.children, before.items)
 })

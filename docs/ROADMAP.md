@@ -4,7 +4,7 @@
 
 - [Tree engine](../src/tree.ts): writable default outputs, indexed sessions, opt-in immutable snapshots, transactional ancestor copying and iterative validation. [Stress tests](../test.mjs) cover 100,000 nodes, a 50,000-deep path, reentrancy, alias isolation and rollback. Wide child arrays still cost their width to copy.
 - [Events](../src/events.ts): descriptor-based JSON snapshotting, UTF-8 byte accounting, bounded ID validation and optional versioned compact batches. [Tests](../test.mjs) check byte parity, invalid opcodes, aliases and round trips. Hosts own frame limits, sequencing and transport.
-- [Renderer and history](../src/index.ts): item indexes with host-edit detection, keyed deltas, explicit disposal, bounded revision navigation, selector memoization, transition hints and a polite live region. [Tests](../test.mjs) cover 100,000 mount cycles and 1,000 isolated surfaces. Browser and screen-reader verification are still manual.
+- [Renderer and history](../src/index.ts): item indexes with host-edit detection, keyed deltas, explicit disposal, bounded revision navigation, selector memoization, transition hints and a polite live region. [Tests](../test.mjs) cover 100,000 mount cycles and 1,000 isolated surfaces. The [Chromium test](../fixtures/browser-ime.mjs) covers composition and selection; screen-reader verification is still manual.
 - [Benchmark](../bench.mjs) compares these changes with the pinned pre-change distribution. Future work: real browser timing across DOM implementations and measured workloads with extremely wide lists. See [handoff](HANDOFF.md).
 
 ## P0 · Before integrating a change
@@ -26,7 +26,7 @@ Expose a renderer with keyed controls, focus retention and a text fallback. Disa
   - [src/index.ts](../src/index.ts) — `FieldItem` (`type: "field"`), `createDraftScope`, `renderKeyed` (in-place keyed reconciliation by `data-surface-id`/`data-node-id`/`data-node-type`, `role="alert"` failure banner, action gating before `completed` and after `failed`, safe plain-text fallback for unknown node types), upgraded `render`, and `renderText`.
 - **Tests**: [test.mjs](../test.mjs) — `buttons become actionable only after completion`, `P1 acceptance: price update while user edits a field preserves local draft, DOM element, and activeElement focus`, `P1: surface.failed disables actions, renders role=alert, and preserves field draft & focus`, `P1: keyed render scopes drafts per surfaceId and preserves drafts without an explicit Map`, `P1: unknown node types render safely as plain text fallback without throwing`, `P1: renderText outputs plain-text fallback for streaming, drafted, completed, and failed states`.
 - **Remaining limitations**:
-  - Focus and draft retention are verified in Node using a browser-accurate synthetic DOM; real-browser IME composition (e.g., CJK input mid-composition) and selection-caret edge cases across browsers require manual/browser verification in [replay.html](../replay.html).
+  - Node tests and the optional headless Chromium test cover focus, drafts and keyed reuse. Check OS input methods and selection-caret edge cases across engines in [replay.html](../replay.html).
   - Screen-reader announcement of the `role="alert"` failure banner requires verification with real assistive technology.
 
 ## P2 · Follow-up work

@@ -29,6 +29,10 @@ node bench.mjs /path/to/baseline-checkout
 
 [bench.mjs](../bench.mjs) compares distribution code, not TypeScript sources. It warms both versions, checks result parity and reports median wall times (three timed runs of each writable tree implementation, five elsewhere). The writable default, opt-in immutable chain and session are measured separately. Tree timings include admission; each uses 200 sequential replacements on 100 groups of 99 leaves. Both the combined and render-only workloads use 128 items, one focused draft and 1,000 price updates; the latter reuses precomputed snapshots. Parsing uses the same updates 50 times. Optional post-GC heap deltas include unrelated V8 collections and are not peak memory or a guaranteed bound.
 
+### Per-operation latency
+
+Run `node bench-latency.mjs grouped` and `node bench-latency.mjs flat` as separate processes on each built revision, using the same script. Each emits JSON lines with nearest-rank p50/p95/p99/max milliseconds, per-round totals, setup, heap sampled every 32 operations and at round end, and process high-water RSS (KiB, cumulative). Setup includes admission for indexed modes. Timed updates exclude fixture construction, assertions and memory sampling. Each mode gets warmup (50 writable or 1,000 indexed/parser), then five independent rounds of 10,000 sequential one-op batches per mode (100 per round for the additional writable validator probe). Grouped means 100 groups of 99 leaves; flat means 10,000 direct children. The event parser runs separately in the grouped process. No default limit is changed.
+
 ## Distribution check
 
 Run `npm pack --dry-run`, inspect the file list, then pack and install the tarball in a clean temporary directory outside this checkout:
@@ -63,6 +67,10 @@ rm -rf "$TMP_DIR" "$TARBALL"
 ```
 
 Compare a fresh build to the tracked `dist/` files (`npm run build && test -z "$(git status --porcelain -- dist)"`). Record any unverified interactive checks (such as real-browser IME composition or assistive-technology screen-reader announcements) separately in [HANDOFF.md](HANDOFF.md).
+
+## Browser reconciliation
+
+Run `npm run build` then `CHROME_BIN=/usr/bin/google-chrome node fixtures/browser-ime.mjs`. This optional check drives Chromium's native composition API over a debugging pipe and imports the compiled modules without a web server. It asserts the original focused input, draft, selection and composition survive both a price replacement and an inserted sibling, then checks a committed CJK value and action deduplication after replay. It is not a system keyboard or assistive technology test.
 
 ## Project site in Chromium
 

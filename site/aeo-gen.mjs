@@ -6,6 +6,7 @@ import { parseArgs } from 'node:util'
 const path = name => join(import.meta.dirname, name)
 const read = name => readFileSync(path(name), 'utf8')
 const pkg = JSON.parse(read('../package.json'))
+const tests = read('../test.mjs').match(/^test\(/gm).length
 const e = JSON.parse(read('entity.json'))
 const { name, repository: repo, url, comparison: c, faq, author } = e
 const docs = `${repo}/blob/main`
@@ -84,7 +85,7 @@ ${e.boundary}
 
 ## Get started
 
-Use Git, npm and Node.js 22 or newer. CI uses Node.js 24. The ${pkg.license}-licensed library has no runtime dependencies and three ES module entry points. The suite includes 35 Node tests.
+Use Git, npm and Node.js 22 or newer. CI uses Node.js 24. The ${pkg.license}-licensed library has no runtime dependencies and three ES module entry points. The suite includes ${tests} Node tests.
 
 ${commands}
 

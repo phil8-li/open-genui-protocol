@@ -94,6 +94,9 @@ export function createDraftScope(): DraftScope {
 
 export type RenderKeyedOptions = {
   onSelect?: (id: string) => void
+  /** Optional host-owned session set. Claim each (surface ID, button ID) once,
+   * before onSelect, including across remounts. Not authorization or durable dedup. */
+  actionKeys?: Set<string>
   drafts?: Map<string, string>
   onDraft?: (id: string, value: string) => void
   draftKey?: (surfaceId: string, nodeId: string) => string
@@ -344,8 +347,16 @@ export type HistoryBuffer = {
   snapshots(): readonly State[]
 }
 
-/** A bounded single-surface timeline. A terminal event shares the revision of
- * the preceding streaming state. Jump selects the latest matching entry. */
+function sameItem(a: Item, b: Item): boolean {
+  if (a === b) return true
+  if (a.id !== b.id || a.type !== b.type || a.transition !== b.transition) return false
+  return a.type === "field" && b.type === "field"
+    ? a.label === b.label && a.value === b.value && a.placeholder === b.placeholder
+    : a.type !== "field" && b.type !== "field" && a.text === b.text
+}
+
+/** A bounded single-surface timeline. Repeating the current streaming snapshot
+ * is a no-op. Terminal events share its revision; jump selects the latest entry. */
 export function createHistoryBuffer({ maxSnapshots = 128 }: { maxSnapshots?: number } = {}): HistoryBuffer {
   if (!Number.isSafeInteger(maxSnapshots) || maxSnapshots < 1) throw new RangeError("Invalid maxSnapshots")
   const slots: (State | undefined)[] = []
@@ -369,6 +380,11 @@ export function createHistoryBuffer({ maxSnapshots = 128 }: { maxSnapshots?: num
       if (current && (current.id !== state.id || current.revision > state.revision)) {
         throw new RangeError("History requires one surface with nondecreasing revisions")
       }
+      // Ignore reconnect duplicates before discarding forward history. A distinct
+      // edit at the same revision is not a duplicate, nor is completion/failure.
+      if (current?.status === "streaming" && state.status === "streaming" &&
+          current.revision === state.revision && current.items.length === state.items.length &&
+          current.items.every((item, i) => sameItem(item, state.items[i]))) return
       // A push after undo discards the abandoned branch and its references.
       while (end > cursor + 1) {
         end--
@@ -548,9 +564,24 @@ function reconcileNode(
     button.type = "button"
     const text = typeof rawNode.text === "string" ? rawNode.text : ""
     if (button.textContent !== text) button.textContent = text
-    button.disabled = state.status !== "completed"
-    button.onclick =
-      !button.disabled && options.onSelect ? () => options.onSelect?.(nodeId) : null
+    const { actionKeys } = options
+    if (state.status === "completed" && actionKeys) {
+      const key = JSON.stringify([state.id, nodeId])
+      const select = () => {
+        if (button.onclick !== select) return // stale handler after disposal or replay
+        button.disabled = true
+        button.onclick = null
+        // Another mount may have claimed the key since the last render.
+        if (actionKeys.has(key)) return
+        actionKeys.add(key)
+        options.onSelect?.(nodeId)
+      }
+      button.disabled = actionKeys.has(key)
+      button.onclick = !button.disabled && options.onSelect ? select : null
+    } else {
+      button.disabled = state.status !== "completed"
+      button.onclick = !button.disabled && options.onSelect ? () => options.onSelect?.(nodeId) : null
+    }
     return button
   }
 
@@ -738,10 +769,7 @@ function renderDelta(root: HTMLElement, mount: Mount, state: State, options: Ren
   for (let i = 0; i < mount.elements.length; i++) {
     const old = mount.rendered[i], item = state.items[i]
     if (root.children[i] !== mount.elements[i] || old.id !== item.id || old.type !== item.type) return false
-    const changed = old.transition !== item.transition || (old.type === "field" && item.type === "field"
-      ? old.label !== item.label || old.value !== item.value || old.placeholder !== item.placeholder
-      : old.type !== "field" && item.type !== "field" && old.text !== item.text)
-    if (changed && !layout.dirty.includes(i)) return false
+    if (!layout.dirty.includes(i) && !sameItem(old, item)) return false
   }
   for (const i of mount.fields) {
     // Draft maps are host-mutable. An unfocused field may also need a deferred

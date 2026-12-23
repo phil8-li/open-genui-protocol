@@ -10,6 +10,21 @@ A price changes while a user edits a field. Preserve the local draft and focus. 
 
 ## Latest verification
 
+Compared with `8dcabf9` on Linux, Node.js v24.23.0, npm 11.21.3. No new dependencies or runtime exports. The public limits are unchanged. `npm run typecheck`, `npm test` (43/43), `node example.mjs`, both benchmark commands, static checks, guide generation check, AEO audit (82/82), staging, dry pack and an offline clean install with the [strict TypeScript and ESM consumer](../fixtures/consumer.mts) passed. The package contains nine files.
+
+- Reuse a host-owned `actionKeys` set with `renderKeyed` to deliver `onSelect` at most once per surface/button pair for that session. Without this option clicks remain repeatable. Authorization, durable service-side idempotency and transport replay protection remain host responsibilities. Duplicate streaming snapshots no longer evict useful history or truncate redo; a same-revision completion or failure still gets a separate slot.
+- Capacity is enforced at **every operation**. Remove before inserting at capacity. Reversing the operations fails atomically even if the final count would fit. Tests cover exact limits and one beyond, stale and duplicate events, bad versions and failed mid-batch updates.
+- Writable `patchTree` detaches every call. With `validateNode`, only one index is built; a final iterative copy isolates frozen hook-visible nodes and their payloads. Immutable updates copy dense arrays and commit single-splice position changes only after acceptance. Wide arrays still cost their width. Prefer a session for sustained streams; keep validators pure and stable.
+- [Headless Chrome](../fixtures/browser-ime.mjs) 159.0.8154.112 passed a native CDP composition test: CJK input and selection survived a replacement and insertion, and repeated clicks plus replay produced one callback. See [testing](TESTING.md) for reproduction.
+
+### Latency and load
+
+Use [bench-latency.mjs](../bench-latency.mjs) on each built revision, separately for `grouped` and `flat`. Warmup precedes five rounds of 10,000 one-operation replacements per mode on 10,000 nodes. Setup and verification are outside the timed path. The additional validated writable probe uses 100 replacements per round. Compare full distributions, not just a mean; CPU contention and garbage collection on shared machines affect the tails.
+
+For a separate flat session test, replacing all 10,000 leaves in **one** explicitly permitted batch (`maxPatches: 10_000`) took a median 165 ms versus 8,924 ms before (one warmup and five timed runs). A front insert/remove probe (`maxNodes: 10_001`, 20 warmup pairs and 250 timed pairs) reduced per-operation p95 from 26.28 to 1.19 ms. Neither raises a library default. `node --expose-gc bench.mjs` streamed 52,432,284 bytes over 12,250 revisions and retained 32 snapshots. A post-GC heap delta of −1,317,936 bytes is noisy, not a peak bound.
+
+## Historical verification
+
 - Implementation `55d03af`, baseline `a27f926`; Node.js v24.23.0, npm 11.21.3, Linux. No new dependencies.
 - `npm run build`, `npm run typecheck`, `npm test` (35/35, previously 18), `node example.mjs`, `git diff --exit-code dist/`, `npm pack --dry-run` (nine files), offline clean tarball install and strict TypeScript/ESM [consumer](../fixtures/consumer.mts) covering all three entry points passed.
 - The [stress tests](../test.mjs) include 100,000-node and 50,000-level trees, 100,000 handler lifetimes, 1,000 simultaneous surfaces, ring eviction and failed-batch rollback. The writable default detaches mutable data on every call. Opt into `{ immutable: true }` or a session to share frozen JSON branches. Wide child arrays still cost their width. Hosts should not mutate flat states or selector inputs.
@@ -31,7 +46,7 @@ The compact batch measured 69,788 bytes versus 186,677 for the ordinary JSON arr
 
 ## Unverified cases and remaining limitations
 
-- **Real-browser IME composition & caret/selection edge cases**: Keyed DOM reuse, focus retention (`document.activeElement`), and local draft preservation are verified in Node using a browser-accurate synthetic DOM (`test.mjs`). Live CJK/accented IME composition mid-update across Chromium/WebKit/Gecko has not been run in a headless or real browser here; exercise [replay.html](../replay.html) interactively in target browsers before major renderer changes.
+- **Other input methods and engines**: The Chromium check controls composition via CDP, not an OS keyboard. Exercise [replay.html](../replay.html) interactively with target keyboards, including WebKit and Gecko, before major renderer changes.
 - **Assistive-technology announcement**: The failure banner sets `role="alert"`, verified structurally in tests, but screen-reader announcement behavior (VoiceOver/NVDA/JAWS) was not verified on real assistive technology.
 - **Transport pre-parse byte cap**: `parseSurfaceEvent` and `apply` accept `wireBytes` and check it before parsing or mutation, but hosts are still responsible for bounding raw transport frames before calling `JSON.parse`.
 

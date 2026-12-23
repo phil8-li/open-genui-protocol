@@ -126,8 +126,23 @@ type Ownership = { readonly immutable: boolean }
 function detach<T extends { children?: readonly SurfaceNode[] }>(source: T, ownership: Ownership): T {
   // Match structuredClone's own enumerable string keys. Spreading the input
   // would also invoke symbol getters and leak untracked symbol-keyed objects.
+  const keys = Object.keys(source)
+  // Common text items need only a shallow copy when all fields are strings.
+  // Preserve property order and never read getters again on a generic fallback.
+  if (keys.length === 3 && keys[2] === "text") {
+    const fields = source as Record<string, unknown>
+    const item = keys[0] === "id" && keys[1] === "type"
+      ? { id: fields.id, type: fields.type, text: fields.text }
+      : keys[0] === "type" && keys[1] === "id"
+      ? { type: fields.type, id: fields.id, text: fields.text }
+      : undefined
+    if (item) {
+      source = item as unknown as T
+      if (typeof item.id === "string" && typeof item.type === "string" && typeof item.text === "string") return source
+    }
+  }
   const copy = {} as T
-  for (const key of Object.keys(source) as (keyof T)[]) {
+  for (const key of keys as (keyof T)[]) {
     let value = source[key]
     if (key !== "children" && value !== null &&
         (typeof value === "object" || typeof value === "function" || typeof value === "symbol")) {
@@ -144,30 +159,34 @@ function detach<T extends { children?: readonly SurfaceNode[] }>(source: T, owne
 // Iterative admission, even for a chain deeper than structuredClone's call stack.
 // Writes only to a fresh index or an uncommitted transaction overlay.
 function admit<N extends SurfaceNode>(
-  node: N, parent: string, index: number, depth: number, rootId: string,
+  input: readonly N[], parent: string, offset: number, depth: number, rootId: string,
   options: ResolvedTreeOptions<N>, ownership: Ownership,
   register: (entry: Entry<N>) => boolean,
-): N | null {
+): N[] | null {
+  // One frame per active sibling list, not per leaf in a wide tree.
   const result: N[] = []
-  const stack = [{ node, parent, index, depth, output: result }]
+  const stack = [{ input, parent, offset, depth, output: result, count: input.length }]
   while (stack.length) {
-    const frame = stack.pop()!
-    if (frame.depth > options.maxDepth || !isRecord(frame.node)) return null
-    const copy = detach(frame.node, ownership)
+    const frame = stack[stack.length - 1]
+    const i = frame.output.length
+    if (i === frame.count) { stack.pop(); continue }
+    if (frame.depth > options.maxDepth) return null
+    const source = frame.input[i]
+    if (!isRecord(source)) return null
+    const copy = detach(source, ownership)
     if (!validNode(copy, rootId)) return null
     const children = copy.children as readonly N[] | undefined
     if (children) {
-      if (children.length + stack.length >= options.maxNodes) return null
+      if (children.length >= options.maxNodes) return null
       const output: N[] = []
       copy.children = output
-      for (let i = children.length - 1; i >= 0; i--) {
-        stack.push({ node: children[i], parent: copy.id, index: i, depth: frame.depth + 1, output })
-      }
+      if (children.length) stack.push({ input: children, parent: copy.id, offset: 0,
+        depth: frame.depth + 1, output, count: children.length })
     }
     frame.output.push(copy)
-    if (!register({ node: copy, parent: frame.parent, index: frame.index, depth: frame.depth })) return null
+    if (!register({ node: copy, parent: frame.parent, index: frame.offset + i, depth: frame.depth })) return null
   }
-  return result[0]
+  return result
 }
 
 // Seal all descendants before exposing the first parent to a schema hook.
@@ -186,16 +205,13 @@ function initialize<N extends SurfaceNode>(
   if (!isValidRoot(copy) || copy.children.length > options.maxNodes) return null
   const index: Index<N> = new Map()
   const register = (entry: Entry<N>) => {
-    if (index.size >= options.maxNodes || index.has(entry.node.id)) return false
+    const before = index.size
+    if (before >= options.maxNodes) return false
     index.set(entry.node.id, entry)
-    return true
+    return index.size > before // duplicate: discard this entire private index
   }
-  const children: N[] = []
-  for (let i = 0, count = copy.children.length; i < count; i++) {
-    const next = admit(copy.children[i], copy.id, i, 1, copy.id, options, ownership, register)
-    if (!next) return null
-    children.push(next)
-  }
+  const children = admit(copy.children, copy.id, 0, 1, copy.id, options, ownership, register)
+  if (!children) return null
   if (immutable || options.validateNode) for (const { node } of index.values()) seal(node)
   if (options.validateNode) {
     for (const { node } of index.values()) if (!options.validateNode(node)) return null
@@ -219,6 +235,7 @@ function transact<N extends SurfaceNode>(
   let size = store.index.size
   const { immutable } = store
   const changes = new Map<string, Entry<N> | null>()
+  let shifted: { children: N[]; start: number } | undefined
   const lookup = (id: string) => changes.has(id) ? changes.get(id) : store.index.get(id)
   for (let i = 0; i < count; i++) {
     const patch: SurfacePatch<N> = patches[i]
@@ -246,30 +263,40 @@ function transact<N extends SurfaceNode>(
     let entry = parent === root.id ? undefined : lookup(parent)
     const container = parent === root.id ? root : entry?.node
     if (!container?.children || !Number.isSafeInteger(index) || index < 0 || index > container.children.length) return null
-    let children = container.children.slice() as N[]
+    // These arrays belong to the store. Spreading a frozen array avoids the
+    // slow generic slice path on engines that specialize dense iteration.
+    let children = [...container.children] as N[]
     if (op === "remove") {
       children.splice(index, 1)
     } else {
       const added: Entry<N>[] = []
-      const next = admit(patch.node, parent, index, (entry?.depth ?? 0) + 1, root.id, options, store, (inserted) => {
+      const admitted = admit([patch.node], parent, index, (entry?.depth ?? 0) + 1, root.id, options, store, (inserted) => {
         if (size >= options.maxNodes || lookup(inserted.node.id)) return false
         size++
         changes.set(inserted.node.id, inserted)
         added.push(inserted)
         return true
       })
-      if (!next) return null
+      if (!admitted) return null
+      const next = admitted[0]
       if (op === "replace" && next.id !== children[index].id) return null
       if (immutable || options.validateNode) for (const item of added) seal(item.node)
       if (options.validateNode) {
         for (const item of added) if (!options.validateNode(item.node)) return null
       }
-      children.splice(index, op === "replace" ? 1 : 0, next)
+      if (op === "replace") children[index] = next
+      else children.splice(index, 0, next)
     }
     if (op !== "replace") {
-      for (let i = index + (op === "insert" ? 1 : 0); i < children.length; i++) {
-        const id = children[i].id
-        changes.set(id, { ...lookup(id)!, index: i })
+      const start = index + (op === "insert" ? 1 : 0)
+      // Without another op or validator, no one needs intermediate positions.
+      // Defer sibling reindexing to commit instead of staging a wide overlay.
+      if (count === 1 && !options.validateNode) shifted = { children, start }
+      else {
+        for (let i = start; i < children.length; i++) {
+          const id = children[i].id
+          changes.set(id, { ...lookup(id)!, index: i })
+        }
       }
     }
 
@@ -280,7 +307,7 @@ function transact<N extends SurfaceNode>(
       if (immutable || options.validateNode) seal(node)
       changes.set(node.id, { ...entry, node })
       const above = entry.parent === root.id ? undefined : lookup(entry.parent)
-      children = (above?.node ?? root).children!.slice() as N[]
+      children = [...(above?.node ?? root).children!] as N[]
       children[entry.index] = node
       entry = above
     }
@@ -299,8 +326,13 @@ function transact<N extends SurfaceNode>(
     if (entry) store.index.set(id, entry)
     else store.index.delete(id)
   }
+  if (shifted) {
+    for (let i = shifted.start; i < shifted.children.length; i++) {
+      store.index.get(shifted.children[i].id)!.index = i
+    }
+  }
   store.root = root
-  return changes.size
+  return changes.size + (shifted ? shifted.children.length - shifted.start : 0)
 }
 
 export type TreeSession<N extends SurfaceNode> = {
@@ -349,6 +381,23 @@ export function createTreeSession<N extends SurfaceNode>(
   }
 }
 
+// The validated tree has sealed nodes and child arrays. Hooks may retain those
+// references, so detach again for writable output, but do not rebuild an index.
+function writableCopy<N extends SurfaceNode>(root: SurfaceTree<N>): SurfaceTree<N> {
+  const ownership = { immutable: false }
+  const result = detach(root, ownership)
+  const stack: { children?: readonly SurfaceNode[] }[] = [result]
+  while (stack.length) {
+    const parent = stack.pop()!
+    parent.children = parent.children!.map(child => {
+      const copy = detach(child, ownership)
+      if (copy.children) stack.push(copy)
+      return copy
+    })
+  }
+  return result
+}
+
 // A linear stateless chain can transfer ownership of ONE index. Consume it
 // before reading patch data (which may re-enter); branching an old snapshot
 // simply rebuilds. Never trust mutable roots, changed limits or schema hooks.
@@ -369,11 +418,7 @@ export function patchTree<N extends SurfaceNode>(
       store = initialize(root, limits, immutable)
     }
     if (!store || transact(store, patches, limits) === null) return null
-    // Hooks see frozen structure, even on the writable path. Return a new
-    // mutable copy and verify its shape without callbacks or recursive cloning.
-    if (!immutable && limits.validateNode) {
-      return initialize(store.root, { ...limits, validateNode: undefined }, false)?.root ?? null
-    }
+    if (!immutable && limits.validateNode) return writableCopy(store.root)
     if (immutable && !limits.validateNode) {
       indexes.set(store.root, { store, maxNodes: limits.maxNodes, maxDepth: limits.maxDepth })
     }

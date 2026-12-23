@@ -66,12 +66,13 @@ import { checkoutEvents } from "./fixtures/checkout-replay.mjs"
 
 const root = document.querySelector("main")
 const draftScopes = createDraftScope()
+const actionKeys = new Set() // optional: keep across all renders and reconnects in this session
 const { snapshots, final } = replay(checkoutEvents)
 
 for (const state of snapshots) {
   const drafts = draftScopes.forSurface(state.id)
   renderKeyed(root, state, {
-    drafts,
+    drafts, actionKeys,
     onDraft: (nodeId, value) => console.log("draft", nodeId, value),
     onSelect: (actionId) => {
       // Host validates and authorizes actions before executing side effects.
@@ -86,6 +87,7 @@ console.log(renderText(final, { drafts: draftScopes.forSurface(final.id) }))
 - **Supported item types**: `heading`, `text`, `button`, and `field` (`{ id, type: "field", label, value?, placeholder? }`), up to `GENUI_MAX_ITEMS` (128) items per surface and 4096 characters per text/field string.
 - **Keyed DOM reconciliation**: `renderKeyed(root, state, options)` (and `render(root, state, onSelect)` on standard DOM nodes) matches children by `(data-surface-id, data-node-id, data-node-type)` in place without calling `replaceChildren`. Unrelated updates (such as a live price replacement or inserted sibling) do not remount or move focused `<input>` elements, preserving both `document.activeElement` focus and local drafts.
 - **Action gating & failure display**: Action buttons stay `disabled` with `onclick = null` while `status === "streaming"` and after `status === "failed"`. On `surface.failed`, `State.error` retains `{ code, message }` and `renderKeyed` renders an accessible `<div role="alert">`.
+- **Optional single-fire actions**: Pass the same host-owned `actionKeys: Set<string>` to each `renderKeyed` call. Each completed `(surfaceId, buttonId)` is claimed before `onSelect`, even if the callback throws or reenters. The key is `JSON.stringify([surfaceId, buttonId])`; the guard survives remounts and replay as long as you retain the set. Discard the set at session end. Without it, `renderKeyed` and the `render` convenience wrapper continue delivering every eligible click.
 - **Plain-text & unknown-node fallback**: `renderText(state, options?)` renders a complete text representation without a DOM. Unknown item types passed to `renderKeyed`, `render`, or `renderText` degrade to plain text via `textContent` (never `innerHTML`) instead of throwing.
 - **Replay & reconnect**: `replay(events, { initialState?, maxBytes?, maxDepth?, wireBytes? })` returns `{ snapshots, final }`. Reconnecting from any snapshot `k` and replaying `events.slice(k + 1)` with `{ initialState: snapshots[k] }` yields a `deepEqual` final state.
 
@@ -109,12 +111,12 @@ history.forward()
 history.jumpToRevision(1)   // latest matching event, or undefined if absent
 ```
 
-Navigation and `size` are O(1); `snapshots()` copies the retained timeline. Normal appends are O(1); pushing after undo drops the abandoned future. Push one surface in nondecreasing revision order or get `RangeError`.
+Navigation and `size` are O(1); `snapshots()` copies the retained timeline. Normal appends are O(1); pushing after undo drops the abandoned future. Repeating the current streaming revision with the same items is a no-op (a bounded item comparison), preserving forward history. A changed item or terminal event at that revision still gets a separate entry. Push one surface in nondecreasing revision order or get `RangeError`.
 
 ### Nested tree patching (`./tree`)
 
 - `nodeMap(root, { maxDepth?, maxNodes?, validateNode? })` iteratively validates and indexes a tree without recursion (returns `Map<string, N> | null`).
-- `patchTree(root, patches, { maxDepth?, maxNodes?, maxPatches?, validateNode?, immutable? })` admits and detaches a mutable root even for empty batches. Invalid roots, duplicate IDs, bad positions, replacement ID changes, exceeded limits, schema failures and uncloneable payloads return `null` without changing the input. By default the result remains detached and **writable**, which costs O(N) on each call, including when passed a frozen snapshot. As with `structuredClone`, symbol keys are ignored. Schema hooks must be pure: they receive frozen node structures. With a writable result and a custom hook, a final detached copy is validated without callbacks.
+- `patchTree(root, patches, { maxDepth?, maxNodes?, maxPatches?, validateNode?, immutable? })` admits and detaches a mutable root even for empty batches. Invalid roots, duplicate IDs, bad positions, replacement ID changes, exceeded limits, schema failures and uncloneable payloads return `null` without changing the input. By default the result remains detached and **writable**, which costs O(N) on each call, including when passed a frozen snapshot. As with `structuredClone`, symbol keys are ignored. Schema hooks must be pure: they receive frozen node structures. With a writable result and a custom hook, a final detached copy isolates hook-held references without rebuilding the index.
 - Opt into `patchTree(root, patches, { immutable: true })` for frozen JSON snapshots that safely share unchanged branches. Pass the option on every call. A linear chain of these snapshots transfers its index; older branches, changed limits and custom validators trigger fresh admission.
 - `createTreeSession(root, options?)` (also exported from `.`) returns `null` on invalid input. Keep a session for repeated updates with a pure node-schema hook. Use plain data for node metadata: mutable built-ins such as `Date` and `Map` cannot be frozen safely, so use the writable default `patchTree` instead for those values. Validate host schema and payload sizes before admission. Defaults: 64 levels, 10,000 non-root nodes, 256 operations per batch.
 
@@ -130,6 +132,8 @@ const next = session.apply([{ op: "replace", nodeId: "price",
 if (!next) console.assert(session.snapshot() === prior) // atomic rollback
 console.log(session.getNode("price"), session.size, session.stats())
 ```
+
+**Limits apply during a batch.** Both `apply` (128 items) and `patchTree` / sessions (default 10,000 nodes excluding the root) enforce capacity after each operation. At capacity, remove before inserting, or replace in place. Inserting first fails even when a later removal would restore the count: atomic commit does not permit temporary over-allocation. A group schema check on a changed ancestor can still wait for the final batch state.
 
 Admission is iterative O(N) for fixed-size node data. Lookup and snapshot retrieval are O(1). Per operation the index work is proportional to changed path depth, added/removed nodes and shifted sibling positions. Copying each ancestor's child array also costs its width; a single extremely broad list is not a constant-time update. `stats()` reports size, commits, rejected batches and changed index entries in the last commit. The session retains no undo history.
 
@@ -170,6 +174,8 @@ Most existing callers continue working unchanged. Two stricter contracts are wor
 2. **Strict extra keys on envelopes, `root`, and items**: `parseSurfaceEvent` now rejects unknown top-level keys outside `{ type, data }` (and rejects getters/non-enumerable properties), and `apply` rejects unknown keys on `surface.started` `root` (allowed: `children`, optional `id` matching `surfaceId`) and on flat items (allowed: `id`, `type`, `text` for heading/text/button; `id`, `type`, `label`, `value?`, `placeholder?` for field, and optional `transition` on either). Move transport metadata (such as SSE sequence numbers or trace IDs) outside the `SurfaceEvent` object before passing it to `parseSurfaceEvent` / `apply`, or use `@phil8-li/open-genui-protocol/tree` with custom `SurfaceNode` subtypes and `validateNode`.
 
 ## Security boundary
+
+`apply` rejects duplicate starts, stale revisions and updates after a terminal event; it does not remember previous sessions. `replay` reconstructs data and never invokes actions. The optional `actionKeys` set suppresses repeated local callbacks, not cross-tab, network or server retries. For side effects, check authorization and enforce durable idempotency with a host-issued operation ID at the service boundary. Never use a model-provided button ID as proof of authorization.
 
 `render` and `renderKeyed` only create built-in elements and assign `textContent` / standard attributes. No generated scripts, raw HTML, or network requests are executed. The host is responsible for validating incoming wire size before JSON parsing, scoping user drafts per surface/session, validating selected action IDs, and authorizing all actions — model output cannot authorize an action.
 
