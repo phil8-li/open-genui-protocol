@@ -394,6 +394,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
     }
     if (prepared.problems.length) return refuse(s, nodeId, "invalid_input", "Some values are missing or not valid. Correct the fields in problems.", prepared.problems)
     if (prepared.missing !== undefined) return refuse(s, nodeId, "invalid_input", `The argument "${prepared.missing}" has no value. Wait until its data or its field is there.`)
+    if (old?.opaque && prepared.blank) return refuse(s, nodeId, "invalid_input", "The password was not stored. Type it again.")
     if (old) return run(old, prepared)
     const room = ledger.makeRoom()
     if (!room) return refuse(s, nodeId, "max_actions", `${limits.maxActions} actions have no result yet. Settle one with settleAction.`)

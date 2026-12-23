@@ -209,6 +209,16 @@ test("maxInputs, long values, and values that another component owns", () => {
   assert.deepEqual(view.inputs().map(({ nodeId, value, source }) => [nodeId, value, source]), [["f0", "c", "user"], ["f1", null, "none"], ["f2", null, "none"], ["d", true, "user"]])
 })
 
+test("a stored request is not sent again with an empty password", () => {
+  const start = [field({ value: "", kind: "password" }), { id: "go", type: "button", text: "Log in", liveAction: true, action: { name: "login", args: { password: { $input: "f" } } } }], first = open(start, {})
+  first.view.setInput("f", "hunter2")
+  const { id } = first.view.act("go").action, later = open(undefined, { resend: "same-id" })
+  later.session.restore(first.session.checkpoint())
+  assert.deepEqual([later.view.act("go").code, later.session.retryAction(id).code, later.calls.length], ["invalid_input", "invalid_input", 0])
+  later.view.setInput("f", "hunter2")
+  assert.deepEqual([later.view.act("go").ok, later.calls[0].id, later.calls[0].args], [true, id, { password: "hunter2" }])
+})
+
 test("a delivered value of a node that is gone makes room, any other one stays", () => {
   const { view, send } = open([field({ value: "" }), { id: "g", type: "field", label: "G" }, sendButton], { onAction: () => ({ status: "succeeded" }), limits: { maxInputs: 1 } })
   view.setInput("f", "sent")
