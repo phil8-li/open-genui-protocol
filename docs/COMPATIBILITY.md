@@ -9,10 +9,11 @@ What was tested, with which version, and what was not. "Not tested" means that n
 | Node.js 22.24.0, 24.24.0, 26.8.2 on macOS | Tested | Clean install, build, type check, the full test suite, the packed archive in empty folders with and without React, and the 74 tests of 0.1.0 with the new files |
 | Node.js 22, 24, 26 on Linux | Set up in CI | The workflow file has these jobs. They did not run before this version was written. |
 | Node.js below 22 | Not supported | `engines` asks for 22 |
-| Chromium 153, headless shell and full browser | Tested | 75 combinations of a control and an event, with and without `Element.moveBefore`; a composition through the debugging protocol; 5,000 random events against a fresh mount; keyboard order; 1,000 mounts |
+| Chromium 153, headless shell and full browser | Tested | 93 combinations of a control and an event, with and without `Element.moveBefore`; a composition through the debugging protocol; 5,000 random events against a fresh mount; keyboard order; 1,000 mounts |
 | WebKit of macOS 27.2 | Partly tested | Ten checks of `renderKeyed` during development, before the last fixes. Not `./dom`. |
 | Safari as an application, Firefox | Not tested | The unit tests use the event order of Firefox and WebKit for input methods, on a simulated DOM |
-| Phones, tablets, touch keyboards | Not tested | The example page was looked at in a window of 390 pixels |
+| Phones, tablets, touch keyboards | Not tested | The example page was looked at in a window of 390 pixels. Which keypad a number field opens was not seen on a device. |
+| Languages with a decimal comma | Partly tested | Chromium set to German. Digits other than 0 to 9 are `bad_number`. |
 | System input methods, screen readers | Not tested | Names, descriptions, live regions and focus are checked in the DOM only |
 | Deno, Bun, web workers | Not tested | `./surface`, `./events`, `./tree` and `./inspect` use no DOM and no Node.js module |
 

@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { coreCatalog } from "../dist/catalog.js"
 import { mountSurface } from "../dist/dom.js"
 import { Surface } from "../dist/react.js"
+import { createSurfaceSession } from "../dist/surface.js"
 import { createSyntheticDom } from "../fixtures/dom.mjs"
 import { createFakeSurfaceSession } from "../fixtures/fake-surface.mjs"
 
@@ -846,4 +847,87 @@ test("fake session emits info:true on revision updates and package-lock.json use
       assert.equal(new URL(entry.resolved).origin, "https://registry.npmjs.org", `Non-public lockfile entry ${name}`)
     }
   }
+})
+
+test("a control without an input or an action is off: degraded nodes and a button with a malformed action", () => {
+  const { root } = enhanceSyntheticDom(), session = createSurfaceSession({ onAction: () => assert.fail("a degraded node ran an action") })
+  const later = (id, fallback, more = {}) => ({ id, type: "later", fallback, ...more })
+  session.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [
+    later("b", { type: "button", text: "Run", action: { name: "run" } }), { id: "odd", type: "button", text: "Odd", action: 123 },
+    later("f", { type: "field", label: "F" }), later("sel", { type: "field", label: "S", options: [{ value: "a", label: "A" }] }), later("c", { type: "checkbox", label: "C" }),
+    later("d", { type: "disclosure", label: "D" }, { children: [{ id: "in", type: "text", text: "Inside" }] }),
+    later("t", { type: "table", label: "T", selectable: true, columns: [{ key: "a", label: "A" }] }, { children: [{ id: "r", type: "row", cells: { a: 1 } }] }),
+    later("ch", { type: "chart", label: "Ch", series: [{ name: "x", values: [1, 2] }] }), { id: "ok", type: "field", label: "Works" },
+  ] } } })
+  session.receive({ type: "surface.completed", data: { surfaceId: "s", revision: 0 } })
+  const mounted = mountSurface(root, session, "s"), controls = (id) => allDeep(mounted.element(id), (el) => /^(INPUT|SELECT|TEXTAREA|BUTTON)$/.test(el.tagName))
+  for (const id of ["b", "odd", "f", "sel", "c", "d", "t", "ch"]) {
+    assert.deepEqual(controls(id).filter((el) => !el.disabled).length, 0, id)
+    for (const el of controls(id)) { el.dispatchEvent("click"); el.dispatchEvent("input"); el.dispatchEvent("change") }
+  }
+  for (const id of ["b", "odd"]) assert.equal(controls(id)[0].getAttribute("data-action-state"), "off", id)
+  assert.equal(findDeep(mounted.element("d"), (el) => el.getAttribute("role") === "region").hidden, false)
+  assert.equal(controls("ok")[0].disabled, false)
+  mounted.dispose()
+})
+
+test("a component that ends the mount inside its dispose is disposed once and leaves nothing", () => {
+  const catalog = { ...coreCatalog, components: { ...coreCatalog.components, killer: { children: true, props: { n: { type: "number" } } } } }
+  const button = { id: "k", type: "button", text: "New", action: { name: "go" } }, inner = { id: "in", type: "field", label: "Inside" }
+  const cases = {
+    "another type": [{ op: "replace", nodeId: "k", node: button }],
+    "another container": [{ op: "replace", nodeId: "k", node: { id: "k", type: "group", children: [inner] } }],
+    "removed": [{ op: "remove", nodeId: "k" }],
+    "an update that fails": [{ op: "set", nodeId: "k", props: { n: 2 } }],
+  }
+  for (const [name, patch] of Object.entries(cases)) {
+    const { root } = enhanceSyntheticDom(), session = createSurfaceSession({ catalog, onAction() {} })
+    session.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [{ id: "f", type: "field", label: "Other" }, { id: "k", type: "killer", n: 1, children: [inner] }] } } })
+    let disposed = 0
+    const mounted = mountSurface(root, session, "s", { components: { killer: ({ document }) => {
+      const element = document.createElement("section")
+      return { element, slot: element, update() { throw new Error("no") }, dispose() { disposed += 1; mounted.dispose() } }
+    } } })
+    assert.equal(session.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: 0, nextRevision: 1, patch } }).outcome, "applied")
+    assert.deepEqual([disposed, root.children.length, root.totalListenerCount(), mounted.stats().nodes, mounted.stats().listeners], [1, 0, 0, 0, 0], name)
+  }
+})
+
+test("a component that ends the mount while it is made is disposed too", () => {
+  const { root } = enhanceSyntheticDom(), catalog = { ...coreCatalog, components: { ...coreCatalog.components, early: { props: {} } } }, session = createSurfaceSession({ catalog })
+  session.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [] } } })
+  let disposed = 0
+  const mounted = mountSurface(root, session, "s", { components: { early: ({ document }) => { mounted.dispose(); return { element: document.createElement("b"), update() {}, dispose() { disposed += 1 } } } } })
+  session.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: 0, nextRevision: 1, patch: [{ op: "insert", parentId: "s", node: { id: "e", type: "early" } }] } })
+  assert.deepEqual([disposed, root.children.length, mounted.stats().listeners], [1, 0, 0])
+})
+
+test("a former password stays a password field", () => {
+  const { root } = enhanceSyntheticDom(), session = createSurfaceSession()
+  session.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [{ id: "pw", type: "field", label: "Password", kind: "password" }] } } })
+  const mounted = mountSurface(root, session, "s"), control = () => findDeep(mounted.element("pw"), (el) => /^(INPUT|SELECT|TEXTAREA)$/.test(el.tagName))
+  session.surface("s").setInput("pw", "hunter2")
+  for (const [i, props] of [{ kind: "text" }, { kind: "multiline" }, { options: [{ value: "a", label: "A" }] }].entries()) {
+    session.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: i, nextRevision: i + 1, patch: [{ op: "set", nodeId: "pw", props }] } })
+    assert.deepEqual([control().tagName, control().type, control().value], ["INPUT", "password", "hunter2"], JSON.stringify(props))
+  }
+  session.surface("s").clearInput("pw")
+  assert.equal(control().tagName, "SELECT")
+  mounted.dispose()
+})
+
+test("React shows a known component that the host does not draw, a failure, and an unmet requirement", () => {
+  const session = createSurfaceSession({ onAction() {} }), draw = (surfaceId, more = {}) => renderToStaticMarkup(createElement(Surface, { session, surfaceId, components: { text: ({ node }) => createElement("p", null, node.props.text) }, ...more }))
+  session.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [
+    { id: "t", type: "text", text: "Pay $40" }, { id: "warn", type: "notice", text: "This cannot be undone" }, { id: "g", type: "group", title: "More", children: [{ id: "in", type: "text", text: "Inside" }] },
+    { id: "tb", type: "table", label: "Rows", columns: [], children: [{ id: "r", type: "row", cells: { a: "One", b: 2 } }] }, { id: "p", type: "button", text: "Pay" }, { id: "h", type: "heading", text: "Not now", hidden: true },
+  ] } } })
+  const html = draw("s")
+  for (const words of ["Pay $40", "This cannot be undone", "More", "Inside", "Rows", "One, 2", "<p>Pay</p>"]) assert.ok(html.includes(words), words)
+  assert.ok(!html.includes("<button") && /hidden=""><p>Not now/.test(html), html)
+  assert.ok(!draw("s", { fallback: () => null }).includes("This cannot be undone"))
+  session.receive({ type: "surface.failed", data: { surfaceId: "s", revision: 0, error: { code: "http.503", message: "The service is down." } } })
+  assert.match(draw("s"), /<p role="alert" data-surface-alert="true">http\.503: The service is down\.<\/p>$/)
+  session.receive({ v: 2, type: "surface.started", data: { surfaceId: "m", revision: 0, root: { requires: ["map"], children: [{ id: "x", type: "text", text: "Hidden" }] } } })
+  assert.equal(draw("m"), '<p data-surface-fallback="true">Unsupported surface requirements.</p>')
 })

@@ -65,7 +65,7 @@ export type MountedSurface = {
 type MovableParent = HTMLElement & { moveBefore?(node: Node, child: Node | null): void }
 type ListenerEntry = [EventTarget, string, EventListener, boolean | AddEventListenerOptions | undefined]
 type SelRange = readonly [number, number, "forward" | "backward" | "none"]
-type BuiltInInstance = DomInstance & { syncRow?: () => void }
+type BuiltInInstance = DomInstance & { syncRow?: () => void; reveal?: () => void }
 type ManagedNode = {
   id: string
   type: string
@@ -73,6 +73,7 @@ type ManagedNode = {
   lastNode: ViewNode
   listeners: ListenerEntry[]
   liveSet?: boolean
+  gone?: boolean
 }
 type FieldOpt = Readonly<{ value: string; label: string; disabled?: boolean }>
 type TableCol = Readonly<{ key: string; label: string; align?: string }>
@@ -88,14 +89,21 @@ const PROBLEMS: Record<string, string> = {
   too_small: "Below minimum.",
   too_large: "Above maximum.",
   bad_format: "Invalid format.",
-  not_an_option: "Not offered.",
+  not_an_option: "Not offered. Choose again.",
 }
+/** The session gets this for a date that the browser cannot read, because the browser gives no text for it. It is `bad_format`. */
+const UNREADABLE = "unreadable"
 let mountSeq = 0
 
 const str = (v: unknown, fb = ""): string => (typeof v === "string" ? v : fb)
 const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined)
 const fmt = (v: unknown): string => (v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v))
+const problemText = (n: ViewNode): string => { const p = n.input?.problem; return p ? PROBLEMS[p] ?? p : "" }
 const valOf = (n: ViewNode, k: string): unknown => (n.input ? n.input.value : n.props[k])
+/** Without an input the session takes no value here: a degraded node, for example. */
+const isOff = (n: ViewNode): boolean => n.props.disabled === true || !n.input
+/** Where a comma separates the decimals, one comma counts as the point. The field shows the point then, so nobody is misled. */
+const toNumberText = (v: string): string => (/^[^.,]*,[^.,]*$/.test(v) && (1.5).toLocaleString().includes(",") ? v.replace(",", ".") : v)
 const detach = (n: Node | null | undefined): void => { n?.parentNode?.removeChild(n) }
 const append = (p: Node, ...cs: Node[]): void => { for (const c of cs) p.appendChild(c) }
 const overTable = (cols: number, rows: number): boolean => cols > 256 || cols * rows > 50_000
@@ -228,7 +236,11 @@ export function mountSurface(
 
   const curView = () => session.surface(surfaceId)
   const reportError = (err: unknown, nodeId: string) => { try { options.onError?.(err, nodeId) } catch { /* ignore */ } }
-  const actNode = (nodeId: string): ActResult => curView()?.act(nodeId) ?? { ok: false, code: "disposed", message: "Surface closed." }
+  const actNode = (nodeId: string): ActResult => {
+    const result = curView()?.act(nodeId) ?? { ok: false, code: "disposed", message: "Surface closed." }
+    if (!result.ok) for (const p of result.problems ?? []) instances.get(p.nodeId)?.inst.reveal?.()
+    return result
+  }
 
   function h(tag: string, attrs?: Record<string, string>, text?: string): HTMLElement {
     const el = doc.createElement(tag)
@@ -264,6 +276,12 @@ export function mountSurface(
     const el = cur ?? h(tag, attrs)
     if (!cur) parent.insertBefore(el, before)
     setText(el, text)
+    return el
+  }
+
+  function syncError(host: HTMLElement, parent: HTMLElement, cur: HTMLElement | null, n: ViewNode, id: string, before?: Node): HTMLElement | null {
+    const el = syncOpt(parent, cur, problemText(n), "p", { id, "data-part": "error" }, before)
+    setAttr(host, "aria-describedby", el ? id : null)
     return el
   }
 
@@ -393,13 +411,16 @@ export function mountSurface(
   function makeDescribed(container: HTMLElement, id: (p: string) => string, nodeId: string) {
     let descEl: HTMLElement | null = null, errEl: HTMLElement | null = null, confWrap: HTMLElement | null = null, confMsg: HTMLElement | null = null
     const confListen: ListenerEntry[] = []
-    return {
+    let revealed = false, last: [HTMLElement, ViewNode, boolean] | undefined
+    const inst = {
       sync(control: HTMLElement, node: ViewNode, offList: boolean) {
-        const p = node.props, ids: string[] = []
+        const p = node.props, ids: string[] = [], user = node.input?.source === "user"
+        last = [control, node, offList]
+        if (user) revealed = false
         descEl = syncOpt(container, descEl, str(p.description), "p", { id: id("desc"), "data-part": "description" }, errEl ?? confWrap)
         if (descEl) ids.push(id("desc"))
-        const prob = node.input?.problem
-        const err = str(p.error) || (prob ? PROBLEMS[prob] ?? prob : "") || (offList ? PROBLEMS.not_an_option : "")
+        // An empty required control is not wrong before the user changed it or tried to send it.
+        const err = str(p.error) || (user || revealed || node.input?.problem !== "required" ? problemText(node) : "") || (offList ? PROBLEMS.not_an_option : "")
         errEl = syncOpt(container, errEl, err, "p", { id: id("err"), "data-part": "error" }, confWrap)
         if (errEl) ids.push(id("err"))
         const conflict = node.input?.conflict
@@ -419,8 +440,10 @@ export function mountSurface(
         } else if (confWrap) { clearListen(confListen); detach(confWrap); confWrap = confMsg = null }
         setAttrs(control, { "aria-invalid": err ? "true" : null, "aria-describedby": ids.length ? ids.join(" ") : null })
       },
+      reveal() { revealed = true; if (last) inst.sync(...last) },
       dispose: () => clearListen(confListen),
     }
+    return inst
   }
 
   function createBuiltIn(node: ViewNode, bucket: ListenerEntry[], id: (part: string) => string): BuiltInInstance | null {
@@ -505,7 +528,7 @@ export function mountSurface(
         listen(btn, "blur", () => { if (state !== "pending") applyDisable(false) })
         const update = (n: ViewNode) => {
           const p = n.props, av = n.action, tone = str(p.tone) || null
-          propOff = p.disabled === true; state = av ? av.state : propOff ? "off" : "ready"
+          propOff = p.disabled === true; state = av ? av.state : "off"
           setText(btn, str(p.text))
           for (const e of [wrap, btn]) setAttrs(e, { "data-tone": tone, "data-action-state": state })
           applyDisable(getActive(root, doc) === btn)
@@ -522,7 +545,7 @@ export function mountSurface(
         wrap.appendChild(labelEl)
         let ctrl: HTMLElement | null = null, mode: "select" | "textarea" | "input" | "" = ""
         const ctrlListen: ListenerEntry[] = []
-        let isComp = false, pendingNode: ViewNode | null = null, curNode = node
+        let isComp = false, isBad = false, pendingNode: ViewNode | null = null, curNode = node
         const desc = makeDescribed(wrap, id, node.id)
 
         const bind = (nextMode: "select" | "textarea" | "input"): SelRange | null => {
@@ -530,19 +553,30 @@ export function mountSurface(
           if (ctrl) { clearListen(ctrlListen); for (const s of elSets) s.delete(ctrl) }
           const next = h(nextMode, { id: ctrlId, "data-field-control": "true" })
           const on = (t: string, fn: EventListener) => addListen(ctrlListen, next, t, fn)
+          const badNow = () => (next as HTMLInputElement).validity?.badInput === true
+          const read = (): boolean => {
+            const v = (next as HTMLInputElement).value
+            isBad = badNow()
+            return setInput(isBad ? UNREADABLE : curNode.props.kind === "number" ? toNumberText(v) : v)
+          }
+          // Part of a date gives no input event when the value was empty before.
+          const check = () => { if (badNow() !== isBad) read() }
+          isBad = false
           if (nextMode === "textarea") scrollable.add(next)
           if (nextMode === "select") {
             on("change", () => { if (setInput((next as HTMLSelectElement).value) && curNode.action) actNode(node.id) })
           } else {
             on("compositionstart", () => { isComp = true; composing.add(next) })
             on("compositionend", () => {
-              isComp = false; composing.delete(next); setInput((next as HTMLInputElement).value)
+              isComp = false; composing.delete(next); read()
               const p = pendingNode; pendingNode = null
               if (p) update(curView()?.getNode(node.id) ?? p)
               flushDeferred()
             })
-            on("input", () => { if (!isComp) setInput((next as HTMLInputElement).value) })
-            on("change", () => { if (!isComp && curNode.action) actNode(node.id) })
+            on("input", () => { if (!isComp) read() })
+            on("keyup", check)
+            on("blur", check)
+            on("change", () => { check(); if (!isComp && curNode.action) actNode(node.id) })
           }
           if (hadFocus) noBlur = true
           try {
@@ -556,13 +590,15 @@ export function mountSurface(
 
         const update = (n: ViewNode) => {
           curNode = n
-          const p = n.props, req = p.required === true, opts = Array.isArray(p.options) ? readPairs<FieldOpt>(p.options, "value", "label") : null, kind = str(p.kind, "text")
+          const p = n.props, req = p.required === true, secret = n.input?.secret === true
+          const opts = !secret && Array.isArray(p.options) ? readPairs<FieldOpt>(p.options, "value", "label") : null
+          const kind = secret ? "password" : str(p.kind, "text"), type = kind === "number" ? "text" : kind
           setText(labelEl, str(p.label)); setAttr(wrap, "data-required", req ? "true" : null)
           const want: "select" | "textarea" | "input" = opts !== null ? "select" : kind === "multiline" ? "textarea" : "input"
-          if (isComp && (want !== mode || (want === "input" && (ctrl as HTMLInputElement).type !== kind))) { pendingNode = n; return }
+          if (isComp && (want !== mode || (want === "input" && (ctrl as HTMLInputElement).type !== type))) { pendingNode = n; return }
           const pendingSel = want !== mode || !ctrl ? bind(want) : null
           const el = ctrl!, rawVal = valOf(n, "value"), ph = str(p.placeholder)
-          setAttr(el, "required", req ? "" : null); setBool(el, "disabled", p.disabled === true)
+          setAttr(el, "required", req ? "" : null); setBool(el, "disabled", isOff(n))
 
           let offList = false
           if (want === "select") {
@@ -584,16 +620,21 @@ export function mountSurface(
           } else {
             const inp = el as HTMLInputElement
             if (want === "input") {
-              if (inp.type !== kind) inp.type = kind
+              if (inp.type !== type) inp.type = type
               const noCap = kind === "email" || kind === "url"
-              setAttrs(inp, { type: kind, autocapitalize: noCap ? "none" : null, autocorrect: noCap ? "off" : null })
+              // A decimal keypad can lack a minus sign, so it needs a lower limit of 0 or more.
+              setAttrs(inp, { type, inputmode: kind === "number" && num(p.min)! >= 0 ? "decimal" : null, autocapitalize: noCap ? "none" : null, autocorrect: noCap ? "off" : null })
             }
             if (inp.placeholder !== ph) inp.placeholder = ph
             setAttr(inp, "placeholder", ph || null)
-            for (const k of ["min", "max", "maxLength"] as const) { const v = num(p[k]); setAttr(inp, k.toLowerCase(), v !== undefined ? String(v) : null) }
-            if (!isComp) {
-              const desired = fmt(rawVal), focused = getActive(root, doc) === inp
-              if (inp.value !== desired) {
+            const maxLen = num(p.maxLength)
+            setAttr(inp, "maxlength", maxLen !== undefined ? String(maxLen) : null)
+            const desired = fmt(rawVal)
+            // The part of a date that the user typed stays until the value is another one.
+            if (!isComp && !(type === "date" && desired === UNREADABLE)) {
+              const focused = getActive(root, doc) === inp
+              if (inp.value !== desired || isBad) {
+                isBad = false
                 const sel = pendingSel ?? (focused ? saveSel(inp) : null)
                 inp.value = desired
                 if (focused) restoreSel(inp, sel)
@@ -603,7 +644,7 @@ export function mountSurface(
           desc.sync(el, n, offList)
         }
         update(node)
-        return { element: wrap, update, dispose() { clearListen(ctrlListen); desc.dispose() } }
+        return { element: wrap, update, reveal: desc.reveal, dispose() { clearListen(ctrlListen); desc.dispose() } }
       }
 
       case "checkbox": {
@@ -615,13 +656,13 @@ export function mountSurface(
         listen(inp, "change", () => { if (setInput(Boolean(inp.checked)) && curNode.action) actNode(node.id) })
         const update = (n: ViewNode) => {
           curNode = n; const p = n.props
-          setText(labelEl, str(p.label)); setAttr(inp, "required", p.required === true ? "" : null); setBool(inp, "disabled", p.disabled === true)
+          setText(labelEl, str(p.label)); setAttr(inp, "required", p.required === true ? "" : null); setBool(inp, "disabled", isOff(n))
           const on = Boolean(valOf(n, "checked"))
           if (Boolean(inp.checked) !== on) inp.checked = on
           desc.sync(inp, n, false)
         }
         update(node)
-        return { element: wrap, update, dispose: desc.dispose }
+        return { element: wrap, update, reveal: desc.reveal, dispose: desc.dispose }
       }
 
       case "disclosure": {
@@ -632,7 +673,9 @@ export function mountSurface(
         listen(btn, "click", () => setInput(!open))
         const update = (n: ViewNode) => {
           setText(btn, str(n.props.label))
-          open = Boolean(valOf(n, "open"))
+          // Without an input nobody can open it, so its children stay visible.
+          open = !n.input || Boolean(n.input.value)
+          setBool(btn, "disabled", !n.input)
           const v = open ? "true" : "false"
           setAttr(btn, "aria-expanded", v); setAttr(wrap, "data-open", v); setBool(panel, "hidden", !open)
         }
@@ -659,19 +702,22 @@ export function mountSurface(
       case "table": {
         const { table, caption, thead, headRow, tbody } = mkTable()
         tbody.setAttribute("data-slot", "true")
-        let lastHKey = "", lastSel = "", wasOver = false
+        const capText = h("span")
+        caption.appendChild(capText)
+        let lastHKey = "", lastSel = "", wasOver = false, errEl: HTMLElement | null = null
         const update = (n: ViewNode) => {
           const p = n.props, label = str(p.label), cols = readPairs<TableCol>(p.columns, "key", "label"), v = curView()
           const over = overTable(cols.length, v ? v.getChildIds(node.id).length : 0)
+          errEl = syncError(table, caption, errEl, n, id("err"))
           setAttr(table, "data-limit-exceeded", over ? "true" : null); setBool(thead, "hidden", over); setBool(tbody, "hidden", over)
           if (over) {
             overTables.add(node.id)
-            setText(caption, `${label ? `${label} — ` : ""}Exceeds limit (256 cols, 50000 cells).`)
+            setText(capText, `${label ? `${label} — ` : ""}Exceeds limit (256 cols, 50000 cells).`)
             if (!wasOver) { trimEl(headRow); lastHKey = ""; if (v) for (const cid of v.getChildIds(node.id)) instances.get(cid)?.inst.syncRow?.() }
             wasOver = true; return
           }
-          overTables.delete(node.id); setText(caption, label)
-          const selectable = p.selectable === true, sel = fmt(valOf(n, "selected"))
+          overTables.delete(node.id); setText(capText, label)
+          const selectable = p.selectable === true && !!n.input, sel = fmt(valOf(n, "selected"))
           setAttr(table, "data-selectable", selectable ? "true" : null)
           const hKey = JSON.stringify([selectable, cols]), hChanged = hKey !== lastHKey || wasOver
           wasOver = false
@@ -700,7 +746,7 @@ export function mountSurface(
             trimEl(tr); setAttr(tr, "data-selected", null); return
           }
           if (isTbl && pid && overTables.has(pid)) instances.get(pid)?.inst.update(tNode!)
-          const selectable = isTbl && tNode.props.selectable === true, sel = isTbl ? fmt(valOf(tNode, "selected")) : ""
+          const selectable = isTbl && tNode.props.selectable === true && !!tNode.input, sel = isTbl ? fmt(valOf(tNode, "selected")) : ""
           const cells = (curNode.props.cells && typeof curNode.props.cells === "object" ? curNode.props.cells : {}) as JsonObject
           const keys = cols ? cols.map((c) => c.key) : Object.keys(cells)
           const own = (k: string): unknown => (Object.hasOwn(cells, k) ? cells[k] : undefined)
@@ -712,7 +758,7 @@ export function mountSurface(
                 const sv = curView(), parentId = sv?.getParentId(node.id)
                 if (sv && parentId) {
                   if (!sv.setInput(parentId, node.id)) for (const cid of sv.getChildIds(parentId)) instances.get(cid)?.inst.syncRow?.()
-                  else if (sv.getNode(parentId)?.action) sv.act(parentId)
+                  else if (sv.getNode(parentId)?.action) actNode(parentId)
                 }
               })
               radioTd.appendChild(radio); tr.insertBefore(radioTd, tr.children[0] ?? null)
@@ -741,7 +787,7 @@ export function mountSurface(
       case "chart": {
         const fig = h("figure"), titleEl = h("figcaption", { id: id("title") })
         fig.appendChild(titleEl)
-        let summaryEl: HTMLElement | null = null, limitEl: HTMLElement | null = null
+        let summaryEl: HTMLElement | null = null, limitEl: HTMLElement | null = null, errEl: HTMLElement | null = null
         const svg = addSvg(fig, "svg", { "aria-hidden": "true", viewBox: "0 0 400 180", "data-part": "drawing" }) as HTMLElement
         const details = h("details", { "data-part": "data" }), sum = h("summary"), { table: tbl, caption: cap, headRow, tbody } = mkTable()
         append(details, sum, tbl); fig.appendChild(details)
@@ -774,7 +820,8 @@ export function mountSurface(
         const update = (n: ViewNode) => {
           curNode = n; const p = n.props, lbl = str(p.label), kind = str(p.kind, "bar")
           setText(titleEl, lbl); setText(sum, `Data table: ${lbl}`); setText(cap, lbl)
-          summaryEl = syncOpt(fig, summaryEl, str(p.summary), "p", { "data-part": "summary" }, limitEl ?? svg)
+          summaryEl = syncOpt(fig, summaryEl, str(p.summary), "p", { "data-part": "summary" }, errEl ?? limitEl ?? svg)
+          errEl = syncError(fig, fig, errEl, n, id("err"), limitEl ?? svg)
           setAttr(fig, "data-kind", kind)
 
           const rp = Array.isArray(p.points) ? p.points : [], rs = Array.isArray(p.series) ? p.series : []
@@ -796,7 +843,7 @@ export function mountSurface(
           }
           detach(limitEl); limitEl = null
 
-          const pts = rp.map(fmt), sel = fmt(valOf(n, "selected")), key = JSON.stringify([kind, pts, series])
+          const pts = rp.map(fmt), sel = fmt(valOf(n, "selected")), key = JSON.stringify([kind, !n.input, pts, series])
           if (key !== lastKey) {
             lastKey = key; trimEl(svg)
             let maxV = 0, minV = 0
@@ -842,7 +889,8 @@ export function mountSurface(
                 std.appendChild(h("input", { type: "radio", name: rName, value: String(i) }))
                 append(tr, std, h("th", { scope: "row" })); tbody.appendChild(tr)
               } else setAttr(tr, "data-point", String(i))
-              setAttr(tr.children[0].children[0], "aria-label", `Select ${ptLbl}`); setText(tr.children[1], ptLbl)
+              const radio = tr.children[0].children[0] as HTMLElement
+              setBool(radio, "disabled", !n.input); setAttr(radio, "aria-label", `Select ${ptLbl}`); setText(tr.children[1], ptLbl)
               for (let si = 0; si < series.length; si++) setText(childAt(tr, 2 + si, "td"), fmt(series[si].values[i]))
               trimEl(tr, 2 + series.length)
             }
@@ -902,10 +950,14 @@ export function mountSurface(
     }
     const m: ManagedNode = { id: node.id, type: node.type, inst, lastNode: node, listeners: ok ? bucket : [] }
     applyCommon(m, node, ok && node.type === "button" && node.action?.state === "pending"); created += 1
+    if (disposed) disposeManaged(m, true)
     return m
   }
 
   function disposeManaged(m: ManagedNode, detachEl: boolean, view?: SurfaceView): void {
+    if (m.gone) return
+    m.gone = true // `dispose` of a component is host code: it can end the mount, which comes back here
+    if (instances.get(m.id) === m) instances.delete(m.id)
     defUpdates.delete(m.id); defParents.delete(m.id); overTables.delete(m.id)
     if (m.inst.slot) {
       const stack: HTMLElement[] = [m.inst.slot]
@@ -925,7 +977,6 @@ export function mountSurface(
     for (const set of elSets) {
       if (set.size > 0) for (const s of [...set]) if (s === rootEl || rootEl.contains(s)) set.delete(s)
     }
-    if (instances.get(m.id) === m) instances.delete(m.id)
     removed += 1
   }
 
@@ -934,8 +985,9 @@ export function mountSurface(
     if (m.inst.slot && next.inst.slot) {
       for (const ch of [...m.inst.slot.children]) place(next.inst.slot, ch as HTMLElement, null, m.id)
     }
+    // First, so that a mount that ends inside `dispose` also removes the new node.
+    instances.set(m.id, next)
     disposeManaged(m, true, view)
-    if (!disposed) instances.set(m.id, next)
   }
 
   function mountChildren(slot: HTMLElement, pid: string, view: SurfaceView, livePlace: boolean): void {

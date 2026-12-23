@@ -162,7 +162,7 @@ try {
       "failure",
       "completion",
     ]
-    const controls = ["text", "multiline", "number", "select", "checkbox", "disclosure", "table", "scroll"]
+    const controls = ["text", "multiline", "number", "badNumber", "badDate", "select", "checkbox", "disclosure", "table", "scroll"]
     const failures = []
     let checks = 0
 
@@ -183,6 +183,8 @@ try {
             if (ctrl === "text") return { id: "target", type: "field", label: "Name", kind: "text", value: "" }
             if (ctrl === "multiline") return { id: "target", type: "field", label: "Bio", kind: "multiline", value: "" }
             if (ctrl === "number") return { id: "target", type: "field", label: "Qty", kind: "number", value: "" }
+            if (ctrl === "badNumber") return { id: "target", type: "field", label: "Qty", kind: "number", value: "" }
+            if (ctrl === "badDate") return { id: "target", type: "field", label: "Day", kind: "date", value: "" }
             if (ctrl === "select") return {
               id: "target", type: "field", label: "Plan", placeholder: "Pick one",
               options: [{ value: "a", label: "Alpha" }, { value: "b", label: "Beta" }, { value: "c", label: "Gamma" }],
@@ -250,6 +252,10 @@ try {
           await page.evaluate(() => document.activeElement.setSelectionRange(3, 8))
         } else if (ctrl === "number") {
           await page.keyboard.type("42")
+        } else if (ctrl === "badNumber") {
+          await page.keyboard.type("4-2")
+        } else if (ctrl === "badDate") {
+          await page.keyboard.type("3") // only a part, which the browser gives as ""
         }
 
         // Apply the producer event
@@ -270,7 +276,7 @@ try {
             window.__offListInvalid = sel.getAttribute("aria-invalid") === "true" && sel.value === "b"
             sendPatch([{ op: "set", nodeId: "target", props: { options: [{ value: "a", label: "Alpha" }, { value: "b", label: "Beta 2" }, { value: "c", label: "Gamma" }] } }])
           } else if (evKind === "conflict") {
-            const prop = ctrl === "checkbox" ? { checked: false } : { value: ctrl === "number" ? "99" : "server" }
+            const prop = ctrl === "checkbox" ? { checked: false } : { value: ctrl === "number" || ctrl === "badNumber" ? "99" : ctrl === "badDate" ? "2026-01-02" : "server" }
             sendPatch([{ op: "set", nodeId: "target", props: prop }])
           } else if (evKind === "removeReturn") {
             const snap = s.surface("m").snapshot()
@@ -307,6 +313,15 @@ try {
             const inp = el.querySelector("input")
             const keepFocus = evKind !== "removeReturn"
             return { ok: inp.value === "42" && (!keepFocus || a === inp), detail: { val: inp.value, focused: a === inp } }
+          }
+          if (ctrl === "badNumber" || ctrl === "badDate") {
+            // Text that is no number or no date stays, is marked as wrong, and never counts as empty.
+            const inp = el.querySelector("input"), { problem } = window.__session.surface("m").getNode("target").input
+            const back = evKind === "removeReturn", kept = ctrl === "badNumber" ? inp.value === "4-2" : back || inp.validity.badInput
+            return {
+              ok: kept && problem === (ctrl === "badNumber" ? "bad_number" : "bad_format") && inp.getAttribute("aria-invalid") === "true" && (back || a === inp),
+              detail: { val: inp.value, bad: inp.validity.badInput, problem, focused: a === inp },
+            }
           }
           if (ctrl === "select") {
             const sel = el.querySelector("select")
@@ -813,6 +828,120 @@ try {
     }
   }
   console.log("Named G12, G13, G18, focus recovery, unwrap, container type change, deferred order, and 1,000 mount/dispose checks passed")
+
+  // ------------------------------------------------------------------ 3b. What an action sends is what the user sees, with real keys
+  async function openForm(on, children) {
+    await on.goto(`${baseUrl}/__test__`)
+    await on.evaluate(async ({ sessionModUrl, children }) => {
+      const { createSurfaceSession } = await import(sessionModUrl)
+      const { mountSurface } = await import("/dist/dom.js")
+      let revision = 0
+      window.sent = []
+      window.session = createSurfaceSession({ onAction: (action) => { sent.push(action.args); return { status: "succeeded" } } })
+      window.send = (...patch) => session.receive({ v: 2, type: "surface.updated", data: { surfaceId: "t", baseRevision: revision, nextRevision: ++revision, patch } }).outcome
+      session.receive({ v: 2, type: "surface.started", data: { surfaceId: "t", revision: 0, root: { children } } })
+      window.mounted = mountSurface(document.querySelector("#root"), session, "t")
+      window.look = (id) => {
+        const el = mounted.element(id), control = el.querySelector("input,select,textarea") ?? el
+        const { value, problem } = session.surface("t").getNode(id).input
+        return { shown: control.value, bad: control.validity?.badInput, invalid: control.getAttribute("aria-invalid"), error: el.querySelector('[data-part="error"]')?.textContent, value, problem }
+      }
+    }, { sessionModUrl, children })
+  }
+  const go = (args) => ({ id: "go", type: "button", text: "Go", liveAction: true, action: { name: "go", args, repeat: true } })
+  const press = (on) => on.click('[data-node-id="go"] button'), sent = (on) => on.evaluate(() => sent)
+
+  await openForm(page, [{ id: "n", type: "field", kind: "number", label: "Quantity", value: 5 }, go({ n: { $input: "n" } })])
+  await page.click('[data-node-id="n"] input', { clickCount: 3 })
+  await page.keyboard.type("1-2")
+  await press(page)
+  assert.deepEqual(await page.evaluate(() => look("n")), { shown: "1-2", bad: false, invalid: "true", error: "Invalid number.", value: "1-2", problem: "bad_number" })
+  assert.deepEqual(await sent(page), [], "A number that nobody can read was sent")
+  await page.click('[data-node-id="n"] input', { clickCount: 3 })
+  await page.keyboard.type("-7.5")
+  await press(page)
+  assert.deepEqual(await sent(page), [{ n: -7.5 }])
+  await page.click('[data-node-id="n"] input', { clickCount: 3 })
+  await page.keyboard.type("1,5")
+  await press(page)
+  assert.deepEqual([(await page.evaluate(() => look("n"))).problem, (await sent(page)).length], ["bad_number", 1])
+
+  // Where the comma separates the decimals, the field shows and sends the point.
+  const german = await browser.newPage({ locale: "de-DE" })
+  await openForm(german, [{ id: "n", type: "field", kind: "number", label: "Menge" }, go({ n: { $input: "n" } })])
+  await german.click('[data-node-id="n"] input')
+  await german.keyboard.type("12,5")
+  await press(german)
+  assert.deepEqual([(await german.evaluate(() => look("n"))).shown, await sent(german)], ["12.5", [{ n: 12.5 }]])
+  await german.click('[data-node-id="n"] input', { clickCount: 3 })
+  await german.keyboard.type("1.234,5")
+  await press(german)
+  assert.deepEqual([(await german.evaluate(() => look("n"))).problem, (await sent(german)).length], ["bad_number", 1])
+  await german.close()
+
+  // A date with a part that is missing: Chromium gives "" and, when it was empty before, no input event.
+  for (const start of ["2026-01-02", undefined]) {
+    await openForm(page, [{ id: "d", type: "field", kind: "date", label: "Date", ...(start ? { value: start } : {}) }, go({ d: { $input: "d" } })])
+    await page.click('[data-node-id="d"] input', { position: { x: 14, y: 18 } })
+    await page.keyboard.press(start ? "Backspace" : "3")
+    assert.equal(await page.evaluate(() => look("d").bad), true, "The test did not make a partial date")
+    assert.deepEqual(await page.evaluate(() => [send({ op: "set", nodeId: "d", props: { description: "Day of travel" } }), look("d")]),
+      ["applied", { shown: "", bad: true, invalid: "true", error: "Invalid format.", value: "unreadable", problem: "bad_format" }], `date from ${start}`)
+    await press(page)
+    assert.deepEqual(await sent(page), [], "A date that nobody can read was sent")
+    if (start) {
+      await page.click('[data-node-id="d"] input', { position: { x: 14, y: 18 } })
+      await page.keyboard.type("03")
+      await press(page)
+      assert.deepEqual([(await page.evaluate(() => look("d"))).invalid, await sent(page)], [null, [{ d: "2026-03-02" }]])
+    } else {
+      // Giving the control back empties it.
+      assert.deepEqual(await page.evaluate(() => { session.surface("t").clearInput("d"); return look("d") }), { shown: "", bad: false, invalid: null, error: undefined, value: null, problem: undefined })
+    }
+  }
+
+  // A choice that is gone is not sent, and the user sees why.
+  await openForm(page, [
+    { id: "tbl", type: "table", label: "Invoices", selectable: true, columns: [{ key: "n", label: "No." }], children: [{ id: "r1", type: "row", cells: { n: "A" } }, { id: "r2", type: "row", cells: { n: "B" } }] },
+    { id: "ch", type: "chart", label: "Months", points: ["Jan", "Feb"], series: [{ name: "x", values: [1, 2] }] }, go({ row: { $input: "tbl" }, point: { $input: "ch" } }),
+  ])
+  await page.click('[data-node-id="r2"] input')
+  await page.click('[data-node-id="ch"] rect[data-point="1"]')
+  await press(page)
+  assert.deepEqual(await sent(page), [{ row: "r2", point: "1" }])
+  const goneOf = (id) => page.evaluate((id) => { const el = mounted.element(id); return [el.querySelector('[data-part="error"]')?.textContent, el.getAttribute("aria-describedby") === el.querySelector('[data-part="error"]')?.id] }, id)
+  assert.equal(await page.evaluate(() => send({ op: "remove", nodeId: "r2" }, { op: "set", nodeId: "ch", props: { points: ["Jan"], series: [{ name: "x", values: [1] }] } })), "applied")
+  assert.deepEqual([await goneOf("tbl"), await goneOf("ch")], [["Not offered. Choose again.", true], ["Not offered. Choose again.", true]])
+  await press(page)
+  assert.equal((await sent(page)).length, 1, "A row that is gone was sent")
+  await page.click('[data-node-id="r1"] input')
+  await page.click('[data-node-id="ch"] rect[data-point="0"]')
+  await press(page)
+  assert.deepEqual([(await sent(page))[1], (await goneOf("tbl"))[0]], [{ row: "r1", point: "0" }, undefined])
+
+  // A degraded node offers nothing that works. An untouched required field is not wrong, and a refused action shows what is missing.
+  const later = (id, fallback, more = {}) => ({ id, type: "later", fallback, ...more })
+  await openForm(page, [
+    later("b", { type: "button", text: "Run", action: { name: "run" } }), later("f", { type: "field", label: "F" }), later("n", { type: "field", kind: "number", label: "N" }), later("s", { type: "field", label: "S", options: [{ value: "a", label: "A" }] }),
+    later("c", { type: "checkbox", label: "C" }), later("d", { type: "disclosure", label: "D" }, { children: [{ id: "inside", type: "text", text: "Inside" }] }), { id: "odd", type: "button", text: "Odd", action: 123 },
+    later("tb", { type: "table", label: "T", selectable: true, columns: [{ key: "a", label: "A" }] }, { children: [{ id: "tr", type: "row", cells: { a: 1 } }] }), later("cs", { type: "chart", label: "Ch", series: [{ name: "x", values: [1] }] }),
+    { id: "must", type: "field", label: "Name", required: true }, { id: "agree", type: "checkbox", label: "I agree", required: true }, go({ who: { $input: "must" }, yes: { $input: "agree" } }),
+  ])
+  assert.deepEqual(await page.evaluate(() => ["b", "f", "n", "s", "c", "d", "odd", "tb", "cs"].filter((id) => [...mounted.element(id).querySelectorAll("input,select,textarea,button")].some((el) => !el.disabled))), [], "A degraded node has a control that works")
+  assert.equal(await page.evaluate(() => mounted.element("inside").getClientRects().length > 0), true, "A disclosure that nobody can open hides its children")
+  const wrong = () => page.evaluate(() => ["must", "agree"].map((id) => [mounted.element(id).querySelector("input").getAttribute("aria-invalid"), session.surface("t").getNode(id).input.problem]))
+  assert.deepEqual(await wrong(), [[null, "required"], [null, "required"]])
+  await press(page)
+  assert.deepEqual([await wrong(), await sent(page)], [[["true", "required"], ["true", "required"]], []])
+  await page.click('[data-node-id="must"] input')
+  await page.keyboard.type("Ada")
+  await page.click('[data-node-id="agree"] input')
+  await press(page)
+  assert.deepEqual([await wrong(), await sent(page)], [[[null, undefined], [null, undefined]], [{ who: "Ada", yes: true }]])
+  // The producer clears the form that was sent: it starts again without an error.
+  await page.evaluate(() => send({ op: "set", nodeId: "must", props: { value: "" } }))
+  assert.deepEqual((await wrong())[0], [null, "required"])
+  console.log("What the user sees is what an action sends: unreadable numbers and dates, decimal comma, rows and points that are gone, degraded controls, required fields")
 
   // ------------------------------------------------------------------ 4. Accessibility + all 13 components + optional screenshots
   await page.goto(`${baseUrl}/__test__`)

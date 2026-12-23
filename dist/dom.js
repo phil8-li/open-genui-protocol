@@ -8,13 +8,17 @@ const PROBLEMS = {
     too_small: "Below minimum.",
     too_large: "Above maximum.",
     bad_format: "Invalid format.",
-    not_an_option: "Not offered.",
+    not_an_option: "Not offered. Choose again.",
 };
+const UNREADABLE = "unreadable";
 let mountSeq = 0;
 const str = (v, fb = "") => (typeof v === "string" ? v : fb);
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 const fmt = (v) => (v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v));
+const problemText = (n) => { const p = n.input?.problem; return p ? PROBLEMS[p] ?? p : ""; };
 const valOf = (n, k) => (n.input ? n.input.value : n.props[k]);
+const isOff = (n) => n.props.disabled === true || !n.input;
+const toNumberText = (v) => (/^[^.,]*,[^.,]*$/.test(v) && (1.5).toLocaleString().includes(",") ? v.replace(",", ".") : v);
 const detach = (n) => { n?.parentNode?.removeChild(n); };
 const append = (p, ...cs) => { for (const c of cs)
     p.appendChild(c); };
@@ -167,7 +171,13 @@ export function mountSurface(root, session, surfaceId, options = {}) {
         options.onError?.(err, nodeId);
     }
     catch { } };
-    const actNode = (nodeId) => curView()?.act(nodeId) ?? { ok: false, code: "disposed", message: "Surface closed." };
+    const actNode = (nodeId) => {
+        const result = curView()?.act(nodeId) ?? { ok: false, code: "disposed", message: "Surface closed." };
+        if (!result.ok)
+            for (const p of result.problems ?? [])
+                instances.get(p.nodeId)?.inst.reveal?.();
+        return result;
+    };
     function h(tag, attrs, text) {
         const el = doc.createElement(tag);
         if (attrs) {
@@ -207,6 +217,11 @@ export function mountSurface(root, session, surfaceId, options = {}) {
         if (!cur)
             parent.insertBefore(el, before);
         setText(el, text);
+        return el;
+    }
+    function syncError(host, parent, cur, n, id, before) {
+        const el = syncOpt(parent, cur, problemText(n), "p", { id, "data-part": "error" }, before);
+        setAttr(host, "aria-describedby", el ? id : null);
         return el;
     }
     const addListen = (bucket, target, type, fn, opts) => {
@@ -390,14 +405,17 @@ export function mountSurface(root, session, surfaceId, options = {}) {
     function makeDescribed(container, id, nodeId) {
         let descEl = null, errEl = null, confWrap = null, confMsg = null;
         const confListen = [];
-        return {
+        let revealed = false, last;
+        const inst = {
             sync(control, node, offList) {
-                const p = node.props, ids = [];
+                const p = node.props, ids = [], user = node.input?.source === "user";
+                last = [control, node, offList];
+                if (user)
+                    revealed = false;
                 descEl = syncOpt(container, descEl, str(p.description), "p", { id: id("desc"), "data-part": "description" }, errEl ?? confWrap);
                 if (descEl)
                     ids.push(id("desc"));
-                const prob = node.input?.problem;
-                const err = str(p.error) || (prob ? PROBLEMS[prob] ?? prob : "") || (offList ? PROBLEMS.not_an_option : "");
+                const err = str(p.error) || (user || revealed || node.input?.problem !== "required" ? problemText(node) : "") || (offList ? PROBLEMS.not_an_option : "");
                 errEl = syncOpt(container, errEl, err, "p", { id: id("err"), "data-part": "error" }, confWrap);
                 if (errEl)
                     ids.push(id("err"));
@@ -424,8 +442,11 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                 }
                 setAttrs(control, { "aria-invalid": err ? "true" : null, "aria-describedby": ids.length ? ids.join(" ") : null });
             },
+            reveal() { revealed = true; if (last)
+                inst.sync(...last); },
             dispose: () => clearListen(confListen),
         };
+        return inst;
     }
     function createBuiltIn(node, bucket, id) {
         const listen = (t, type, fn) => addListen(bucket, t, type, fn);
@@ -521,7 +542,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                 const update = (n) => {
                     const p = n.props, av = n.action, tone = str(p.tone) || null;
                     propOff = p.disabled === true;
-                    state = av ? av.state : propOff ? "off" : "ready";
+                    state = av ? av.state : "off";
                     setText(btn, str(p.text));
                     for (const e of [wrap, btn])
                         setAttrs(e, { "data-tone": tone, "data-action-state": state });
@@ -538,7 +559,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                 wrap.appendChild(labelEl);
                 let ctrl = null, mode = "";
                 const ctrlListen = [];
-                let isComp = false, pendingNode = null, curNode = node;
+                let isComp = false, isBad = false, pendingNode = null, curNode = node;
                 const desc = makeDescribed(wrap, id, node.id);
                 const bind = (nextMode) => {
                     const hadFocus = ctrl !== null && getActive(root, doc) === ctrl, prevSel = hadFocus && ctrl ? saveSel(ctrl) : null;
@@ -549,6 +570,15 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                     }
                     const next = h(nextMode, { id: ctrlId, "data-field-control": "true" });
                     const on = (t, fn) => addListen(ctrlListen, next, t, fn);
+                    const badNow = () => next.validity?.badInput === true;
+                    const read = () => {
+                        const v = next.value;
+                        isBad = badNow();
+                        return setInput(isBad ? UNREADABLE : curNode.props.kind === "number" ? toNumberText(v) : v);
+                    };
+                    const check = () => { if (badNow() !== isBad)
+                        read(); };
+                    isBad = false;
                     if (nextMode === "textarea")
                         scrollable.add(next);
                     if (nextMode === "select") {
@@ -560,7 +590,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                         on("compositionend", () => {
                             isComp = false;
                             composing.delete(next);
-                            setInput(next.value);
+                            read();
                             const p = pendingNode;
                             pendingNode = null;
                             if (p)
@@ -568,8 +598,10 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                             flushDeferred();
                         });
                         on("input", () => { if (!isComp)
-                            setInput(next.value); });
-                        on("change", () => { if (!isComp && curNode.action)
+                            read(); });
+                        on("keyup", check);
+                        on("blur", check);
+                        on("change", () => { check(); if (!isComp && curNode.action)
                             actNode(node.id); });
                     }
                     if (hadFocus)
@@ -593,18 +625,20 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                 };
                 const update = (n) => {
                     curNode = n;
-                    const p = n.props, req = p.required === true, opts = Array.isArray(p.options) ? readPairs(p.options, "value", "label") : null, kind = str(p.kind, "text");
+                    const p = n.props, req = p.required === true, secret = n.input?.secret === true;
+                    const opts = !secret && Array.isArray(p.options) ? readPairs(p.options, "value", "label") : null;
+                    const kind = secret ? "password" : str(p.kind, "text"), type = kind === "number" ? "text" : kind;
                     setText(labelEl, str(p.label));
                     setAttr(wrap, "data-required", req ? "true" : null);
                     const want = opts !== null ? "select" : kind === "multiline" ? "textarea" : "input";
-                    if (isComp && (want !== mode || (want === "input" && ctrl.type !== kind))) {
+                    if (isComp && (want !== mode || (want === "input" && ctrl.type !== type))) {
                         pendingNode = n;
                         return;
                     }
                     const pendingSel = want !== mode || !ctrl ? bind(want) : null;
                     const el = ctrl, rawVal = valOf(n, "value"), ph = str(p.placeholder);
                     setAttr(el, "required", req ? "" : null);
-                    setBool(el, "disabled", p.disabled === true);
+                    setBool(el, "disabled", isOff(n));
                     let offList = false;
                     if (want === "select") {
                         const selEl = el, hasVal = rawVal != null, valStr = fmt(rawVal);
@@ -639,21 +673,21 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                     else {
                         const inp = el;
                         if (want === "input") {
-                            if (inp.type !== kind)
-                                inp.type = kind;
+                            if (inp.type !== type)
+                                inp.type = type;
                             const noCap = kind === "email" || kind === "url";
-                            setAttrs(inp, { type: kind, autocapitalize: noCap ? "none" : null, autocorrect: noCap ? "off" : null });
+                            setAttrs(inp, { type, inputmode: kind === "number" && num(p.min) >= 0 ? "decimal" : null, autocapitalize: noCap ? "none" : null, autocorrect: noCap ? "off" : null });
                         }
                         if (inp.placeholder !== ph)
                             inp.placeholder = ph;
                         setAttr(inp, "placeholder", ph || null);
-                        for (const k of ["min", "max", "maxLength"]) {
-                            const v = num(p[k]);
-                            setAttr(inp, k.toLowerCase(), v !== undefined ? String(v) : null);
-                        }
-                        if (!isComp) {
-                            const desired = fmt(rawVal), focused = getActive(root, doc) === inp;
-                            if (inp.value !== desired) {
+                        const maxLen = num(p.maxLength);
+                        setAttr(inp, "maxlength", maxLen !== undefined ? String(maxLen) : null);
+                        const desired = fmt(rawVal);
+                        if (!isComp && !(type === "date" && desired === UNREADABLE)) {
+                            const focused = getActive(root, doc) === inp;
+                            if (inp.value !== desired || isBad) {
+                                isBad = false;
                                 const sel = pendingSel ?? (focused ? saveSel(inp) : null);
                                 inp.value = desired;
                                 if (focused)
@@ -666,7 +700,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                     desc.sync(el, n, offList);
                 };
                 update(node);
-                return { element: wrap, update, dispose() { clearListen(ctrlListen); desc.dispose(); } };
+                return { element: wrap, update, reveal: desc.reveal, dispose() { clearListen(ctrlListen); desc.dispose(); } };
             }
             case "checkbox": {
                 const wrap = h("div"), row = h("div", { "data-part": "row" }), cid = id("control");
@@ -682,14 +716,14 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                     const p = n.props;
                     setText(labelEl, str(p.label));
                     setAttr(inp, "required", p.required === true ? "" : null);
-                    setBool(inp, "disabled", p.disabled === true);
+                    setBool(inp, "disabled", isOff(n));
                     const on = Boolean(valOf(n, "checked"));
                     if (Boolean(inp.checked) !== on)
                         inp.checked = on;
                     desc.sync(inp, n, false);
                 };
                 update(node);
-                return { element: wrap, update, dispose: desc.dispose };
+                return { element: wrap, update, reveal: desc.reveal, dispose: desc.dispose };
             }
             case "disclosure": {
                 const wrap = h("div"), btn = h("button", { type: "button", id: id("toggle"), "aria-controls": id("panel") });
@@ -699,7 +733,8 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                 listen(btn, "click", () => setInput(!open));
                 const update = (n) => {
                     setText(btn, str(n.props.label));
-                    open = Boolean(valOf(n, "open"));
+                    open = !n.input || Boolean(n.input.value);
+                    setBool(btn, "disabled", !n.input);
                     const v = open ? "true" : "false";
                     setAttr(btn, "aria-expanded", v);
                     setAttr(wrap, "data-open", v);
@@ -732,16 +767,19 @@ export function mountSurface(root, session, surfaceId, options = {}) {
             case "table": {
                 const { table, caption, thead, headRow, tbody } = mkTable();
                 tbody.setAttribute("data-slot", "true");
-                let lastHKey = "", lastSel = "", wasOver = false;
+                const capText = h("span");
+                caption.appendChild(capText);
+                let lastHKey = "", lastSel = "", wasOver = false, errEl = null;
                 const update = (n) => {
                     const p = n.props, label = str(p.label), cols = readPairs(p.columns, "key", "label"), v = curView();
                     const over = overTable(cols.length, v ? v.getChildIds(node.id).length : 0);
+                    errEl = syncError(table, caption, errEl, n, id("err"));
                     setAttr(table, "data-limit-exceeded", over ? "true" : null);
                     setBool(thead, "hidden", over);
                     setBool(tbody, "hidden", over);
                     if (over) {
                         overTables.add(node.id);
-                        setText(caption, `${label ? `${label} — ` : ""}Exceeds limit (256 cols, 50000 cells).`);
+                        setText(capText, `${label ? `${label} — ` : ""}Exceeds limit (256 cols, 50000 cells).`);
                         if (!wasOver) {
                             trimEl(headRow);
                             lastHKey = "";
@@ -753,8 +791,8 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                         return;
                     }
                     overTables.delete(node.id);
-                    setText(caption, label);
-                    const selectable = p.selectable === true, sel = fmt(valOf(n, "selected"));
+                    setText(capText, label);
+                    const selectable = p.selectable === true && !!n.input, sel = fmt(valOf(n, "selected"));
                     setAttr(table, "data-selectable", selectable ? "true" : null);
                     const hKey = JSON.stringify([selectable, cols]), hChanged = hKey !== lastHKey || wasOver;
                     wasOver = false;
@@ -796,7 +834,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                     }
                     if (isTbl && pid && overTables.has(pid))
                         instances.get(pid)?.inst.update(tNode);
-                    const selectable = isTbl && tNode.props.selectable === true, sel = isTbl ? fmt(valOf(tNode, "selected")) : "";
+                    const selectable = isTbl && tNode.props.selectable === true && !!tNode.input, sel = isTbl ? fmt(valOf(tNode, "selected")) : "";
                     const cells = (curNode.props.cells && typeof curNode.props.cells === "object" ? curNode.props.cells : {});
                     const keys = cols ? cols.map((c) => c.key) : Object.keys(cells);
                     const own = (k) => (Object.hasOwn(cells, k) ? cells[k] : undefined);
@@ -813,7 +851,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                                         for (const cid of sv.getChildIds(parentId))
                                             instances.get(cid)?.inst.syncRow?.();
                                     else if (sv.getNode(parentId)?.action)
-                                        sv.act(parentId);
+                                        actNode(parentId);
                                 }
                             });
                             radioTd.appendChild(radio);
@@ -850,7 +888,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
             case "chart": {
                 const fig = h("figure"), titleEl = h("figcaption", { id: id("title") });
                 fig.appendChild(titleEl);
-                let summaryEl = null, limitEl = null;
+                let summaryEl = null, limitEl = null, errEl = null;
                 const svg = addSvg(fig, "svg", { "aria-hidden": "true", viewBox: "0 0 400 180", "data-part": "drawing" });
                 const details = h("details", { "data-part": "data" }), sum = h("summary"), { table: tbl, caption: cap, headRow, tbody } = mkTable();
                 append(details, sum, tbl);
@@ -895,7 +933,8 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                     setText(titleEl, lbl);
                     setText(sum, `Data table: ${lbl}`);
                     setText(cap, lbl);
-                    summaryEl = syncOpt(fig, summaryEl, str(p.summary), "p", { "data-part": "summary" }, limitEl ?? svg);
+                    summaryEl = syncOpt(fig, summaryEl, str(p.summary), "p", { "data-part": "summary" }, errEl ?? limitEl ?? svg);
+                    errEl = syncError(fig, fig, errEl, n, id("err"), limitEl ?? svg);
                     setAttr(fig, "data-kind", kind);
                     const rp = Array.isArray(p.points) ? p.points : [], rs = Array.isArray(p.series) ? p.series : [];
                     let count = rp.length, total = 0, over = rs.length > 64 || count > 2_000;
@@ -928,7 +967,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                     }
                     detach(limitEl);
                     limitEl = null;
-                    const pts = rp.map(fmt), sel = fmt(valOf(n, "selected")), key = JSON.stringify([kind, pts, series]);
+                    const pts = rp.map(fmt), sel = fmt(valOf(n, "selected")), key = JSON.stringify([kind, !n.input, pts, series]);
                     if (key !== lastKey) {
                         lastKey = key;
                         trimEl(svg);
@@ -984,7 +1023,9 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                             }
                             else
                                 setAttr(tr, "data-point", String(i));
-                            setAttr(tr.children[0].children[0], "aria-label", `Select ${ptLbl}`);
+                            const radio = tr.children[0].children[0];
+                            setBool(radio, "disabled", !n.input);
+                            setAttr(radio, "aria-label", `Select ${ptLbl}`);
                             setText(tr.children[1], ptLbl);
                             for (let si = 0; si < series.length; si++)
                                 setText(childAt(tr, 2 + si, "td"), fmt(series[si].values[i]));
@@ -1060,9 +1101,16 @@ export function mountSurface(root, session, surfaceId, options = {}) {
         const m = { id: node.id, type: node.type, inst, lastNode: node, listeners: ok ? bucket : [] };
         applyCommon(m, node, ok && node.type === "button" && node.action?.state === "pending");
         created += 1;
+        if (disposed)
+            disposeManaged(m, true);
         return m;
     }
     function disposeManaged(m, detachEl, view) {
+        if (m.gone)
+            return;
+        m.gone = true;
+        if (instances.get(m.id) === m)
+            instances.delete(m.id);
         defUpdates.delete(m.id);
         defParents.delete(m.id);
         overTables.delete(m.id);
@@ -1098,8 +1146,6 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                     if (s === rootEl || rootEl.contains(s))
                         set.delete(s);
         }
-        if (instances.get(m.id) === m)
-            instances.delete(m.id);
         removed += 1;
     }
     function swapManaged(m, next, view) {
@@ -1108,9 +1154,8 @@ export function mountSurface(root, session, surfaceId, options = {}) {
             for (const ch of [...m.inst.slot.children])
                 place(next.inst.slot, ch, null, m.id);
         }
+        instances.set(m.id, next);
         disposeManaged(m, true, view);
-        if (!disposed)
-            instances.set(m.id, next);
     }
     function mountChildren(slot, pid, view, livePlace) {
         for (const cid of view.getChildIds(pid)) {
