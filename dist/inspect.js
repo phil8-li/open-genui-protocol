@@ -1,8 +1,8 @@
-const enc = new TextEncoder(), freeze = Object.freeze;
+const freeze = Object.freeze;
 const cap = (n, d) => Math.max(0, Math.floor(n ?? d));
 const isStr = (v) => typeof v === "string";
-const isObj = (v) => Boolean(v && typeof v === "object" && !Array.isArray(v));
-const has = (s, v) => Boolean(s && !v.includes(" ") && s.includes(` ${v} `));
+const isObj = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+const has = (s, v) => !v.includes(" ") && s.includes(` ${v} `);
 const ENUMS = {
     live: " off polite assertive ", transition: " none fade slide morph ", layout: " stack row grid ",
     gap: " none small medium large ", role: " group form list region ", align: " start end ",
@@ -10,34 +10,41 @@ const ENUMS = {
     kind: " text multiline number email url date password bar line ",
     status: " waiting running done failed succeeded rejected pending unknown ",
 };
-const KEPT = " v.type d.surfaceId d.epoch d.actionId r.id o.op o.nodeId o.parentId o.prop o.path n.id n.type e.code a.name a.key c.key ";
-const SUB = " v.meta:m v.data:d d.root:r d.error:e d.patch:o d.items:n r.children:n o.node:n o.props:p n.children:n n.action:a n.columns:c n.fallback:n ";
-const sub = (c, k) => {
-    const tag = ` ${c === "p" && k !== "children" ? "n" : c}.${k}:`, i = SUB.indexOf(tag);
-    return (i < 0 ? "x" : SUB[i + tag.length]);
-};
-function redact(v, ctx, k = "") {
-    if (v === null || typeof v === "boolean")
-        return v;
-    const ck = `${ctx}.${k}`;
-    if (typeof v === "number")
-        return has(" v.v d.revision d.baseRevision d.nextRevision o.index ", ck) ? v : 0;
-    if (isStr(v)) {
-        const en = ctx === "n" || ctx === "p" || has(" d.status o.transition c.align ", ck);
-        return k === "$bind" || k === "$input" || ctx === "m" || has(KEPT, ck) || (en && has(ENUMS[k], v)) ? v : "x".repeat(v.length);
-    }
-    if (Array.isArray(v)) {
-        if ((k === "requires" && has(" r n p ", ctx)) || ck === "o.unset")
-            return v.map((e) => isStr(e) ? e : redact(e, "x"));
-        const ch = sub(ctx, k);
-        return v.map((e) => redact(e, ch));
-    }
-    return Object.fromEntries(Object.entries(v).map(([key, val]) => [key, redact(val, isObj(val) ? sub(ctx, key) : ctx, key)]));
+const KEPT = " v.type d.surfaceId d.epoch d.actionId r.id o.op o.nodeId o.parentId o.prop o.path n.id n.type e.code a.name a.key c.key h.$input ";
+const SUB = " v.meta:m v.data:d d.root:r d.error:e d.patch:o d.items:n r.children:n o.node:n o.props:p n.children:n n.action:a n.columns:c n.fallback:n n.*:b p.action:a p.columns:c p.fallback:n p.*:b a.args:g a.*:i b.*:i g.*:h ";
+const at = (path) => SUB.split(` ${path}:`)[1]?.[0];
+function redact(event) {
+    const open = [];
+    const copy = (v, ctx, k) => {
+        const ck = `${ctx}.${k}`;
+        if (typeof v === "number")
+            return has(" v.v d.revision d.baseRevision d.nextRevision o.index ", ck) ? v : 0;
+        if (isStr(v)) {
+            return ctx === "m" || has(KEPT, ck) || (k === "$bind" && v[0] === "/" && "nabigh".includes(ctx)) ||
+                (Object.hasOwn(ENUMS, k) && has(ENUMS[k], v) && ("np".includes(ctx) || has(" d.status o.transition c.align ", ck))) ? v : "x".repeat(v.length);
+        }
+        if (!v || v === true)
+            return v;
+        const next = (Array.isArray(v) ? [...v] : { ...v });
+        if (open.push([next, ctx, k]) > 15e5)
+            throw new RangeError("Not JSON");
+        return next;
+    };
+    const out = copy(event, "v", "");
+    for (const [box, ctx, k] of open)
+        for (const key of Object.keys(box)) {
+            const v = box[key];
+            if (!Array.isArray(box))
+                box[key] = copy(v, isObj(v) ? at(`${ctx}.${key}`) ?? at(`${ctx}.*`) ?? "x" : ctx, key);
+            else if (!isStr(v) || !has(" r.requires n.requires p.requires o.unset ", `${ctx}.${k}`))
+                box[key] = copy(v, at(`${ctx}.${k}`) ?? "x", "");
+        }
+    return out;
 }
-export function redactEvent(event) { return redact(event, "v"); }
+export function redactEvent(event) { return redact(event); }
 export function createRecorder(options) {
     const maxE = cap(options?.maxEvents, 1000), maxB = cap(options?.maxBytes, 4 * 1024 * 1024);
-    const doRedact = options?.redact ?? true, now = options?.now ?? Date.now;
+    const { redact: hide = true, now = Date.now } = options ?? {};
     let list = [], total = 0, dropped = 0;
     return {
         record(raw) {
@@ -54,17 +61,14 @@ export function createRecorder(options) {
                 }
                 else
                     val = JSON.parse(JSON.stringify(raw));
-                entry = freeze({ at: now(), event: doRedact ? redact(val, "v") : val });
-                bytes = enc.encode(JSON.stringify(entry)).byteLength;
+                entry = freeze({ at: now(), event: hide ? redact(val) : val });
+                bytes = new TextEncoder().encode(JSON.stringify(entry)).length;
             }
             catch {
-                dropped++;
-                return;
+                return void dropped++;
             }
-            if (!maxE || bytes > maxB) {
-                dropped++;
-                return;
-            }
+            if (!maxE || bytes > maxB)
+                return void dropped++;
             while (list.length >= maxE || total + bytes > maxB) {
                 total -= list.shift()[1];
                 dropped++;
@@ -73,14 +77,13 @@ export function createRecorder(options) {
             total += bytes;
         },
         recording: () => freeze({ format: "open-genui-recording", version: 1, dropped, events: freeze(list.map((x) => x[0])) }),
-        clear() { list = []; total = 0; dropped = 0; },
+        clear() { list = []; total = dropped = 0; },
     };
 }
 export function replayInto(session, recording, options) {
     if (recording?.format !== "open-genui-recording" || recording.version !== 1 || !Array.isArray(recording.events))
         return freeze([]);
-    const { events } = recording;
-    return freeze(events.slice(0, cap(options?.until, events.length)).flatMap((item) => isObj(item) && Object.hasOwn(item, "event") ? [session.receive(item.event)] : []));
+    return freeze(recording.events.slice(0, cap(options?.until, Infinity)).flatMap((item) => isObj(item) && Object.hasOwn(item, "event") ? [session.receive(item.event)] : []));
 }
 const RESYNC = "; send surface.started.", LIM = " limit; trim or raise.";
 const EXPLAIN = {
@@ -104,13 +107,10 @@ export function createInspector(options) {
         onTrace(e) {
             const k = `${e.kind}:${e.outcome}`;
             tally[k] = (tally[k] ?? 0) + 1;
-            if (!limit)
-                return;
-            if (buf.length >= limit)
+            if (buf.push(freeze({ ...e })) > limit)
                 buf.shift();
-            buf.push(freeze({ ...e }));
         },
-        entries: (f) => freeze(!f ? buf.slice() : buf.filter((e) => (f.surfaceId === undefined || e.surfaceId === f.surfaceId) && (f.kind === undefined || e.kind === f.kind))),
+        entries: (f) => freeze(buf.filter((e) => (f?.surfaceId === undefined || e.surfaceId === f.surfaceId) && (f?.kind === undefined || e.kind === f.kind))),
         counts: () => freeze({ ...tally }),
         explain: (e) => e.code && Object.hasOwn(EXPLAIN, e.code) ? EXPLAIN[e.code]
             : `${e.kind} ${e.outcome}${e.kind === "snapshot_request" ? RESYNC : !e.code && !has(" rejected refused failed unknown error ", e.outcome) ? "; no repair needed." : `${e.code ? ` (${e.code})` : ""}; check and retry.`}`,
@@ -137,7 +137,7 @@ export function outline(view) {
         let line = `${"  ".repeat(d)}${n.type}${n.degraded ? ` [degraded:${n.degraded.type}]` : ""} #${n.id}${t ? ` "${t.replace(/\r?\n/g, "\\n")}"` : ""}`;
         if (n.input) {
             if (n.input.value !== null)
-                line += ` value=${p.kind === "password" && n.input.value !== "" ? "[redacted]" : JSON.stringify(n.input.value)}`;
+                line += ` value=${(n.input.secret || p.kind === "password") && n.input.value !== "" ? "[redacted]" : JSON.stringify(n.input.value)}`;
             if (n.input.conflict)
                 line += " conflict";
             if (n.input.problem)

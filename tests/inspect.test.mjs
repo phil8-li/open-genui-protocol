@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { createInspector, createRecorder, outline, redactEvent, replayInto } from "../dist/inspect.js"
 import { commonProps, coreCatalog } from "../dist/catalog.js"
+import { createSurfaceSession } from "../dist/surface.js"
 import { interfaces } from "../fixtures/interfaces.mjs"
 
 const ALL_SURFACE_CODES = [
@@ -306,4 +307,63 @@ test("a \"__proto__\" key in a message stays data in a redacted recording and ne
   assert.equal(Object.getPrototypeOf(value), Object.prototype)
   assert.deepEqual(Object.keys(value), ["__proto__"])
   assert.equal(JSON.stringify(value), '{"__proto__":{"secret":"xxx"}}')
+})
+
+test("a property with the name of an object method is content, and a recorder keeps the event", () => {
+  for (const key of ["toString", "valueOf", "constructor", "hasOwnProperty", "__proto__"]) {
+    const value = "private-words", node = JSON.parse(`{"id":"n","type":"text","text":"Hi","${key}":"${value}"}`), { id: _id, type: _type, ...props } = node
+    const events = [
+      { v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [node] } } },
+      { v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: 0, nextRevision: 1, patch: [{ op: "set", nodeId: "n", props }] } },
+    ]
+    const session = createSurfaceSession(), recorder = createRecorder()
+    for (const event of events) {
+      const text = JSON.stringify(event)
+      assert.equal(session.receive(text).outcome, "applied", key)
+      recorder.record(text)
+      assert.equal(JSON.stringify(redactEvent(event)), text.replaceAll(value, "x".repeat(value.length)).replaceAll('"Hi"', '"xx"'), key)
+    }
+    const { events: kept, dropped } = recorder.recording()
+    assert.deepEqual([kept.length, dropped], [2, 0], key)
+  }
+})
+
+test("redactEvent has no limit of depth, and a cycle ends with an error", () => {
+  let deep = "secret"
+  for (let i = 0; i < 100_000; i++) deep = i % 2 ? [deep] : { next: deep }
+  let at = redactEvent({ v: 2, type: "surface.updated", data: { patch: [{ op: "data", path: "/a", value: deep }] } }).data.patch[0].value
+  while (typeof at === "object") at = Array.isArray(at) ? at[0] : at.next
+  assert.equal(at, "xxxxxx")
+  const cycle = {}
+  cycle.self = cycle
+  assert.throws(() => redactEvent(cycle), RangeError)
+})
+
+test("a reference stays readable where the protocol reads one, and is content everywhere else", () => {
+  const up = (...patch) => ({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: 0, nextRevision: 1, patch } })
+  const kept = [
+    { op: "set", nodeId: "n", props: { text: { $bind: "/total" }, cells: { a: { $bind: "/a" } }, action: { name: "go", args: { who: { $input: "name" }, sum: { $bind: "/total" } } } } },
+    { op: "insert", parentId: "s", node: { id: "n", type: "text", text: { $bind: "/total" }, fallback: { type: "text", text: { $bind: "/other" } }, action: { $bind: "/act" } } },
+  ]
+  assert.deepEqual(redactEvent(up(...kept)), up(...kept))
+  const secret = "PRIVATE", both = { $bind: secret, $input: secret }, path = { $bind: `/${secret}`, $input: secret }
+  for (const event of [
+    up({ op: "data", path: "/a", value: both }), up({ op: "data", path: "/a", value: path }), up({ op: "data", path: "/a", value: { deep: [path] } }),
+    up({ op: "set", nodeId: "n", props: { text: both } }), up({ op: "set", nodeId: "n", props: { list: [path] } }), up({ op: "set", nodeId: "n", props: { cells: { a: { b: path } } } }),
+    { v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [], data: path } } },
+    { v: 3, type: "surface.note", data: { surfaceId: "s", body: path } },
+  ]) assert.ok(!JSON.stringify(redactEvent(event)).includes(secret), JSON.stringify(event))
+})
+
+test("a former password stays hidden in an outline after the producer changed its kind", () => {
+  const session = createSurfaceSession()
+  session.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [{ id: "pw", type: "field", label: "Password", kind: "password" }] } } })
+  const view = session.surface("s")
+  view.setInput("pw", "TOP_SECRET")
+  assert.equal(view.getNode("pw").input.secret, true)
+  session.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: 0, nextRevision: 1, patch: [{ op: "set", nodeId: "pw", props: { kind: "text" } }] } })
+  assert.equal(view.getNode("pw").input.secret, true)
+  assert.equal(outline(view), 'field #pw "Password" value=[redacted]')
+  view.clearInput("pw")
+  assert.equal(view.getNode("pw").input.secret, undefined)
 })
