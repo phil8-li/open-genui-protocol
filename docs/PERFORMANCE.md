@@ -5,7 +5,7 @@ These are development machine numbers. They are not from a phone, a slow laptop 
 | | |
 | --- | --- |
 | Before | 0.1.0, commit `5c7de43` |
-| After | 0.2.0, commit `88a4514`. Later commits of 0.2.0 do not change `dist/`. |
+| After | 0.2.0. Speed and memory: commit `88a4514`. Size: this version, which checks more before an action is sent. The two in turn gave median ratios of 0.98 to 1.16 for one `set` and 0.99 to 1.02 for the batch of 256 inserts, and one version against itself 0.98 to 1.07. |
 | Machine | Apple M5 Pro, 15 cores, 48 GB, macOS 27.2.1 |
 | Runtime | Node.js 24.24.0 (V8 13.6), headless Chromium 153 |
 | Load | Other jobs ran at the same time, with a load average of 85 to 210. "CPU" is the time of the main thread, without other processes. Wall time (no mark) includes them, so its p95 can be too high. |
