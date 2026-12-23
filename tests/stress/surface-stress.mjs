@@ -1,6 +1,8 @@
 // A real-time soak of the headless session: a bad connection, a busy user and a reload each minute.
-// node --expose-gc tests/stress/surface-stress.mjs [--seconds 30] [--rate 200] [--restore 60]
-// The last line of the output is the result as JSON. Exit code 1 when a state, a user value or an action is wrong.
+// node tests/stress/surface-stress.mjs [--seconds 30] [--rate 200] [--restore 60]
+// The last line of the output is the result as JSON. Exit code 1 when a state, a user value or an action is wrong, or the heap grows by more than 2 MB.
+import { setFlagsFromString } from "node:v8"
+import { runInNewContext } from "node:vm"
 import { createSurfaceSession } from "../../dist/surface.js"
 import { group, list, random, stream, text } from "../surface-fixtures.mjs"
 
@@ -151,7 +153,9 @@ function check() {
   }
   return compared
 }
-const heap = () => { for (let i = 0; i < 4; i++) globalThis.gc?.(); return process.memoryUsage().heapUsed }
+setFlagsFromString("--expose-gc")
+const collect = globalThis.gc ?? runInNewContext("gc")
+const heap = () => { for (let i = 0; i < 4; i++) collect(); return process.memoryUsage().heapUsed }
 
 // ---------------------------------------------------------------- real time
 
@@ -185,7 +189,7 @@ for (let i = 0; i < 100 && (i < 20 || check() < 3); i++) {
 }
 if (check() < 3) wrong("a surface did not reach the state of its producer")
 const heapGrowthMB = Number(((heap() - base) / 2 ** 20).toFixed(3))
-console.log(JSON.stringify({ seconds: Math.round(ran), mismatches, heapGrowthMB, collected: !!globalThis.gc, node: process.version, ...count,
+console.log(JSON.stringify({ seconds: Math.round(ran), mismatches, heapGrowthMB, node: process.version, ...count,
   input: `${rate} events each second to 3 surfaces in one session; 1% lost, 5% repeated, 10% late; a user every 0.25 s; restore every ${restoreEvery} s; seed 20261223` }))
 session.dispose()
-process.exitCode = mismatches ? 1 : 0
+process.exitCode = mismatches || heapGrowthMB > 2 ? 1 : 0
