@@ -46,15 +46,18 @@ export type Commit = {
 
 type Undo =
   | { op: "props"; entry: Entry; type: string; props: JsonObject }
-  | { op: "insert"; entry: Entry }
-  | { op: "remove" | "move"; entry: Entry; parent: Entry; at: number }
+  | { op: "insert"; entry: Entry; into: Entry }
+  | { op: "remove"; entry: Entry; parent: Entry; at: number }
+  | { op: "move"; entry: Entry; parent: Entry; at: number; into: Entry }
   | { op: "kids"; entry: Entry; kids: Entry[] | undefined }
   | { op: "data"; data: Json | undefined; bytes: number }
 
 const NONE: readonly never[] = Object.freeze([])
+const NO_DATA: JsonObject = Object.freeze({})
 
+/** Keys beside `$bind` are skipped, like every key that this version does not know. Without a pointer such an object is ordinary content. */
 export const isBinding = (value: unknown): value is { $bind: string } =>
-  isRecord(value) && Object.hasOwn(value, "$bind") && typeof value.$bind === "string"
+  isRecord(value) && Object.hasOwn(value, "$bind") && typeof value.$bind === "string" && (value.$bind[0] === "/" || Object.keys(value).length === 1)
 export const isInputRef = (value: unknown): value is { $input: string } =>
   isRecord(value) && Object.hasOwn(value, "$input") && typeof value.$input === "string"
 
@@ -163,8 +166,7 @@ export class LiveTree {
   // ---------------------------------------------------------------- reading
 
   /** Usually the hint is right or a few steps off, because only siblings before it moved. */
-  position(entry: Entry): number {
-    const kids = entry.parent!.kids!
+  position(entry: Entry, kids = entry.parent!.kids!): number {
     if (kids[entry.at] === entry) return entry.at
     for (let step = 1; ; step++) {
       if (kids[entry.at + step] === entry) return entry.at += step
@@ -238,7 +240,8 @@ export class LiveTree {
     else this.log = [record]
   }
 
-  /** Puts lists, properties and data back. The index and the parents of pooled entries follow once at the end. */
+  /** Puts lists, properties and data back. A later operation can have given the entry another parent, so each record names its list.
+   * The index and the parents of pooled entries follow once at the end. */
   private undo(record: Undo): void {
     if (record.op === "data") {
       this.data = record.data
@@ -249,11 +252,9 @@ export class LiveTree {
     if (record.op === "props") {
       entry.type = record.type
       entry.props = record.props
-    } else if (record.op === "kids") {
-      entry.kids = record.kids
-      this.adopt(entry)
-    } else {
-      if (record.op !== "remove") entry.parent!.kids!.splice(this.position(entry), 1)
+    } else if (record.op === "kids") entry.kids = record.kids
+    else {
+      if (record.op !== "remove") record.into.kids!.splice(this.position(entry, record.into.kids), 1)
       if (record.op === "insert") return
       record.parent.kids!.splice(record.at, 0, entry)
       entry.parent = record.parent
@@ -282,7 +283,7 @@ export class LiveTree {
       if (at > kids.length) fail("out_of_range", `Index ${at} is past the ${kids.length} children of "${parent.id}"`)
       const entry = this.admit(op.node, parent, at, this.depth(parent) + 1)
       kids.splice(at, 0, entry)
-      this.note({ op: "insert", entry })
+      this.note({ op: "insert", entry, into: parent })
       return
     }
     const entry = this.index.get(op.nodeId)
@@ -314,8 +315,9 @@ export class LiveTree {
   private container(id: string): Entry {
     const parent = id === this.root.id ? this.root : this.index.get(id)
     if (!parent) return fail("unknown_node", `Unknown parent "${id}"`)
+    // A start can give such a node an empty list. That does not make it a container.
+    if (!this.rules.container(parent.type)) fail("invalid_target", `Node "${id}" takes no children`)
     if (!parent.kids) {
-      if (!this.rules.container(parent.type)) fail("invalid_target", `Node "${id}" takes no children`)
       this.note({ op: "kids", entry: parent, kids: undefined })
       parent.kids = []
     }
@@ -343,7 +345,7 @@ export class LiveTree {
     parent.kids!.splice(at, 0, entry)
     entry.parent = parent
     entry.at = at
-    this.note({ op: "move", entry, parent: from, at: was })
+    this.note({ op: "move", entry, parent: from, at: was, into: parent })
   }
 
   private checkDepth(entry: Entry, depth: number): void {
@@ -427,7 +429,8 @@ export class LiveTree {
   private arrange(entry: Entry, children: readonly WireNode[], depth: number): void {
     const old = entry.kids, kids = children.map((child, at) => this.admit(child, entry, at, depth))
     if (old && old.length === kids.length && old.every((kid, i) => kid === kids[i])) return
-    if (entry.born !== this.stamp) this.note({ op: "kids", entry, kids: old })
+    // The first list of a new node needs no record. A later one does: earlier records can name the old list.
+    if (old || entry.born !== this.stamp) this.note({ op: "kids", entry, kids: old })
     entry.kids = kids
   }
 
@@ -438,8 +441,9 @@ export class LiveTree {
     if (!keys) return fail("invalid_path", `The path is not a JSON pointer such as "/total" with at most 64 keys`)
     const before = this.data, bytes = this.dataBytes
     // No data at all counts as an empty object, so a producer can start without it.
-    const next = this.place(keys.length && before === undefined ? {} : before, keys, 0, value)
-    if (before === undefined && keys.length) this.dataBytes += 2
+    const root = keys.length && before === undefined ? NO_DATA : before, next = this.place(root, keys, 0, value)
+    if (next === root) return
+    if (root !== before) this.dataBytes += 2
     this.note({ op: "data", data: before, bytes })
     this.data = next
     this.checkData()
@@ -568,7 +572,7 @@ export class LiveTree {
       else {
         if (record.op !== "remove") this.moved(record.entry, placed)
         if (record.op !== "insert") this.reorder(record.parent)
-        if (record.op !== "remove") this.reorder(record.entry.parent!)
+        if (record.op !== "remove") this.reorder(record.into)
       }
     }
     if (toggled) {

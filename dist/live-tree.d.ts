@@ -39,6 +39,7 @@ export type Commit = {
     /** Nodes whose `set` carried a value that their component does not accept. */
     invalid: readonly string[];
 };
+/** Keys beside `$bind` are skipped, like every key that this version does not know. Without a pointer such an object is ordinary content. */
 export declare const isBinding: (value: unknown) => value is {
     $bind: string;
 };
@@ -70,7 +71,7 @@ export declare class LiveTree {
     get(id: string): Entry | undefined;
     entries(): Iterable<Entry>;
     /** Usually the hint is right or a few steps off, because only siblings before it moved. */
-    position(entry: Entry): number;
+    position(entry: Entry, kids?: Entry[]): number;
     childIds(entry: Entry): readonly string[];
     snapshot(entry?: Entry): WireNode;
     /** Applies every operation or none. Throws a Fault after it restored the state. */
@@ -79,7 +80,8 @@ export declare class LiveTree {
     reset(children: readonly WireNode[], data: Json | undefined, longest?: number): Commit;
     private run;
     private note;
-    /** Puts lists, properties and data back. The index and the parents of pooled entries follow once at the end. */
+    /** Puts lists, properties and data back. A later operation can have given the entry another parent, so each record names its list.
+     * The index and the parents of pooled entries follow once at the end. */
     private undo;
     private adopt;
     private each;

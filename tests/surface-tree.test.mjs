@@ -197,6 +197,67 @@ test("a failure at every position of a batch restores order, properties, data, p
   assert.equal(view.getData(), null)
 })
 
+test("4,000 batches that take nodes away and bring them back elsewhere: a failure restores all of it, and success equals a naive tree", () => {
+  const next = random(20261223), pick = (n) => Math.floor(next() * n), ids = list(9, (i) => `n${i}`)
+  const spare = (draft) => { const used = new Set(all(draft).map(({ id }) => id)); return ids.filter((id) => !used.has(id)) }
+  /** A node, sometimes with others inside that are not in the tree now. */
+  const make = (id, free, depth = 0) => next() < 0.4 ? text(id, `v${pick(9)}`)
+    : group(id, depth > 1 ? [] : list(pick(3), () => free.length && make(free.splice(pick(free.length), 1)[0], free, depth + 1)).filter(Boolean))
+  let model = { id: "s", children: [group("n0", [text("n1"), text("n2")]), group("n3", [group("n4", [])])] }, revision = 0, returned = 0
+  const { session, view, changes } = open(copy(model.children)), followed = newModel()
+  follow(followed, changes.pop(), view)
+  const places = () => all(model).map(({ id }) => [id, view.getNode(id), view.getParentId(id), view.getNextId(id), view.getChildIds(id)])
+  for (let round = 0; round < 4000; round++) {
+    const draft = copy(model), patch = [], left = new Set()
+    for (let k = 2 + pick(6); k; k--) {
+      const nodes = all(draft), free = spare(draft), chosen = nodes[pick(nodes.length)], groups = [draft, ...nodes.filter((node) => node.children)], parent = groups[pick(groups.length)], r = next()
+      let op
+      if (!chosen || (free.length && r < 0.35)) {
+        const id = free.splice(pick(free.length), 1)[0]
+        if (left.has(id)) returned++
+        op = { op: "insert", parentId: parent.id, index: pick(parent.children.length + 1), node: make(id, free) }
+      } else if (r < 0.55) op = { op: "remove", nodeId: chosen.id }
+      else if (r < 0.8) {
+        if (find(chosen, parent.id)) continue
+        op = { op: "move", nodeId: chosen.id, parentId: parent.id, index: pick(parent.children.length + (parent.children.includes(chosen) ? 0 : 1)) }
+      } else op = { op: "replace", nodeId: chosen.id, node: make(chosen.id, [...free, ...all(chosen).map(({ id }) => id)]) }
+      patch.push(copy(op))
+      if (op.nodeId) for (const { id } of [chosen, ...all(chosen)]) left.add(id)
+      naive(draft, op)
+    }
+    const before = view.snapshot(), was = places()
+    for (let cut = 1; cut <= patch.length; cut++) assert.equal(session.receive(update(revision, ...patch.slice(0, cut), { op: "remove", nodeId: "nobody" })).code, "unknown_node")
+    assert.equal(view.snapshot(), before)
+    places().forEach((place, i) => place.forEach((part, k) => assert.equal(part, was[i][k])))
+    assert.equal(view.size, was.length)
+    if (!patch.length) continue
+    changes.length = 0
+    assert.equal(session.receive(update(revision++, ...patch)).outcome, "applied")
+    model = draft
+    assert.deepEqual(view.snapshot().children, model.children)
+    follow(followed, changes.pop(), view)
+    checkModel(followed, view)
+  }
+  assert.ok(returned > 100)
+})
+
+test("a refused batch that moved a node into a container that then went away leaves the tree whole", () => {
+  const children = [group("g", [text("a"), text("b")]), group("h", [group("m", [])])], broken = { op: "remove", nodeId: "nobody" }
+  for (const patch of [
+    [{ op: "move", nodeId: "a", parentId: "h", index: 0 }, { op: "remove", nodeId: "h" }, { op: "insert", parentId: "g", index: 0, node: text("a", "new") }, broken],
+    [{ op: "move", nodeId: "a", parentId: "m", index: 0 }, { op: "replace", nodeId: "h", node: group("h", []) }, { op: "insert", parentId: "g", index: 0, node: text("a", "new") }, broken],
+    // The new container gets a second list in the same event.
+    [{ op: "insert", parentId: "s", node: group("f", []) }, { op: "move", nodeId: "a", parentId: "f" }, { op: "replace", nodeId: "f", node: group("f", []) }, broken],
+  ]) {
+    const { session, view } = open(children), before = view.snapshot()
+    assert.equal(session.receive(update(0, ...patch)).code, "unknown_node")
+    assert.equal(view.snapshot(), before)
+    assert.deepEqual([view.size, view.getParentId("a"), view.getNextId("a"), view.getParentId("m"), view.getChildIds("s")], [5, "g", "b", "h", ["g", "h"]])
+    assert.equal(session.receive(update(0, { op: "move", nodeId: "a", parentId: "m" }, { op: "set", nodeId: "h", props: { title: "H" } })).outcome, "applied")
+    assert.deepEqual(view.snapshot().children, [group("g", [text("b")]), group("h", [group("m", [text("a")])], { title: "H" })])
+  }
+})
+
 test("G7: a title, a move and a resent container keep every child", () => {
   const { session, view, changes } = open([group("g", list(1000, (i) => text(`n${i}`)), { title: "Old" }), group("h", [])])
   const kids = list(1000, (i) => view.getNode(`n${i}`)), order = view.getChildIds("g")
@@ -266,10 +327,10 @@ test("an unchanged branch of a snapshot is the same object", () => {
 })
 
 test("operations refuse a wrong target and name the reason", () => {
-  const { session, view } = open([group("g", [group("h", [text("t")])]), text("u"), { id: "n", type: "text", text: "1", level: 3 }])
+  const { session, view } = open([group("g", [group("h", [text("t")])]), text("u"), { id: "n", type: "text", text: "1", level: 3 }, text("empty", "x", { children: [] })])
   const cases = [
     [{ op: "move", nodeId: "g", parentId: "h" }, "invalid_move"], [{ op: "move", nodeId: "g", parentId: "g" }, "invalid_move"], [{ op: "move", nodeId: "u", parentId: "t" }, "invalid_target"],
-    [{ op: "insert", parentId: "u", node: text("x") }, "invalid_target"], [{ op: "insert", parentId: "g", index: 2, node: text("x") }, "out_of_range"], [{ op: "move", nodeId: "u", parentId: "s", index: 3 }, "out_of_range"],
+    [{ op: "insert", parentId: "u", node: text("x") }, "invalid_target"], [{ op: "insert", parentId: "empty", node: text("x") }, "invalid_target"], [{ op: "move", nodeId: "u", parentId: "empty" }, "invalid_target"], [{ op: "insert", parentId: "g", index: 2, node: text("x") }, "out_of_range"], [{ op: "move", nodeId: "u", parentId: "s", index: 4 }, "out_of_range"],
     [{ op: "insert", parentId: "g", node: text("u") }, "duplicate_id"], [{ op: "insert", parentId: "g", node: text("s") }, "duplicate_id"], [{ op: "replace", nodeId: "u", node: text("v") }, "replacement_id_mismatch"],
     [{ op: "append", nodeId: "n", prop: "level", text: "x" }, "invalid_target"], [{ op: "append", nodeId: "g", text: "x" }, "invalid_target"], [{ op: "append", nodeId: "g", prop: "__proto__", text: "x" }, "invalid_target"],
     [{ op: "remove", nodeId: "s" }, "invalid_target"], [{ op: "set", nodeId: "s", props: {} }, "invalid_target"], [{ op: "set", nodeId: "none", props: {} }, "unknown_node"],
@@ -324,8 +385,26 @@ test("data: pointers, arrays, removal and hostile keys", () => {
   send({ op: "data", path: "" })
   assert.equal(view.getData(), undefined)
   assert.equal("data" in view.snapshot(), false)
+  // To remove what is not there changes nothing, and gives nobody an object that is not frozen.
+  assert.equal(send({ op: "data", path: "/none" }).outcome, "applied")
+  assert.equal(view.getData(), undefined)
+  assert.equal(send({ op: "data", path: "/none/deeper" }).code, "invalid_path")
   send({ op: "data", path: "/fresh", value: true })
   assert.deepEqual(view.getData(), { fresh: true })
+  const same = view.getData()
+  send({ op: "data", path: "/none" })
+  assert.equal(view.getData(), same)
+  send({ op: "data", path: "/fresh" })
+  assert.deepEqual(view.getData(), {})
+  assert.ok(Object.isFrozen(view.getData()))
+})
+
+test("an object with $bind and other keys is a binding only when $bind is a pointer", () => {
+  const { view } = open([{ id: "own", type: "row", cells: { $bind: "yes", name: "Ada" } }, { id: "empty", type: "row", cells: { $bind: "", name: "Ada" } },
+    text("newer", { $bind: "/total", format: "money" }), text("wrong", { $bind: "total" })], {}, { data: { total: 5 } })
+  assert.deepEqual([view.getNode("own").props.cells, view.getNode("empty").props.cells], [{ $bind: "yes", name: "Ada" }, { $bind: "", name: "Ada" }])
+  // A later version can add keys to a binding, and this one still shows the value.
+  assert.deepEqual([view.getNode("newer").props.text, view.getNode("wrong").props.text], ["5", undefined])
 })
 
 test("a data change finds the nodes bound above, at and below its path, and no other", () => {
