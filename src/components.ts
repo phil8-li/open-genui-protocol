@@ -103,8 +103,8 @@ export function show(type: string, raw: JsonObject, hasChildren: boolean, data: 
   const component = components.get(type), { props, invalid } = resolve(raw, data, component?.rules ?? components.common)
   const requires = props.requires as readonly string[] | undefined
   const reason = requires?.some((name) => !components.meets(name)) ? "missing_requirement" : !component ? "unknown_component"
-    // A binding without data yet is not an error: the value can still come.
-    : component.required.some((key) => !Object.hasOwn(props, key) && !(Object.hasOwn(raw, key) && accepts(component.rules.get(key)!, raw[key], true))) ? "missing_property"
+    // A binding without data yet is not an error: the value can still come. Data that is there and does not fit is one.
+    : component.required.some((key) => !Object.hasOwn(props, key) && (invalid.includes(key) || !Object.hasOwn(raw, key))) ? "missing_property"
     : undefined
   if (!reason) return { type, props, component: component!, invalid }
 
@@ -188,5 +188,5 @@ export function problemOf(props: JsonObject, value: InputValue | null): InputPro
 export function inputArgument(value: InputValue | null, asNumber: boolean, asBoolean: boolean): Json {
   if (asBoolean) return value ?? false
   if (!asNumber || typeof value !== "string") return value
-  return value === "" ? null : isNumber(value) ? Number(value) : value
+  return value === "" ? null : isNumber(value) ? Number(value) + 0 : value // JSON has no negative zero
 }

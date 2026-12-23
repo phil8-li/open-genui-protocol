@@ -180,6 +180,74 @@ test("close and dispose stop the handler of that surface only", () => {
   assert.deepEqual([signals[1].aborted, clock.pending()], [true, 0])
 })
 
+test("a new attempt stops the earlier one, and a close stops them all", async () => {
+  const signals = [], answers = [], { session, view, clock } = open([pay()], { actionTimeoutMs: 10, onAction: (_, { signal }) => { signals.push(signal); return new Promise((resolve) => answers.push(resolve)) } }, data)
+  const { id } = view.act("pay").action
+  clock.advance(10)
+  assert.equal(signals[0].aborted, false)
+  // Whoever hears of the stop cannot start a third request.
+  signals[0].addEventListener("abort", () => assert.equal(code(session.retryAction(id)), "pending"))
+  session.retryAction(id)
+  assert.deepEqual([signals.map(({ aborted }) => aborted), session.actions()[0].attempt], [[true, false], 2])
+  answers[0]({ status: "succeeded" })
+  await null
+  await null
+  assert.equal(state(view), "done")
+  session.close("s")
+  assert.deepEqual([signals.map(({ aborted }) => aborted), clock.pending()], [[true, true], 0])
+})
+
+test("a listener that closes the surface while the ledger makes room leaves no timer", () => {
+  const { session, view, calls, clock } = open(list(2, (i) => ({ ...pay(), id: `b${i}` })), { limits: { maxActions: 1 } }, data)
+  session.settleAction(view.act("b0").action.id, { status: "succeeded" })
+  session.subscribe(({ cause }) => { if (cause === "action") session.close("s") })
+  view.act("b1")
+  assert.deepEqual([calls.length, session.actions().length, clock.pending()], [1, 0, 0])
+})
+
+test("a key does not prove that the arguments are the same, so a request without its arguments is not sent again", () => {
+  const button = (kind) => [{ id: "f", type: "field", label: "F", value: "", ...(kind ? { kind } : {}) }, pay({}, { key: "k1", args: { value: { $input: "f" } } })]
+  for (const [kind, options] of [["password", undefined], [undefined, { inputs: false }]]) for (const outcome of ["unknown", "failed"]) {
+    const first = open(button(kind), { onAction: () => outcome === "failed" ? { status: "failed" } : undefined })
+    first.view.setInput("f", "one")
+    const { id } = first.view.act("pay").action, later = open(undefined, { resend: "same-id" })
+    later.session.restore(first.session.checkpoint(options))
+    for (const value of [undefined, "one", "two"]) {
+      if (value) later.view.setInput("f", value)
+      assert.deepEqual([code(later.session.retryAction(id)), code(later.view.act("pay"))], ["invalid_input", "key_conflict"], `${kind} ${outcome} ${value}`)
+    }
+    assert.equal(later.calls.length, 0)
+    // The service knows the result, or the producer sends a new key.
+    later.send({ op: "set", nodeId: "pay", props: { action: { name: "pay", key: "k2", args: { value: { $input: "f" } } } } })
+    assert.deepEqual([code(later.view.act("pay")), later.calls[0].args], ["ok", { value: "two" }])
+  }
+  // With its arguments in the checkpoint the same request goes out again.
+  const first = open(button(), {}), later = open(undefined, {})
+  first.view.setInput("f", "one")
+  const { id } = first.view.act("pay").action
+  later.session.restore(first.session.checkpoint())
+  later.view.setInput("f", "two")
+  assert.deepEqual([code(later.session.retryAction(id)), later.calls[0].args], ["ok", { value: "one" }])
+})
+
+test("a restore that pushes an old result out of the ledger reports the button", () => {
+  const saved = open([pay()], { onAction: () => ({ status: "succeeded" }) }, data, stream("t"))
+  saved.view.act("pay")
+  const { session, view, changes } = open([pay()], { onAction: () => ({ status: "succeeded" }), limits: { maxActions: 1 } }, data)
+  view.act("pay")
+  assert.equal(state(view), "done")
+  changes.length = 0
+  session.restore(saved.session.checkpoint())
+  assert.deepEqual([state(view), changes.map(({ surfaceId, cause, updated }) => [surfaceId, cause, [...updated]])], ["ready", [["t", "opened", []], ["s", "action", ["pay"]]]])
+})
+
+test("a number field sends zero for minus zero, because JSON has only one zero", () => {
+  const { view, calls } = open([{ id: "n", type: "field", label: "N", kind: "number" }, pay({}, { args: { n: { $input: "n" } } })])
+  view.setInput("n", "-0")
+  view.act("pay")
+  assert.ok(Object.is(calls[0].args.n, 0))
+})
+
 test("a listener that closes the surface or clicks again cannot make an action run twice", () => {
   const { session, view, calls } = open([pay()], {}, data)
   session.subscribe(({ cause }) => { if (cause === "action") view.act("pay") })

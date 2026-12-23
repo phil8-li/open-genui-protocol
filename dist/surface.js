@@ -4,7 +4,7 @@ import { coreCatalog } from "./catalog.js";
 import { accepts, holds, inputArgument, ownedValue, problemOf, readCatalog, resolve, show } from "./components.js";
 import { isNodeId, isTransition } from "./events.js";
 import { isBinding, LiveTree } from "./live-tree.js";
-import { detach, equal, fail, Fault, isRecord, jsonDepth, lookup, MAX_EVENT_BYTES, readEvent, seal, unsupportedOp } from "./protocol.js";
+import { detach, equal, fail, Fault, isRecord, isTag, isWhole, jsonDepth, lookup, MAX_EVENT_BYTES, MAX_MESSAGE, readEvent, seal, textBytes, unsupportedOp } from "./protocol.js";
 export { commonProps, coreCatalog } from "./catalog.js";
 export { readProtocolEvent } from "./protocol.js";
 export const DEFAULT_LIMITS = Object.freeze({
@@ -161,6 +161,7 @@ export function createSurfaceSession(options = {}) {
                     if (owned.nodeId === nodeId) {
                         sent.set(key, owned.value);
                         secret ||= owned.secret;
+                        blank ||= owned.secret && !owned.value;
                         return inputArgument(owned.value, owned.number, typeof owned.value === "boolean");
                     }
             return undefined;
@@ -240,7 +241,7 @@ export function createSurfaceSession(options = {}) {
     function writes(s, { nodeId, owns }, op) {
         if (op.op === "data") {
             const source = s.tree.get(nodeId)?.props[owns];
-            return isBinding(source) && source.$bind === op.path;
+            return isBinding(source) && (source.$bind === op.path || source.$bind.startsWith(`${op.path}/`));
         }
         return op.op === "set" && op.nodeId === nodeId ? (!!op.props && Object.hasOwn(op.props, owns)) || !!op.unset?.includes(owns)
             : op.op === "append" && op.nodeId === nodeId && (op.prop ?? "text") === owns;
@@ -305,9 +306,10 @@ export function createSurfaceSession(options = {}) {
         trace({ kind: "input", outcome, surfaceId: s.id, revision: s.revision, ids: [entry.id] });
         deliver(changed(s, "input", updated, false));
     });
-    /** The value of the control that the user sees now. */
+    /** The value of the control that the user sees now. A degraded node shows none, and keeps it. */
     function ownedOf(s, nodeId) {
-        const entry = s.closed ? undefined : s.tree.get(nodeId), owned = entry && userValue(s, nodeId, components.get(entry.type));
+        const entry = s.closed ? undefined : s.tree.get(nodeId), look = entry && shown(s, entry);
+        const owned = look && offers(s, look) ? userValue(s, nodeId, look.component) : undefined;
         return entry && owned && { entry, owned };
     }
     function clearInput(s, nodeId, outcome) {
@@ -355,6 +357,9 @@ export function createSurfaceSession(options = {}) {
             return refuse(s, nodeId, "invalid_input", "Some values are missing or not valid. Correct the fields in problems.", prepared.problems);
         if (prepared.missing !== undefined)
             return refuse(s, nodeId, "invalid_input", `The argument "${prepared.missing}" has no value. Wait until its data or its field is there.`);
+        if (old?.opaque && wanted.key !== undefined) {
+            return refuse(s, nodeId, "key_conflict", `The arguments of "${wanted.name}" were not stored, so nobody can tell whether they are the same. Send a new key for a new action.`);
+        }
         if (old?.opaque && prepared.blank)
             return refuse(s, nodeId, "invalid_input", "The password was not stored. Type it again.");
         if (old)
@@ -366,9 +371,12 @@ export function createSurfaceSession(options = {}) {
             revision: s.revision, attempt: 0, status: "pending", createdAt: clock.now() });
         const item = { record, secret: prepared.secret, opaque: false };
         ledger.add(item);
-        if (room !== true)
-            actionChanged(room);
-        return run(item, prepared);
+        together(() => {
+            if (room !== true)
+                actionChanged(room);
+            run(item, prepared);
+        });
+        return Object.freeze({ ok: true, action: item.record });
     }
     /** Sends one attempt. The record is `pending` and everybody knows it before the handler runs. */
     function run(item, { args, sent }) {
@@ -376,13 +384,15 @@ export function createSurfaceSession(options = {}) {
         item.record = Object.freeze({ ...record, args, attempt, status: "pending" });
         item.sent = sent;
         item.opaque = false;
-        const controller = item.controller = new AbortController(), { id } = record;
+        const earlier = item.controller, controller = item.controller = new AbortController(), { id } = record;
         item.cancelTimer = schedule(() => {
             if (item.record.status !== "pending" || item.record.attempt !== attempt)
                 return;
             item.record = Object.freeze({ ...item.record, status: "unknown" });
             actionChanged(item);
         }, actionTimeoutMs);
+        // One request at a time. The earlier one can still report a success.
+        earlier?.abort();
         actionChanged(item);
         later(() => {
             // A listener can close the surface or settle the action.
@@ -466,10 +476,12 @@ export function createSurfaceSession(options = {}) {
             return refuse(s, id, "not_allowed", `"${record.name}" may not run here. Pass onAction, and add the name to allowActions.`);
         if (record.args)
             return run(item, { args: record.args, sent: item.sent ?? new Map(s ? sentValues(s, record) : []) });
-        // The checkpoint did not hold the arguments. They can come from the form again when the user typed them again.
+        // The checkpoint did not hold the arguments. They can come from the form again when the user typed them again and the id proves that
+        // they are the same. An id from a password proves only the intent, so the password must be there. An id from a key proves nothing.
         const entry = s?.tree.get(record.nodeId), wanted = entry && intent(entry, shown(s, entry));
         const prepared = wanted && record.epoch === s.epoch && wanted.name === record.name ? prepare(s, entry, wanted) : undefined;
-        if (!prepared || prepared.problems.length || prepared.missing !== undefined || (isSecretId(id) ? !prepared.secret || prepared.blank : prepared.id !== id)) {
+        if (!prepared || prepared.problems.length || prepared.missing !== undefined || wanted.key !== undefined ||
+            (isSecretId(id) ? !prepared.secret || prepared.blank || wanted.repeat : prepared.id !== id)) {
             return refuse(s, id, "invalid_input", "The arguments of this action were not stored. Fill in the form again, then retry.", prepared?.problems);
         }
         item.secret = prepared.secret;
@@ -479,7 +491,7 @@ export function createSurfaceSession(options = {}) {
     const at = (code, message) => ({ outcome: "rejected", code, message });
     const stale = (code, message) => ({ outcome: "stale", code, message });
     const again = (s) => `Send a new surface.started for "${s.id}" at revision ${s.revision} or later.`;
-    function askForSnapshot(slot, reason, epoch, revision) {
+    const askForSnapshot = (slot, reason, epoch, revision) => together(() => {
         slot.cancelTimer?.();
         slot.cancelTimer = undefined;
         const request = Object.freeze({ surfaceId: slot.id, epoch, revision, reason });
@@ -487,11 +499,16 @@ export function createSurfaceSession(options = {}) {
         setWaiting(slot, "snapshot");
         trace({ kind: "snapshot_request", outcome: "asked", surfaceId: slot.id, revision, code: reason });
         if (onSnapshotNeeded)
-            later(() => { try {
-                onSnapshotNeeded(request);
-            }
-            catch { /* isolate host callbacks */ } });
-    }
+            later(() => {
+                // A listener before this one can close the surface or bring the snapshot.
+                if (slots.get(slot.id) !== slot || slot.waiting !== "snapshot" || slot.asked?.request !== request)
+                    return;
+                try {
+                    onSnapshotNeeded(request);
+                }
+                catch { /* isolate host callbacks */ }
+            });
+    });
     /** The request or its answer can get lost too. Later events show that the stream lives, so ask again, but not often. */
     function askAgain(slot) {
         const { waiting, asked } = slot;
@@ -592,6 +609,21 @@ export function createSurfaceSession(options = {}) {
             }
         }
         return undefined;
+    }
+    /** Applies what was waiting. A listener can deliver the same events or close the surface, so everything is read again each time. */
+    function drain(surfaceId) {
+        for (;;) {
+            const slot = slots.get(surfaceId), held = slot && nextHeld(slot);
+            if (held)
+                report(held.read, advance(held.read, held.read.event));
+            else {
+                if (slot?.surface)
+                    dropOld(slot, slot.surface, slot.surface.epoch);
+                if (slot)
+                    watchGap(slot);
+                return;
+            }
+        }
     }
     function advance(read, event) {
         const { data } = event, epoch = data.epoch ?? null, base = revisionOf(event), slot = slots.get(data.surfaceId), s = slot?.surface;
@@ -756,27 +788,22 @@ export function createSurfaceSession(options = {}) {
         else
             step = event.type === "surface.started" ? start(read, event) : advance(read, event);
         report(read, step);
-        for (;;) {
-            const slot = slots.get(surfaceId), held = slot && nextHeld(slot);
-            if (!held) {
-                if (slot)
-                    watchGap(slot);
-                break;
-            }
-            report(held.read, advance(held.read, held.read.event));
-        }
+        drain(surfaceId);
         return Object.freeze({ outcome: step.outcome, surfaceId, revision: slots.get(surfaceId)?.surface?.revision ?? null,
             ...(step.code ? { code: step.code, message: step.message } : {}), ...(skipped.length ? { skipped: Object.freeze(skipped) } : {}) });
     }
     function unreadable({ code, message, surfaceId, epoch, base }) {
         const slot = surfaceId === null ? undefined : slots.get(surfaceId), s = slot?.surface;
-        trace({ kind: "event", outcome: code === "unsupported_event" ? "ignored" : "rejected", surfaceId, ...(s ? { revision: s.revision } : {}), code });
-        // The next event of this run is unreadable, so waiting for it is useless.
-        if (s && base === s.revision && epoch === s.epoch && s.status !== "failed")
-            broke(slot, code);
-        if (slot)
-            askAgain(slot);
-        return Object.freeze({ outcome: code === "unsupported_event" ? "ignored" : "rejected", surfaceId, revision: s?.revision ?? null, code, message });
+        const outcome = code === "unsupported_event" ? "ignored" : "rejected";
+        together(() => {
+            trace({ kind: "event", outcome, surfaceId, ...(s ? { revision: s.revision } : {}), code });
+            // The next event of this run is unreadable, so waiting for it is useless.
+            if (s && base === s.revision && epoch === s.epoch && s.status !== "failed")
+                broke(slot, code);
+            if (slot)
+                askAgain(slot);
+        });
+        return Object.freeze({ outcome, surfaceId, revision: slots.get(surfaceId)?.surface?.revision ?? null, code, message });
     }
     // ---------------------------------------------------------------- surfaces
     const createSlot = (id) => ({ id, surface: undefined, held: new Map(), waiting: "no", broken: false, place: undefined, asked: undefined, cancelTimer: undefined });
@@ -905,29 +932,34 @@ export function createSurfaceSession(options = {}) {
                 actions.push(readAction(saved));
         }
         catch (error) {
-            if (!(error instanceof Fault))
-                throw error;
-            return refused("invalid_checkpoint", `The checkpoint cannot be used: ${error.message}`);
+            // Only a proxy of the caller can throw something else.
+            return refused("invalid_checkpoint", `The checkpoint cannot be used: ${error instanceof Fault ? error.message : "It cannot be read as plain JSON."}`);
         }
         const unsettled = [...ledger.all(), ...actions].filter(({ record }) => !isSettled(record)).length;
         if (unsettled > limits.maxActions)
             return refused("invalid_checkpoint", `The checkpoint has more than ${limits.maxActions} actions without a result.`);
-        for (const item of actions)
-            if (!ledger.get(item.record.id) && ledger.makeRoom())
-                ledger.add(item);
-        trace({ kind: "restore", outcome: "restored", surfaceId: null, ids: made.slice(0, 100).map(({ id }) => id) });
-        for (const s of made)
-            install(s.slot, s);
-        for (const s of made)
-            deliver(Object.freeze({ ...changed(s, "opened", NONE, true), placed: Object.freeze([...s.view.getChildIds(s.id)].reverse()) }));
+        // Every surface is there before a listener hears of the first one.
+        together(() => {
+            const gone = [];
+            for (const item of actions)
+                if (!ledger.get(item.record.id)) {
+                    const room = ledger.makeRoom();
+                    if (typeof room === "object")
+                        gone.push(room);
+                    if (room)
+                        ledger.add(item);
+                }
+            trace({ kind: "restore", outcome: "restored", surfaceId: null, ids: made.slice(0, 100).map(({ id }) => id) });
+            for (const s of made)
+                install(s.slot, s);
+            for (const s of made)
+                deliver(Object.freeze({ ...changed(s, "opened", NONE, true), placed: Object.freeze([...s.view.getChildIds(s.id)].reverse()) }));
+            for (const item of gone)
+                actionChanged(item);
+        });
         // Events that came before the restore can close their gap now.
-        for (const { slot } of made) {
-            if (slot.surface)
-                dropOld(slot, slot.surface, slot.surface.epoch);
-            for (let held = nextHeld(slot); held; held = nextHeld(slot))
-                report(held.read, advance(held.read, held.read.event));
-            watchGap(slot);
-        }
+        for (const { id } of made)
+            drain(id);
         return Object.freeze({ ok: true, surfaceIds: Object.freeze(made.map(({ id }) => id)) });
     }
     function readSurface(saved) {
@@ -943,7 +975,7 @@ export function createSurfaceSession(options = {}) {
             return fail(read.code, read.message);
         if (status !== "streaming" && status !== "completed" && status !== "failed")
             bad("status");
-        if (error !== undefined && (!isRecord(error) || typeof error.code !== "string" || typeof error.message !== "string"))
+        if (error !== undefined && (!isRecord(error) || !isTag(error.code) || !isMessage(error.message)))
             bad("error");
         if (!Array.isArray(retired) || !retired.every(isNodeId))
             return bad("list of retired epochs");
@@ -956,23 +988,26 @@ export function createSurfaceSession(options = {}) {
         Object.assign(s, { epoch, revision: data.revision, status, retired: retired.slice(-MAX_RETIRED) });
         if (isRecord(error))
             s.error = Object.freeze({ code: error.code, message: error.message });
-        const isValue = (value) => typeof value === "string" || typeof value === "boolean";
+        const isValue = (value, max = limits.maxTextLength) => typeof value === "boolean" || (typeof value === "string" && value.length <= max);
+        // The producer's value can come from the data, which has its own limit.
+        const isServer = (value) => value === null || isValue(value, Math.max(limits.maxTextLength, limits.maxDataBytes));
         for (const item of inputs) {
             const conflict = isRecord(item) ? item.conflict : undefined;
             if (!isRecord(item) || !isNodeId(item.nodeId) || typeof item.owns !== "string" || !isValue(item.value) ||
-                (conflict !== undefined && (!isRecord(conflict) || (conflict.value !== null && !isValue(conflict.value)) || typeof conflict.revision !== "number")))
+                (item.server !== undefined && !isServer(item.server)) || (conflict !== undefined && (!isRecord(conflict) || !isServer(conflict.value) || !isWhole(conflict.revision))))
                 return bad("user value");
             const { nodeId, owns, value } = item, entry = s.tree.get(nodeId), component = entry && components.get(entry.type), here = component?.definition.owns === owns;
             const { props } = here ? resolve(entry.props, s.tree.data, component.rules) : { props: undefined };
             s.inputs.set(inputKey(owns, nodeId), { nodeId, owns, value, conflict: conflict, accepted: item.accepted === true, secret: props?.kind === "password",
-                server: props ? ownedValue(component, props) : item.server === null || isValue(item.server) ? item.server : undefined, number: props ? props.kind === "number" : item.number === true });
+                server: props ? ownedValue(component, props) : item.server, number: props ? props.kind === "number" : item.number === true });
         }
         return s;
     }
+    const isMessage = (value) => typeof value === "string" && value.length <= MAX_MESSAGE;
     function readAction(saved) {
         const good = isRecord(saved) && isNodeId(saved.id) && isNodeId(saved.surfaceId) && (saved.epoch === null || isNodeId(saved.epoch)) && isNodeId(saved.nodeId) &&
-            typeof saved.name === "string" && (saved.args === null || isRecord(saved.args)) && Number.isSafeInteger(saved.revision) && Number.isSafeInteger(saved.attempt) &&
-            typeof saved.createdAt === "number" && (saved.message === undefined || typeof saved.message === "string") &&
+            typeof saved.name === "string" && (saved.args === null || isRecord(saved.args)) && isWhole(saved.revision) && isWhole(saved.attempt) && saved.attempt > 0 &&
+            typeof saved.createdAt === "number" && (saved.message === undefined || isMessage(saved.message)) &&
             (saved.status === "pending" || saved.status === "unknown" || !!readOutcome({ status: saved.status }));
         if (!good)
             return fail("invalid_event", "The checkpoint has a bad action.");
@@ -1024,15 +1059,21 @@ export function createSurfaceSession(options = {}) {
 // ---------------------------------------------------------------- downgrade
 const FLAT_ITEMS = 128;
 const FLAT_TEXT = 4096;
+/** The first version refuses an event above 512 KiB. The rest is for the envelope of a start: ids have at most 128 characters. */
+const FLAT_BYTES = 512 * 1024 - 1024;
 /** The surface as a protocol 1 state, for a consumer of the first version. `omitted` lists every node that does not fit there. */
 export function toFlatState(view) {
     const info = view.info(), items = [], omitted = [];
     const short = (value) => typeof value === "string" && value.length <= FLAT_TEXT;
+    let bytes = 0;
     const add = (id, item) => {
-        if (!item || items.length >= FLAT_ITEMS)
+        const size = item && items.length < FLAT_ITEMS ? textBytes(JSON.stringify(item), false) + 1 : Infinity;
+        if (bytes + size > FLAT_BYTES)
             omitted.push(id);
-        else
+        else {
+            bytes += size;
             items.push(item);
+        }
     };
     const text = (type, { id, props }, value) => short(value) ? { id, type, text: value, ...transition(props) } : undefined;
     const visit = (id) => {
@@ -1059,7 +1100,8 @@ export function toFlatState(view) {
             view.getChildIds(id).forEach(visit);
     };
     if (info.missing.length) {
-        items.push({ id: "fallback", type: "text", text: short(info.fallback) ? info.fallback : "This surface needs a newer app." });
+        // An item cannot have the id of the surface.
+        items.push({ id: view.id === "fallback" ? "fallback-text" : "fallback", type: "text", text: short(info.fallback) ? info.fallback : "This surface needs a newer app." });
         omitted.push(...view.getChildIds(view.id));
     }
     else

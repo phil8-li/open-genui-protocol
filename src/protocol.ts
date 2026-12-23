@@ -25,7 +25,7 @@ export class Fault {
 }
 export const fail = (code: SurfaceCode, message: string): never => { throw new Fault(code, message) }
 
-const MAX_MESSAGE = 4096
+export const MAX_MESSAGE = 4096
 const MAX_SKIPPED = 100
 const MAX_POINTER = 1024
 const MAX_POINTER_KEYS = 64
@@ -139,10 +139,10 @@ export function lookup(data: Json | undefined, pointer: string): Json | undefine
 
 // ---------------------------------------------------------------- reading
 
-const isWhole = (value: unknown): value is number =>
+export const isWhole = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value < Number.MAX_SAFE_INTEGER
 /** Error codes and attribution: identifiers, never sentences. */
-const isTag = (value: unknown): value is string => typeof value === "string" && /^[\w.:@/+-]{1,128}$/.test(value)
+export const isTag = (value: unknown): value is string => typeof value === "string" && /^[\w.:@/+-]{1,128}$/.test(value)
 
 function skip(skipped: string[], pointer: string): void {
   if (skipped.length < MAX_SKIPPED) skipped.push(pointer)
@@ -157,12 +157,16 @@ function skipUnknown(value: Record<string, unknown>, known: readonly string[], a
   }
 }
 
-/** Counts an expanded copy, so shared branches cannot grow into a huge string. */
+/** Counts an expanded copy with its keys, so shared branches cannot grow into a huge string. Never more than the real size. */
 function fits(value: unknown, budget: { left: number }): boolean {
   if (typeof value === "string") budget.left -= value.length
   if (--budget.left < 0) return false
   if (typeof value !== "object" || value === null) return true
-  for (const key in value) if (!fits((value as Record<string, unknown>)[key], budget)) return false
+  const list = Array.isArray(value)
+  for (const key in value) {
+    if (!list) budget.left -= key.length + 3
+    if (!fits((value as Record<string, unknown>)[key], budget)) return false
+  }
   return true
 }
 
@@ -175,7 +179,13 @@ export function detach(raw: unknown, maxBytes: number, maxDepth: number): { valu
       fail("invalid_event", `The event is not plain JSON, or it has more than ${maxDepth} levels. Send only null, booleans, finite numbers, strings, arrays and plain objects.`)
     }
     if (!fits(raw, { left: maxBytes })) fail("event_too_large", tooLarge(maxBytes))
-    text = JSON.stringify(raw)
+    try {
+      text = JSON.stringify(raw)
+    } catch (error) {
+      // Escapes can make the text longer than a string may be.
+      if (error instanceof RangeError) return fail("event_too_large", tooLarge(maxBytes))
+      throw error
+    }
   }
   const bytes = text.length > maxBytes ? Infinity : textBytes(text, false)
   if (bytes > maxBytes) fail("event_too_large", tooLarge(maxBytes))

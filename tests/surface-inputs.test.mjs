@@ -26,6 +26,7 @@ const producer = {
   "container replaced without it, then back": { ops: [{ op: "replace", nodeId: "g", node: group("g", []) }], then: [{ op: "insert", parentId: "g", node: field() }] },
   "another component, then back": { ops: [{ op: "replace", nodeId: "f", node: { id: "f", type: "checkbox", label: "City", checked: true } }], then: [{ op: "replace", nodeId: "f", node: field() }] },
   "bound value": { ops: [{ op: "data", path: "/city", value: "Bergen" }], bound: true, wrote: "Bergen" },
+  "value above the bound one": { ops: [{ op: "data", path: "", value: { city: "Bergen" } }], bound: true, wrote: "Bergen" },
   "snapshot": { event: (r) => s.start([field(), sendButton, group("h", [])], {}, r + 1) },
   "snapshot with another value": { event: (r) => s.start([field({ value: "Bergen" }), sendButton], {}, r + 1), wrote: "Bergen" },
   "new run": { event: () => stream("s", "two").start([field(), sendButton]) },
@@ -110,6 +111,30 @@ test("only the value that an action delivered is handed back, at the next write 
   send({ op: "set", nodeId: "f", props: { value: "" } })
   assert.deepEqual(view.getNode("f").input, { value: "", source: "server" })
   assert.ok(answer)
+})
+
+test("a delivered value is handed back when the producer writes the data above it, also with the same value", () => {
+  const { view, send } = open([field({ value: { $bind: "/form/city" } }), sendButton], { onAction: () => ({ status: "succeeded" }) }, { data: { form: { city: "" }, formal: 1 } })
+  view.setInput("f", "Rome")
+  view.act("send")
+  send({ op: "data", path: "/formal", value: 2 })
+  assert.equal(view.getNode("f").input.value, "Rome")
+  send({ op: "data", path: "/form", value: { city: "" } })
+  assert.deepEqual(view.getNode("f").input, { value: "", source: "server" })
+  view.setInput("f", "Oslo")
+  view.act("send")
+  send({ op: "data", path: "", value: { form: { city: "" } } })
+  assert.deepEqual(view.getNode("f").input, { value: "", source: "server" })
+})
+
+test("a degraded control hides the user's value, and nobody can clear what they do not see", () => {
+  const { view, send, changes } = open([field()])
+  view.setInput("f", "mine")
+  send({ op: "set", nodeId: "f", props: { value: "Bergen", requires: ["field@2"] } })
+  changes.length = 0
+  assert.deepEqual([view.getNode("f").input, view.clearInput("f"), view.resolveConflict("f", "theirs"), view.resolveConflict("f", "mine"), changes.length], [undefined, false, false, false, 0])
+  send({ op: "set", nodeId: "f", unset: ["requires"] })
+  assert.deepEqual(view.getNode("f").input, { value: "mine", source: "user", conflict: { value: "Bergen", revision: 1 } })
 })
 
 test("a workflow goes forward and back, and every step keeps its values", () => {

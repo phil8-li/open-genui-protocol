@@ -11,7 +11,7 @@ export class Fault {
     }
 }
 export const fail = (code, message) => { throw new Fault(code, message); };
-const MAX_MESSAGE = 4096;
+export const MAX_MESSAGE = 4096;
 const MAX_SKIPPED = 100;
 const MAX_POINTER = 1024;
 const MAX_POINTER_KEYS = 64;
@@ -150,9 +150,9 @@ export function lookup(data, pointer) {
     return value;
 }
 // ---------------------------------------------------------------- reading
-const isWhole = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value < Number.MAX_SAFE_INTEGER;
+export const isWhole = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value < Number.MAX_SAFE_INTEGER;
 /** Error codes and attribution: identifiers, never sentences. */
-const isTag = (value) => typeof value === "string" && /^[\w.:@/+-]{1,128}$/.test(value);
+export const isTag = (value) => typeof value === "string" && /^[\w.:@/+-]{1,128}$/.test(value);
 function skip(skipped, pointer) {
     if (skipped.length < MAX_SKIPPED)
         skipped.push(pointer);
@@ -167,7 +167,7 @@ function skipUnknown(value, known, at, skipped) {
         skip(skipped, key.length > MAX_POINTER ? at : `${at}/${key.replaceAll("~", "~0").replaceAll("/", "~1")}`);
     }
 }
-/** Counts an expanded copy, so shared branches cannot grow into a huge string. */
+/** Counts an expanded copy with its keys, so shared branches cannot grow into a huge string. Never more than the real size. */
 function fits(value, budget) {
     if (typeof value === "string")
         budget.left -= value.length;
@@ -175,9 +175,13 @@ function fits(value, budget) {
         return false;
     if (typeof value !== "object" || value === null)
         return true;
-    for (const key in value)
+    const list = Array.isArray(value);
+    for (const key in value) {
+        if (!list)
+            budget.left -= key.length + 3;
         if (!fits(value[key], budget))
             return false;
+    }
     return true;
 }
 /** A private copy of plain JSON. Nothing the caller does later can change it. */
@@ -191,7 +195,15 @@ export function detach(raw, maxBytes, maxDepth) {
         }
         if (!fits(raw, { left: maxBytes }))
             fail("event_too_large", tooLarge(maxBytes));
-        text = JSON.stringify(raw);
+        try {
+            text = JSON.stringify(raw);
+        }
+        catch (error) {
+            // Escapes can make the text longer than a string may be.
+            if (error instanceof RangeError)
+                return fail("event_too_large", tooLarge(maxBytes));
+            throw error;
+        }
     }
     const bytes = text.length > maxBytes ? Infinity : textBytes(text, false);
     if (bytes > maxBytes)

@@ -46,6 +46,16 @@ test("unknown content becomes something known, with the reason, and offers no ac
   assert.deepEqual([view.setInput("j", "x"), view.act("a").code], [false, "no_action"])
 })
 
+test("a required property that is bound to data of the wrong kind is missing, and one without data only waits", () => {
+  const { view, send } = open([text("t", { $bind: "/label" }), { id: "tab", type: "table", label: "T", columns: { $bind: "/cols" } }, { id: "f", type: "field", label: { $bind: "/name" } }], {}, { data: { cols: 123, label: { bad: 1 } } })
+  const reasons = () => ["t", "tab", "f"].map((id) => view.getNode(id).degraded?.reason)
+  assert.deepEqual(reasons(), ["missing_property", "missing_property", undefined])
+  assert.equal(view.getNode("tab").input, undefined)
+  send({ op: "data", path: "/label", value: "Good" }, { op: "data", path: "/cols", value: [{ key: "n", label: "N" }] }, { op: "data", path: "/name", value: [1] })
+  assert.deepEqual(reasons(), [undefined, undefined, "missing_property"])
+  assert.deepEqual([view.getNode("t").props.text, view.setInput("f", "x")], ["Good", false])
+})
+
 test("a container that gains or loses children is shown again", () => {
   const { view, send, changes } = open([{ id: "x", type: "carousel", title: "Photos" }])
   assert.equal(view.getNode("x").type, "text")
@@ -128,6 +138,16 @@ test("hostile input is refused with a reason and never throws", () => {
   assert.equal(small.session.receive(s.update(0, { op: "append", nodeId: "t", text: "é".repeat(120) })).code, "event_too_large")
   const shared = list(30, () => 0).reduce((below) => ({ a: below, b: below }), {})
   assert.equal(small.session.receive({ type: "x", data: shared }).code, "event_too_large")
+  // Long keys count too: the expanded text of this one has 65 MB, and it is refused before it exists.
+  const keys = list(4, () => 0).reduce((below) => list(6, () => below), { ["k".repeat(50_000)]: 1 }), { stringify } = JSON
+  try {
+    JSON.stringify = () => assert.fail("the whole text was built")
+    assert.equal(readProtocolEvent({ type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [], data: keys } } }, { maxBytes: 4096 }).code, "event_too_large")
+  } finally { JSON.stringify = stringify }
+  // The estimate is never above the real size.
+  const exact = { type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [], data: { a: [1, "x", null, { b: "" }], "": {}, [`k"\n`]: [[], true] } } } }
+  assert.equal(readProtocolEvent(exact, { maxBytes: JSON.stringify(exact).length }).ok, true)
+  assert.equal(readProtocolEvent(exact, { maxBytes: JSON.stringify(exact).length - 1 }).code, "event_too_large")
   // The session keeps its own copy.
   const event = s.update(0, { op: "set", nodeId: "t", props: { text: "mine" } })
   small.session.receive(event)
@@ -159,6 +179,23 @@ test("toFlatState: every item passes the first version, and what does not fit is
   assert.deepEqual([omitted.length, omitted.slice(0, 3)], [2 + 80, ["long", "dup", "n120"]])
   const old = apply(undefined, { type: "surface.started", data: { surfaceId: state.id, revision: state.revision, root: { children: state.items } } })
   assert.deepEqual(old.items, state.items)
+})
+
+test("toFlatState: the first version takes the state as one event, whatever the texts and the ids are", () => {
+  const accepts = (state) => apply(undefined, { type: "surface.started", data: { surfaceId: state.id, revision: state.revision, root: { children: state.items } } }).items
+  const missing = open([text("t")], {}, { requires: ["alien"], fallback: "Update" }, stream("fallback")).view, flat = toFlatState(missing).state
+  assert.deepEqual(accepts(flat), [{ id: "fallback-text", type: "text", text: "Update" }])
+  // One, two and three bytes, a pair of surrogates, half a pair, and characters that JSON escapes.
+  for (const unit of ["a", "é", "→", "😀", "\ud800", "\"", "\u0001", "\n"]) {
+    const long = unit.repeat(4096 / unit.length), id = `s${"x".repeat(127)}`
+    const { view } = open([...list(127, (i) => text(`n${i}`, long)), text("short", "still fits")], {}, {}, stream(id)), { state, omitted } = toFlatState(view)
+    assert.deepEqual(accepts(state), state.items)
+    assert.equal(state.items.length + omitted.length, 128)
+    assert.equal(state.items.at(-1).id, "short")
+    // Nothing is left out without a need: one more item would be too much.
+    const one = Buffer.byteLength(JSON.stringify(text("n100", long))) + 1
+    if (omitted.length) assert.ok(Buffer.byteLength(JSON.stringify(state.items)) + one > 512 * 1024 - 1024, unit)
+  }
 })
 
 // ---------------------------------------------------------------- properties
@@ -216,12 +253,30 @@ test("restore refuses a bad file whole, and an unknown version keeps its data wi
   session.receive(stream("u").start([text("t")]))
   const good = JSON.parse(JSON.stringify(session.checkpoint())), change = (edit) => { const copy = structuredClone(good); edit(copy); return copy }
   const bad = [null, {}, "{", change((c) => { c.format = "x" }), change((c) => { c.surfaces[1].root.children[0].id = "no good" }), change((c) => { c.surfaces[1].revision = -1 }), change((c) => { c.surfaces[1].id = "s" }), change((c) => { c.surfaces[1].status = "odd" }),
-    change((c) => { c.surfaces[1].inputs = [{ nodeId: "t" }] }), change((c) => { c.actions = [{ id: "a" }] }), change((c) => { c.surfaces[1].root.children.push({ id: "t", type: "text" }) }), change((c) => { delete c.surfaces })]
+    change((c) => { c.surfaces[1].inputs = [{ nodeId: "t" }] }), change((c) => { c.actions = [{ id: "a" }] }), change((c) => { c.surfaces[1].root.children.push({ id: "t", type: "text" }) }), change((c) => { delete c.surfaces }),
+    new Proxy(good, { get() { throw new Error("trap") } })]
   const fresh = open(undefined, {})
   for (const file of bad) assert.deepEqual([fresh.session.restore(file).code, fresh.session.surfaceIds(), fresh.changes.length], ["invalid_checkpoint", [], 0])
   assert.equal(fresh.session.restore(change((c) => { c.version = 2 })).code, "unsupported_checkpoint")
   assert.equal(fresh.session.restore(JSON.stringify(good)).ok, true)
   assert.deepEqual([fresh.changes.map(({ cause, surfaceId, placed }) => [cause, surfaceId, placed]), fresh.session.restore(good).code], [[["opened", "s", ["t"]], ["opened", "u", ["t"]]], "surface_exists"])
+})
+
+test("restore checks what an event would check: lengths, revisions, attempts and codes", () => {
+  const limits = { maxTextLength: 10, maxDataBytes: 40 }, first = open([{ id: "f", type: "field", label: "F", value: { $bind: "/v" } }, { id: "go", type: "button", text: "Go", liveAction: true, action: { name: "go" } }], { limits, onAction: () => ({ status: "failed", message: "No" }) }, { data: { v: "" } })
+  first.view.setInput("f", "0123456789")
+  first.view.act("go")
+  // Data has its own limit, so a producer's value can be longer than a text.
+  first.send({ op: "data", path: "/v", value: "x".repeat(25) })
+  first.session.receive(s.fail(1, "http.503", "m".repeat(9000)))
+  const good = JSON.parse(JSON.stringify(first.session.checkpoint())), restore = (edit) => { const copy = structuredClone(good); edit(copy); return open(undefined, { limits }).session.restore(copy) }
+  assert.deepEqual([good.surfaces[0].inputs[0].conflict, good.surfaces[0].error.message.length], [{ value: "x".repeat(25), revision: 1 }, 4096])
+  assert.equal(restore(() => {}).ok, true)
+  const input = (more) => (c) => { Object.assign(c.surfaces[0].inputs[0], more) }, action = (more) => (c) => { Object.assign(c.actions[0], more) }, error = (more) => (c) => { Object.assign(c.surfaces[0].error, more) }
+  for (const edit of [input({ value: "0123456789a" }), input({ conflict: { value: "x".repeat(41), revision: 1 } }), input({ conflict: { value: "x", revision: -1 } }), input({ conflict: { value: "x", revision: 1.5 } }), input({ nodeId: "away", server: "x".repeat(41) }), input({ server: 7 }),
+    action({ revision: -5 }), action({ attempt: 0 }), action({ attempt: -10 }), action({ message: "m".repeat(4097) }), error({ code: "bad code with spaces" }), error({ code: "" }), error({ message: "m".repeat(4097) })]) {
+    assert.equal(restore(edit).code, "invalid_checkpoint", edit.toString())
+  }
 })
 
 test("a checkpoint without inputs has no user value, and the same intent is still known", () => {
@@ -260,7 +315,7 @@ test("a trace never holds a property, a user value or an argument", () => {
 
 test("after any mix of events, input and actions every cached view is what a fresh session shows, and every change was reported", () => {
   const next = random(20261223), pick = (n) => Math.floor(next() * n), answer = () => ({ status: ["succeeded", "failed", "rejected"][pick(3)] })
-  const button = (id) => ({ id, type: "button", text: "Go", ...(next() < 0.7 ? { liveAction: true } : {}), ...(next() < 0.2 ? { disabled: true } : {}), action: { name: "go", args: { ...(next() < 0.6 ? { a: { $input: `n${pick(9)}` } } : {}), b: { $bind: "/v" }, ...(next() < 0.3 ? { key: 1 } : {}) } } })
+  const button = (id) => ({ id, type: "button", text: "Go", ...(next() < 0.7 ? { liveAction: true } : {}), ...(next() < 0.2 ? { disabled: true } : {}), action: { name: "go", args: { ...(next() < 0.6 ? { a: { $input: `n${pick(9)}` } } : {}), b: { $bind: "/v" } }, ...(next() < 0.3 ? { key: `k${pick(2)}` } : {}) } })
   const make = (id) => [() => text(id, next() < 0.5 ? { $bind: "/v" } : `t${pick(3)}`), () => ({ id, type: "field", label: "F", kind: ["text", "number"][pick(2)], required: next() < 0.5, value: next() < 0.3 ? { $bind: "/v" } : `${pick(3)}` }),
     () => ({ id, type: "checkbox", label: "C", checked: next() < 0.5 }), () => button(id), () => ({ id, type: "alien", title: "A", ...(next() < 0.5 ? { children: [] } : {}) }), () => group(id, []), () => button(id), () => button(id)][pick(8)]()
   const { session, view, changes } = open(list(9, (i) => make(`n${i}`)), { onAction: answer }, { data: { v: "0" } })

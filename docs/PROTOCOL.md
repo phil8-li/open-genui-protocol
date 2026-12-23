@@ -45,7 +45,7 @@ Each message is one JSON object. A protocol 1 event is a valid protocol 2 event.
 
 ### Operations
 
-An update has 1 to 256 operations. They apply in order, all of them or none.
+An update has 1 to 256 operations. They apply in order, all of them or none. `insert` and `move` need a parent whose component takes children, or an unknown component.
 
 | Operation | Fields | Effect |
 | --- | --- | --- |
@@ -58,7 +58,7 @@ An update has 1 to 256 operations. They apply in order, all of them or none.
 | `data` | `path`, optional `value` | Writes to the surface data. Without `value` it removes the target. |
 
 `path` is a JSON pointer (RFC 6901) with at most 64 keys and 1,024 characters. `""` is all data. `"-"` appends to an array, an existing index replaces, and an index past the
-end is refused. A parent must exist. Data that does not exist counts as an empty object. `__proto__`, `constructor` and `prototype` are ordinary keys.
+end is refused. A parent must exist. To remove a key that is not there changes nothing. Data that does not exist counts as an empty object. `__proto__`, `constructor` and `prototype` are ordinary keys.
 
 Streamed text is cheap: `append` sends only the new characters.
 
@@ -67,7 +67,8 @@ Streamed text is cheap: `append` sends only the new characters.
 - `{ "$bind": "/total" }` reads the surface data. It can be a whole property, a value directly inside an object property such as `cells`, or an
   argument of an action. It is never read deeper, and never inside an array.
 - `{ "$input": "name" }` in an action's `args` sends what the user sees in that control. A valid number field sends a number, an empty one sends `null`.
-- A number or a boolean becomes text where the component expects text. A binding without data is left out until the data comes.
+- A number or a boolean becomes text where the component expects text. A binding without data is left out until the data comes. `null` is data.
+- Other keys beside `$bind` or `$input` are skipped. An object with `$bind` and other keys is a binding only when `$bind` starts with `/`; else it is ordinary content.
 
 There are no expressions, no functions, no patterns and no HTML.
 
@@ -87,7 +88,7 @@ An unknown or unusable node is shown as something known, with `degraded: { type,
 | --- | --- |
 | `missing_requirement` | The node's `requires` names a component or a version that the catalog does not have. |
 | `unknown_component` | The catalog does not have the type. |
-| `missing_property` | A required property is absent or malformed. A binding that waits for data is not missing. |
+| `missing_property` | A required property is absent or malformed, also when it is bound to data of the wrong kind. A binding that waits for data is not missing. |
 
 It becomes the node in `fallback`, or a text with the `fallback` string, or a `group` when it has children, or a text from `text`, `label`, `title` or `summary`, or `[type]`.
 A node that does not meet `requires` and names a `fallback` hides its children. A degraded node never offers an input or an action.
@@ -114,7 +115,8 @@ Each surface has its own order. `receive` returns one of five outcomes.
 | An update after `surface.failed` | `rejected`, `inactive_surface` |
 
 A gap waits `gapTimeoutMs`, then the session calls `onSnapshotNeeded` once for that place. Held events stay, and a late event can still close the gap. The request or its answer can
-get lost too: while later events keep arriving, the request repeats after `10 * gapTimeoutMs`, at least one second apart.
+get lost too: while later events keep arriving, the request repeats after `10 * gapTimeoutMs`, at least one second apart. A request that a listener
+made useless before it went out, by a close or by the missing event, is not sent.
 
 Answer with a `surface.started` that has the present state, revision and epoch.
 
@@ -147,7 +149,9 @@ A component can own one property, for example `value` of a field, `checked`, `op
 | user's value | kept; `conflict` shows the producer's value | `clearInput`, `resolveConflict(id, "theirs")` |
 | delivered: an action sent exactly this value and succeeded | shown; the user's value is released | the user changes it, or the producer writes |
 
-For a delivered value, a `set`, an `append`, or a `data` operation at the bound path counts as a write even when the value is the same. So `set` with an empty value clears a form after it was sent.
+For a delivered value, a `set`, an `append`, or a `data` operation at the bound path or above it counts as a write even when the value is the same. So `set` with an empty value clears a form after it was sent.
+
+While a node is degraded, its value is kept but hidden, and `setInput`, `clearInput` and `resolveConflict` return `false`.
 
 Removal, replacement, another component, a snapshot and a new epoch keep the user's value. It returns when a component that owns the same property returns under the same id. An action can send
 it while the control is away, so earlier steps of a workflow stay part of the request. A value that was typed into a password field never enters a checkpoint, the trace or a stored action.
@@ -167,11 +171,14 @@ not an event, not a restore, not a new subscriber.
 | `unknown` | any result, also a late one | refused, `outcome_unknown`; with `resend: "same-id"` it sends again |
 
 - A result comes from the return value of `onAction`, from `settleAction`, or from a `surface.action` event. When `onAction` throws or rejects, the action is `failed`.
-- `retryAction(id)` sends a failed, rejected or unknown action again with its first arguments.
+- `retryAction(id)` sends a failed, rejected or unknown action again with its first arguments. The `signal` of the earlier attempt aborts then, and also on `close` and `dispose`.
 - The id is made from the surface, epoch, node, name and arguments, or from `action.key` instead of the arguments. The same intent has the same id after a double click, a reconnect, a reload and even a lost ledger.
   Another argument is another intent. A key with other arguments gives `key_conflict`.
 - `repeat: true` lets a button send the same intent more than once. A control that sends its `action` on change repeats by default.
 - When an argument comes from a password field and there is no `key`, the id holds a secret of the session, so that nobody can guess the password from it. After a restore such a request counts as sent until its result is known.
+- A checkpoint without the arguments of an action (a password, or `inputs: false`) cannot send them again by itself. After the user typed the values again, `retryAction` sends them when the id
+  proves that they are the same. Two cases have no such proof. With a password and no `key`, the present values go out under the first id, and never with an empty password. With a `key`, nothing goes out:
+  `retryAction` gives `invalid_input`, `act` gives `key_conflict`. Settle the action with the result that the service knows, or let the producer send a new `key`.
 - A button works when the surface is `completed`, or at once with `liveAction: true`. A protocol 1 button without `action` sends its own node id as the name.
 
 The id is a short hash, not a signature.
@@ -189,7 +196,7 @@ Listeners, `onAction`, `onSnapshotNeeded` and `onTrace` may call the session. Th
 
 ## Checkpoint, upgrade and rollback
 
-`session.checkpoint()` returns plain JSON with every surface, the user's values and the ledger. `restore(checkpoint)` checks it like an event and restores all of it or nothing. Pending actions become `unknown`.
+`session.checkpoint()` returns plain JSON with every surface, the user's values and the ledger. `restore(checkpoint)` checks it like an event, with the limits of this session, and restores all of it or nothing. Pending actions become `unknown`.
 Held events are not part of it: after a reconnect the producer sends them again, or a snapshot. `checkpoint({ inputs: false })` leaves out all user values and arguments.
 
 - Save the checkpoint inside `onAction` before you send. The record is already `pending`, so a crash cannot make a second request with a new id.
@@ -203,7 +210,7 @@ if (state.status === "completed") session.receive({ type: "surface.completed", d
 for (const [id, value] of drafts) session.surface(state.id).setInput(id, value)
 ```
 
-**Back to protocol 1.** `toFlatState(view)` returns `{ state, omitted }`. `state` has at most 128 items of 4,096 characters and passes `apply`. `omitted` names every visible node that does not fit.
+**Back to protocol 1.** `toFlatState(view)` returns `{ state, omitted }`. `state` has at most 128 items of 4,096 characters, fits in one event of 512 KiB, and passes `apply`. `omitted` names every visible node that does not fit.
 `view.inputs()` has the drafts. Actions with arguments, nesting and data have no form in protocol 1.
 
 ## Limits

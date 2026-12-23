@@ -38,6 +38,7 @@ export declare class Fault {
     constructor(code: SurfaceCode, message: string);
 }
 export declare const fail: (code: SurfaceCode, message: string) => never;
+export declare const MAX_MESSAGE = 4096;
 export declare const isRecord: (value: unknown) => value is Record<string, unknown>;
 /** `__proto__` is an ordinary own key here. A plain assignment would change the prototype. */
 export declare function put(target: object, key: string, value: unknown): void;
@@ -54,6 +55,9 @@ export declare function parsePointer(pointer: string): string[] | null;
 /** An existing position, or -1. */
 export declare function arrayIndex(key: string, length: number): number;
 export declare function lookup(data: Json | undefined, pointer: string): Json | undefined;
+export declare const isWhole: (value: unknown) => value is number;
+/** Error codes and attribution: identifiers, never sentences. */
+export declare const isTag: (value: unknown) => value is string;
 /** A private copy of plain JSON. Nothing the caller does later can change it. */
 export declare function detach(raw: unknown, maxBytes: number, maxDepth: number): {
     value: unknown;

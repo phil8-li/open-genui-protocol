@@ -285,6 +285,44 @@ test("onTrace and onSnapshotNeeded may call the session, and the changes still a
   assert.deepEqual([session.surface("s").getNode("p").props.text, session.surface("s").info().waiting], ["again", "no"])
 })
 
+test("a listener that delivers a held event itself leaves nothing behind", () => {
+  const { session, clock, requests, view } = open([text("p", "0")]), set = (i, value) => s.update(i, { op: "set", nodeId: "p", props: { text: value } })
+  session.receive(set(1, "2"))
+  session.subscribe(({ revision }) => { if (revision === 1) session.receive(set(1, "2 again")) })
+  session.receive(set(0, "1"))
+  assert.deepEqual([view.info().revision, view.info().waiting, view.getNode("p").props.text, clock.pending()], [2, "no", "2 again", 0])
+  clock.advance(10_000)
+  assert.equal(session.receive(set(2, "3")).revision, 3)
+  assert.deepEqual([requests.length, view.info().waiting], [0, "no"])
+})
+
+test("after a close from onTrace nothing more is reported or asked for that surface", () => {
+  const unreadable = { type: "surface.updated", data: { surfaceId: "s", baseRevision: 0, nextRevision: 9, patch: [{ op: "remove", nodeId: "p" }] } }
+  for (const [event, code] of [[unreadable, "invalid_event"], [s.update(0, { op: "remove", nodeId: "none" }), "unknown_node"]]) {
+    const { session, changes, requests, clock } = open([text("p")], { onTrace: (entry) => { if (entry.code === code) session.close("s") } })
+    assert.equal(session.receive(event).code, code)
+    assert.deepEqual([changes.at(-1).cause, changes.filter(({ cause }) => cause === "closed").length, requests.length, session.surfaceIds(), clock.pending()], ["closed", 1, 0, [], 0])
+  }
+})
+
+test("a restore opens every surface before a listener hears of the first one, in order", () => {
+  const field = { id: "f", type: "field", label: "F" }, first = open([field])
+  first.session.receive(stream("t").start([field]))
+  const { session, changes, clock } = open(undefined)
+  // This event came before the restore and waits for it.
+  session.receive(stream("t").update(0, { op: "set", nodeId: "f", props: { label: "G" } }))
+  session.subscribe(({ surfaceId, cause }) => { if (surfaceId === "s" && cause === "opened") assert.equal(session.surface("t").setInput("f", "early"), true) })
+  assert.equal(session.restore(first.session.checkpoint()).ok, true)
+  assert.deepEqual(changes.map(({ surfaceId, cause }) => `${surfaceId} ${cause}`), ["s opened", "t opened", "t input", "t event"])
+  assert.deepEqual([session.surface("t").info().revision, session.surface("t").getNode("f").input.value, clock.pending()], [1, "early", 0])
+
+  // A listener that closes a surface of the restore ends it.
+  const other = open(undefined)
+  other.session.subscribe(({ surfaceId, cause }) => { if (surfaceId === "s" && cause === "opened") other.session.close("t") })
+  other.session.restore(first.session.checkpoint())
+  assert.deepEqual([other.session.surfaceIds(), other.changes.map(({ surfaceId, cause }) => `${surfaceId} ${cause}`)], [["s"], ["s opened", "t opened", "t closed"]])
+})
+
 test("an unreadable start leaves a healthy surface alone", () => {
   const { session, view, requests } = open([text("p")])
   assert.equal(session.receive({ type: "surface.started", data: { surfaceId: "s", revision: 0, root: {} } }).code, "invalid_event")
