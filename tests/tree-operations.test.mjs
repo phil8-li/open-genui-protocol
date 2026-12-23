@@ -549,9 +549,18 @@ test("G6/G7/G14: 10,000 random operations of all six kinds and reset match naive
       } else if (nodes.length) {
         const chosen = nodes[pick(nodes.length)]
         const info = find(draft, chosen.id)
-        const replacement = chosen.children
-          ? makeGroup(chosen.id, chosen.children.slice(0, Math.min(chosen.children.length, 6)).map((c) => structuredClone(c)))
-          : makeLeaf(chosen.id)
+        let replacement
+        if (chosen.children) {
+          replacement = makeGroup(chosen.id, chosen.children.slice(0, Math.min(chosen.children.length, 6)).map((c) => structuredClone(c)))
+          const nestedBoxes = [replacement, ...collect(replacement).filter((n) => n.children)]
+          const box = nestedBoxes[pick(nestedBoxes.length)]
+          if (next() < 0.5 && box.children.length > 1) box.children.reverse()
+          else if (collect(draft).length < 180 && find(draft, chosen.id).depth + subtreeHeight(replacement) < 13) {
+            box.children.splice(pick(box.children.length + 1), 0, makeLeaf(`nr${serial++}`))
+          }
+        } else {
+          replacement = makeLeaf(chosen.id)
+        }
         op = { op: "replace", nodeId: chosen.id, node: structuredClone(replacement) }
         info.parent.children[info.index] = replacement
       } else continue
@@ -569,4 +578,106 @@ test("G6/G7/G14: 10,000 random operations of all six kinds and reset match naive
   }
   assert.ok(opsDone >= 10_000)
   assert.ok(commits > 2000)
+})
+
+test("G6: changes() reports nested inserts, reorders, and reparented subtrees below replaced or inserted containers", () => {
+  const base = () => ({ id: "r", children: [group("page", "P", group("list", "L", leaf("a"), leaf("b")))] })
+  for (const ops of [
+    [{ op: "replace", nodeId: "page", node: group("page", "P", group("list", "L", leaf("a"), leaf("b"), leaf("new"))) }],
+    [{ op: "replace", nodeId: "page", node: group("page", "P", group("list", "L", leaf("b"), leaf("a"))) }],
+    [{ op: "remove", nodeId: "list" }, { op: "insert", parentId: "page", index: 0, node: group("box", "B", group("list", "L", leaf("b"), leaf("a"), leaf("new"))) }],
+    [{ op: "remove", nodeId: "page" }, { op: "insert", parentId: "r", index: 0, node: group("page", "P", group("list", "L", leaf("a"), leaf("b"), leaf("new"))) }],
+  ]) {
+    const s = createTreeSession(base())
+    const model = makePlainListModel(s.snapshot())
+    const snap = s.apply(ops)
+    assert.ok(snap)
+    applyChangesToModel(model, s.changes(), snap)
+  }
+})
+
+test("deepEqual handles shared DAG payloads linearly, distinguishes sparse array holes, and ignores key order", () => {
+  // 24-level shared DAG completes in well under 1 s instead of exponential time.
+  const makeDag = () => {
+    let meta = { v: 1 }
+    for (let i = 0; i < 24; i++) meta = { left: meta, right: meta }
+    return { id: "a", type: "chart", meta }
+  }
+  const dagSession = createTreeSession({ id: "r", children: [makeDag()] })
+  const t0 = performance.now()
+  assert.ok(dagSession.apply([{ op: "replace", nodeId: "a", node: makeDag() }]))
+  assert.ok(performance.now() - t0 < 500, "shared DAG replace took too long")
+
+  // Sparse arrays are not equal to dense arrays of the same length.
+  for (const mode of ["replace", "reset"]) {
+    const s = createTreeSession({ id: "r", children: [group("g", "G", { id: "t", type: "table", rows: new Array(3) })] })
+    const next = group("g", "G", { id: "t", type: "table", rows: [1, 2, 3] })
+    assert.ok(mode === "reset" ? s.reset({ id: "r", children: [next] }) : s.apply([{ op: "replace", nodeId: "g", node: next }]))
+    assert.deepEqual(s.getNode("t").rows, [1, 2, 3])
+  }
+
+  // Key-order-independent reset, no-op set/append, and equal empty-group replace keep object identity and empty updated.
+  const eq = createTreeSession({ id: "r", children: [group("g", "T", leaf("a", "x"))] })
+  assert.ok(eq.apply([{ op: "set", nodeId: "a", props: { tone: "info" } }, { op: "set", nodeId: "g", props: { layout: "row" } }]))
+  const aBefore = eq.getNode("a"), gBefore = eq.getNode("g")
+  assert.ok(eq.reset({ id: "r", children: [{ id: "g", type: "group", title: "T", layout: "row", children: [{ id: "a", type: "text", tone: "info", text: "x" }] }] }))
+  assert.equal(eq.getNode("a"), aBefore)
+  assert.equal(eq.getNode("g"), gBefore)
+  assert.deepEqual(eq.changes().updated, [])
+
+  assert.ok(eq.apply([{ op: "set", nodeId: "a", props: { text: "x" } }]))
+  assert.equal(eq.getNode("a"), aBefore)
+  assert.deepEqual(eq.changes().updated, [])
+
+  assert.ok(eq.apply([{ op: "append", nodeId: "a", text: "" }]))
+  assert.equal(eq.getNode("a"), aBefore)
+  assert.deepEqual(eq.changes().updated, [])
+
+  const empty = createTreeSession({ id: "r", children: [{ id: "g", type: "group", children: [] }] })
+  const emptyBefore = empty.getNode("g")
+  assert.ok(empty.apply([{ op: "replace", nodeId: "g", node: { id: "g", type: "group", children: [] } }]))
+  assert.equal(empty.getNode("g"), emptyBefore)
+  assert.deepEqual(empty.changes().updated, [])
+})
+
+test("G8: 256 depth-changing moves of a wide group stay fast and maintain exact descendant depths", () => {
+  const rows = Array.from({ length: 2000 }, (_, i) => leaf(`n${i}`, "t"))
+  const s = createTreeSession({
+    id: "r",
+    children: [group("big", "Big", ...rows), group("x", "X", group("y", "Y"))],
+  }, { maxDepth: 4 })
+  const ops = Array.from({ length: 256 }, (_, i) => ({ op: "move", nodeId: "big", parentId: i % 2 ? "r" : "y" }))
+  const t0 = performance.now()
+  assert.ok(s.apply(ops))
+  assert.ok(performance.now() - t0 < 200, "256 wide moves should not walk the subtree per op")
+
+  // Move big to y (depth 3, children at depth 4) and verify depth limit still rejects depth 5 insert inside moved subtree.
+  assert.ok(s.apply([
+    { op: "move", nodeId: "big", parentId: "y" },
+    { op: "insert", parentId: "big", index: 0, node: group("sub", "S") },
+  ]))
+  assert.equal(s.apply([{ op: "insert", parentId: "sub", index: 0, node: leaf("too-deep") }]), null)
+  assert.equal(s.stats().lastRejectionCategory, "max_depth")
+
+  // Move big to y, insert child, then move big back to r in one batch: inserted child must end at depth 2 (not 4).
+  assert.ok(s.apply([{ op: "move", nodeId: "big", parentId: "r" }]))
+  assert.ok(s.apply([
+    { op: "move", nodeId: "big", parentId: "y" },
+    { op: "insert", parentId: "big", index: 0, node: group("sub2", "S2") },
+    { op: "move", nodeId: "big", parentId: "r" },
+  ]))
+  assert.ok(s.apply([{ op: "insert", parentId: "sub2", index: 0, node: group("sub3", "S3", leaf("ok-depth4")) }]))
+})
+
+test("reentrant getter touching another session does not corrupt leaf fast-path tracking", () => {
+  const other = createTreeSession({ id: "o", children: [leaf("k", "v")] })
+  const s = createTreeSession({ id: "r", children: [group("g", "T", leaf("a", "t"))] })
+  const node = {
+    id: "a", type: "text", tone: "danger",
+    get text() { other.apply([{ op: "replace", nodeId: "k", node: leaf("k", "q") }]); return "x" },
+  }
+  assert.ok(s.apply([{ op: "replace", nodeId: "a", node }]))
+  assert.equal(s.getNode("a").tone, "danger")
+  assert.ok(s.reset({ id: "r", children: [group("g", "T", leaf("a", "x"))] }))
+  assert.equal("tone" in s.getNode("a"), false)
 })

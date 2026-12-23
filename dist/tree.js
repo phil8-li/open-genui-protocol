@@ -5,10 +5,11 @@ const isRec = (v) => Boolean(v && typeof v === "object" && !Array.isArray(v));
 const isId = (v) => typeof v === "string" && v.length > 0;
 const isRoot = (r) => isRec(r) && isId(r.id) && Array.isArray(r.children);
 const isRes = (k) => k === "id" || k === "type" || k === "children";
+// Node references are immutable and parent links are IDs, so copying a parent never retargets children.
 const validNode = (n, rid) => isRec(n) && isId(n.id) && n.id !== rid && isId(n.type) && (n.children === undefined || Array.isArray(n.children));
-const seal = (n) => { if (n.children && !Object.isFrozen(n.children))
-    Object.freeze(n.children); if (!Object.isFrozen(n))
-    Object.freeze(n); };
+// Seal descendants before exposing a parent to a schema hook.
+const seal = (n) => { if (n.children)
+    Object.freeze(n.children); Object.freeze(n); };
 const accepted = (n, o) => { try {
     return !!o.validateNode(n);
 }
@@ -22,6 +23,7 @@ function resolveOptions(o) {
         Number.isSafeInteger(maxPatches) && maxPatches >= 0 && (validateNode === undefined || typeof validateNode === "function")
         ? { maxDepth, maxNodes, maxPatches, validateNode } : null;
 }
+// Traverse only own slots of a plain array; never delegate to a caller iterator.
 function childCount(c) {
     if (!Array.isArray(c) || Object.getPrototypeOf(c) !== Array.prototype || Object.hasOwn(c, Symbol.iterator))
         return -1;
@@ -55,6 +57,8 @@ export function nodeMap(root, options) {
         return null;
     }
 }
+// Inspect only the structuredClone output so getters run once. Reject SharedArrayBuffer
+// and, for immutable stores, non-plain prototypes with mutable internal slots.
 function preparePayload(value, immutable) {
     const canShare = typeof SharedArrayBuffer !== "undefined";
     if (!immutable && !canShare)
@@ -115,13 +119,14 @@ function setProp(t, k, v) {
     else
         t[k] = v;
 }
+// Shallow-copy own enumerable string keys (never invoking symbol getters). Track
+// whether the node took the 3-key {id, type, text} string fast path; always set
+// lastFast after all getters finish so reentrant sessions cannot corrupt it.
 let lastFast = false;
 function detach(src, imm) {
-    lastFast = false;
     const keys = Object.keys(src);
     if (keys.length === 3 && keys[2] === "text") {
-        const f = src;
-        const std = keys[0] === "id" && keys[1] === "type";
+        const f = src, std = keys[0] === "id" && keys[1] === "type";
         const item = std ? { id: f.id, type: f.type, text: f.text }
             : keys[0] === "type" && keys[1] === "id" ? { type: f.type, id: f.id, text: f.text } : undefined;
         if (item) {
@@ -137,8 +142,10 @@ function detach(src, imm) {
         const k = keys[i], v = src[k];
         setProp(copy, k, k === "children" ? v : detachValue(v, imm));
     }
+    lastFast = false;
     return copy;
 }
+// Admit one frame per open parent; partial nodes stay inside the fresh index or overlay.
 function admitChildren(container, depth, rootId, rem, o, imm, register) {
     const stack = [];
     const push = (box, d) => {
@@ -179,29 +186,81 @@ function admitChildren(container, depth, rootId, rem, o, imm, register) {
             return err;
     }
 }
-function deepEqual(a, b, skipKids = false, depth = 0) {
+function deepEqual(a, b, skipKids = false, depth = 0, seen) {
     if (Object.is(a, b))
         return true;
     if (!a || !b || typeof a !== "object" || typeof b !== "object" || depth > 64)
         return false;
-    if (Array.isArray(a) || Array.isArray(b)) {
-        return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => deepEqual(v, b[i], false, depth + 1));
+    if (seen) {
+        const h = seen.get(a);
+        if (h === b || (h instanceof Set && h.has(b)))
+            return true;
     }
-    if (Object.getPrototypeOf(a) !== Object.prototype || Object.getPrototypeOf(b) !== Object.prototype)
-        return false;
-    const ra = a, rb = b, ka = Object.keys(ra), kb = Object.keys(rb);
-    if (ka.length !== kb.length)
-        return false;
-    for (let i = 0; i < ka.length; i++) {
-        const k = ka[i];
-        if (k !== kb[i] || ((!skipKids || k !== "children") && !deepEqual(ra[k], rb[k], false, depth + 1)))
+    let memo = seen;
+    if (Array.isArray(a) || Array.isArray(b)) {
+        if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length)
             return false;
+        for (let i = 0; i < a.length; i++) {
+            const ha = Object.hasOwn(a, i);
+            if (ha !== Object.hasOwn(b, i))
+                return false;
+            if (ha) {
+                const va = a[i], vb = b[i];
+                if (!Object.is(va, vb)) {
+                    if (va && typeof va === "object")
+                        memo ??= new Map();
+                    if (!deepEqual(va, vb, false, depth + 1, memo))
+                        return false;
+                }
+            }
+        }
+    }
+    else {
+        if (Object.getPrototypeOf(a) !== Object.prototype || Object.getPrototypeOf(b) !== Object.prototype)
+            return false;
+        const ra = a, rb = b, ka = Object.keys(ra), kb = Object.keys(rb);
+        if (ka.length !== kb.length)
+            return false;
+        for (let i = 0; i < ka.length; i++) {
+            const k = ka[i];
+            if (k !== kb[i] && !Object.prototype.propertyIsEnumerable.call(rb, k))
+                return false;
+            if (skipKids && k === "children")
+                continue;
+            const va = ra[k], vb = rb[k];
+            if (!Object.is(va, vb)) {
+                if (va && typeof va === "object")
+                    memo ??= new Map();
+                if (!deepEqual(va, vb, false, depth + 1, memo))
+                    return false;
+            }
+        }
+    }
+    if (seen) {
+        const h = seen.get(a);
+        if (h === undefined)
+            seen.set(a, b);
+        else if (h instanceof Set)
+            h.add(b);
+        else if (h !== b)
+            seen.set(a, new Set([h, b]));
     }
     return true;
 }
-const nodesEqual = (a, b, fast = false) => a === b || (fast ? a.type === b.type && a.text === b.text
+const sameKeyOrder = (a, b) => {
+    const ka = Object.keys(a), kb = Object.keys(b);
+    if (ka.length !== kb.length)
+        return false;
+    for (let i = 0; i < ka.length; i++)
+        if (ka[i] !== kb[i])
+            return false;
+    return true;
+};
+const nodesEqual = (a, b, fast = false) => a === b || (fast ? a.id === b.id && a.type === b.type && a.text === b.text
     : a.id === b.id && a.type === b.type && !a.children === !b.children &&
         (!a.children || (a.children.length === b.children.length && a.children.every((c, i) => c === b.children[i]))) && deepEqual(a, b, true));
+// Emit placed IDs for one container in reverse list order, keeping the longest
+// increasing subsequence of old siblings stationary.
 function diffPlaced(pid, kids, old, rid, out) {
     const isNew = pid !== rid && !old.has(pid);
     let last = -1, ord = true, same = !isNew;
@@ -249,6 +308,7 @@ function diffPlaced(pid, kids, old, rid, out) {
             out.push(id);
     }
 }
+// Recycle empty slot maps across linear writable patchTree chains only; consume before reading input.
 const spareSlots = new WeakMap();
 function initialize(root, o, imm) {
     if (!isRoot(root))
@@ -301,6 +361,7 @@ function initialize(root, o, imm) {
 const resync = (c) => c === "max_patches" || c === "max_nodes" || c === "max_depth" ? "limit_exceeded"
     : c === "validation_failed" ? "schema_violation"
         : c === "invalid_input" || c === "uncloneable_payload" ? "invalid_patch" : c;
+// Indexed copies stay fast on frozen dense arrays where Array#slice can fall off the fast path.
 function copyArray(s) { const r = new Array(s.length); for (let i = 0; i < s.length; i++)
     r[i] = s[i]; return r; }
 function copySplice(s, idx, n) {
@@ -322,12 +383,52 @@ const EMPTY_IDS = Object.freeze([]);
 const EMPTY_CHANGES = Object.freeze({ placed: EMPTY_IDS, removed: EMPTY_IDS, updated: EMPTY_IDS });
 const freezeList = (a) => (a?.length ? Object.freeze(a) : EMPTY_IDS);
 const packChanges = (p, r, u) => !p?.length && !r?.length && !u?.length ? EMPTY_CHANGES : Object.freeze({ placed: freezeList(p), removed: freezeList(r), updated: freezeList(u) });
-function replaceLeaf(store, target, next, o, track) {
-    const fast = lastFast;
+// Single-op fast path for replacing a leaf or empty container. Keeps the old object
+// when content and key order match, and validates the staged path before mutating the index.
+function replaceLeaf(store, target, next, fast, o, track) {
     if (next.children)
         next.children = [];
-    const same = track && !target.node.children && !next.children && nodesEqual(target.node, next, Boolean(fast && target.fast));
-    const path = new Array(target.depth), { root, index, immutable } = store;
+    const bothFast = Boolean(fast && target.fast);
+    const same = nodesEqual(target.node, next, bothFast);
+    if (same && (bothFast || sameKeyOrder(target.node, next))) {
+        if (o.validateNode) {
+            if (!accepted(target.node, o))
+                return "validation_failed";
+            for (let e = target; e; e = e.parent === store.root.id ? undefined : store.index.get(e.parent)) {
+                if (!accepted(e.node, o))
+                    return "validation_failed";
+            }
+        }
+        return { changedEntries: target.depth, changedNodes: 1, changes: EMPTY_CHANGES, kind: 0 };
+    }
+    const { root, index, immutable } = store;
+    if (!o.validateNode && target.depth <= 2) {
+        if (immutable)
+            seal(next);
+        let top = next, up, upNode;
+        if (target.depth === 2) {
+            up = index.get(target.parent);
+            const gk = copyArray(up.node.children);
+            gk[target.index] = next;
+            top = upNode = { ...up.node, children: gk };
+            if (immutable)
+                seal(upNode);
+        }
+        const rk = copyArray(root.children);
+        rk[(up ?? target).index] = top;
+        const snap = { ...root, children: rk };
+        if (immutable) {
+            Object.freeze(rk);
+            Object.freeze(snap);
+        }
+        target.node = next;
+        target.fast = fast;
+        if (up)
+            up.node = upNode;
+        store.root = snap;
+        return { changedEntries: target.depth, changedNodes: 1, changes: same || !track ? EMPTY_CHANGES : target.node.id, kind: same || !track ? 0 : 1 };
+    }
+    const path = new Array(target.depth);
     let e = target;
     for (let i = 0;; i++) {
         if (immutable || o.validateNode)
@@ -360,18 +461,95 @@ function replaceLeaf(store, target, next, o, track) {
             slot.fast = fast;
     }
     store.root = snap;
-    return { changedEntries: path.length, changedNodes: 1, changes: same ? EMPTY_CHANGES : target.node.id };
+    return { changedEntries: path.length, changedNodes: 1, changes: same || !track ? EMPTY_CHANGES : target.node.id, kind: same || !track ? 0 : 1 };
 }
+// Single-op fast path for inserting a leaf or removing a leaf/empty container without validators.
+// Avoids Overlay/Map/Set allocations and reindexes shifted siblings in one tight pass.
+function spliceOne(store, pid, pe, sibs, idx, next, fast, removedId, d0, o, track) {
+    const { root, index, immutable } = store;
+    if (next) {
+        if (index.has(next.id))
+            return "duplicate_id";
+        if (index.size >= o.maxNodes)
+            return "max_nodes";
+        if (immutable)
+            seal(next);
+    }
+    const kids = copySplice(sibs, idx, next);
+    let snap, path;
+    if (pid === root.id) {
+        snap = { ...root, children: kids };
+        if (immutable) {
+            Object.freeze(kids);
+            Object.freeze(snap);
+        }
+    }
+    else if (pe.parent === root.id) {
+        const cur = { ...pe.node, children: kids };
+        if (immutable)
+            seal(cur);
+        const rk = copyArray(root.children);
+        rk[pe.index] = cur;
+        snap = { ...root, children: rk };
+        if (immutable) {
+            Object.freeze(rk);
+            Object.freeze(snap);
+        }
+        pe.node = cur;
+        path = undefined;
+    }
+    else {
+        path = new Array(pe.depth);
+        let cur = { ...pe.node, children: kids }, e = pe;
+        for (let i = 0;; i++) {
+            if (immutable)
+                seal(cur);
+            path[i] = cur;
+            if (e.parent === root.id)
+                break;
+            const up = index.get(e.parent), pk = copyArray(up.node.children);
+            pk[e.index] = cur;
+            cur = { ...up.node, children: pk };
+            e = up;
+        }
+        const rk = copyArray(root.children);
+        rk[e.index] = cur;
+        snap = { ...root, children: rk };
+        if (immutable) {
+            Object.freeze(rk);
+            Object.freeze(snap);
+        }
+    }
+    if (next)
+        index.set(next.id, { node: next, parent: pid, index: idx, depth: d0, fast });
+    else
+        index.delete(removedId);
+    if (path)
+        for (let i = 0; i < path.length; i++)
+            index.get(path[i].id).node = path[i];
+    const start = idx + (next ? 1 : 0);
+    for (let i = start; i < kids.length; i++)
+        index.get(kids[i].id).index = i;
+    store.root = snap;
+    return {
+        changedEntries: 1 + (pid === root.id ? 0 : path ? path.length : 1) + (kids.length - start), changedNodes: 1,
+        changes: track ? (next ? next.id : removedId) : EMPTY_CHANGES, kind: track ? (next ? 2 : 3) : 0,
+    };
+}
+// Transaction overlay: owns at most one mutable copy per touched parent list,
+// defers sibling reindexing and moved-subtree depth fixes until commit.
 class Overlay {
     idx;
     root;
     ch = new Map();
     hit = new Set();
     lists = new Map();
-    dfix;
+    droots;
+    ub;
     pl;
     upd;
-    nulls = 0;
+    hasRem = false;
+    reused = 0;
     size;
     constructor(idx, root) {
         this.idx = idx;
@@ -379,15 +557,18 @@ class Overlay {
         this.size = idx.size;
     }
     get(id) { const e = this.ch.get(id); return e === undefined ? this.idx.get(id) : e; }
-    depth(id) { return id === this.root.id ? 0 : this.ch.get(id)?.depth ?? this.dfix?.get(id) ?? this.idx.get(id).depth; }
-    kids(id, n) { return this.lists.get(id)?.list ?? n.children; }
-    set(id, e) {
-        const p = this.ch.get(id);
-        if (p !== e)
-            this.nulls += (e === null ? 1 : 0) - (p === null ? 1 : 0);
-        this.ch.set(id, e);
-        this.dfix?.delete(id);
+    depth(id) {
+        if (id === this.root.id)
+            return 0;
+        if (!this.droots)
+            return this.ch.get(id)?.depth ?? this.idx.get(id).depth;
+        let d = 0;
+        for (let c = id; c !== this.root.id; c = this.get(c).parent)
+            d++;
+        return d;
     }
+    kids(id, n) { return this.lists.get(id)?.list ?? n.children; }
+    set(id, e) { this.ch.set(id, e); }
     box(id) { return id === this.root.id ? this.root : this.get(id)?.node; }
     own(pid, pre) {
         let o = this.lists.get(pid);
@@ -395,6 +576,7 @@ class Overlay {
             this.lists.set(pid, o = { list: pre ?? copyArray(this.box(pid).children), from: NO_SHIFT });
         return o;
     }
+    // Search outward from the clamped hint; distance is at most the batch splice count.
     loc(pid, e) {
         const l = this.lists.get(pid)?.list;
         if (!l)
@@ -409,6 +591,40 @@ class Overlay {
                 return h - d;
         }
         return -1;
+    }
+    height(id, node, exact = false) {
+        if (!exact) {
+            const u = this.ub?.get(id);
+            if (u !== undefined)
+                return u;
+        }
+        let max = 0;
+        const st = [[node, 0]];
+        while (st.length) {
+            const [n, d] = st.pop(), kids = this.kids(n.id, n);
+            if (kids?.length) {
+                const nd = d + 1;
+                if (nd > max)
+                    max = nd;
+                for (let i = 0; i < kids.length; i++) {
+                    const k = kids[i];
+                    if (k.children || this.lists.has(k.id))
+                        st.push([k, nd]);
+                }
+            }
+        }
+        ;
+        (this.ub ??= new Map()).set(id, max);
+        return max;
+    }
+    bumpUb(pid, h) {
+        if (!this.ub)
+            return;
+        for (let c = pid, d = h; c !== this.root.id; c = this.get(c).parent, d++) {
+            const cur = this.ub.get(c);
+            if (cur !== undefined && cur < d)
+                this.ub.set(c, d);
+        }
     }
     mark(pid, nid) {
         const m = (this.pl ??= new Map()), cur = m.get(pid);
@@ -433,11 +649,13 @@ class Overlay {
         }
     }
     remove(target) {
+        this.hasRem = true;
         const st = [target];
         while (st.length) {
             const n = st.pop(), o = this.lists.get(n.id), kids = o ? o.list : n.children;
-            this.set(n.id, null);
+            this.ch.set(n.id, null);
             this.hit.add(n.id);
+            this.ub?.delete(n.id);
             this.size--;
             if (o)
                 this.lists.delete(n.id);
@@ -497,18 +715,14 @@ function applyMove(p, maxD, track, tx) {
     const di = raw ?? lim, nd = tx.depth(did) + 1;
     if (nd > maxD)
         return "max_depth";
-    const desc = [];
-    if (nd !== tx.depth(id)) {
-        const kids = tx.kids(id, t.node);
-        for (const st = kids ? kids.map((n) => [n, nd + 1]) : []; st.length;) {
-            const [n, d] = st.pop();
-            if (d > maxD)
+    const od = tx.depth(id);
+    let h = -1;
+    if (nd > od) {
+        h = tx.height(id, t.node);
+        if (nd + h > maxD) {
+            h = tx.height(id, t.node, true);
+            if (nd + h > maxD)
                 return "max_depth";
-            desc.push([n.id, d]);
-            const nx = tx.kids(n.id, n);
-            if (nx)
-                for (const k of nx)
-                    st.push([k, d + 1]);
         }
     }
     const oi = tx.loc(opid, t);
@@ -523,14 +737,14 @@ function applyMove(p, maxD, track, tx) {
     tx.hit.add(id);
     if (track)
         tx.mark(did, same ? null : id);
-    if (desc.length) {
-        const f = (tx.dfix ??= new Map());
-        for (const [cid, d] of desc) {
-            const c = tx.ch.get(cid);
-            if (c)
-                c.depth = d;
-            else
-                f.set(cid, d);
+    if (nd !== od)
+        (tx.droots ??= new Set()).add(id);
+    if (tx.ub && !same) {
+        for (let c = did; c !== root.id; c = tx.get(c).parent) {
+            if (tx.ub.has(c)) {
+                tx.bumpUb(did, (h < 0 ? tx.height(id, moved) : h) + 1);
+                break;
+            }
         }
     }
 }
@@ -546,6 +760,7 @@ function collectOld(sk, lists) {
     }
     return m;
 }
+// No writes reach the live index until every operation and schema check passes.
 function transact(store, patches, o, track) {
     if (!Array.isArray(patches))
         return "invalid_input";
@@ -572,6 +787,8 @@ function transact(store, patches, o, track) {
             const u = editProps(p, t.node, immutable);
             if (typeof u === "string")
                 return u;
+            if (deepEqual(t.node, u, true))
+                continue;
             const n = u, pid = t.parent, pos = tx.loc(pid, t);
             if (immutable || val)
                 seal(n);
@@ -616,7 +833,7 @@ function transact(store, patches, o, track) {
         if (typeof idx !== "number" || !Number.isSafeInteger(idx) || idx < 0 || idx > sibs.length)
             return "out_of_range";
         const d0 = (pid === root.id ? 0 : ov ? ov.depth(pid) : pe.depth) + 1;
-        let next;
+        let next, detFast = false;
         if (op !== "remove") {
             if (d0 > o.maxDepth)
                 return "max_depth";
@@ -624,21 +841,30 @@ function transact(store, patches, o, track) {
             if (!isRec(src))
                 return "invalid_input";
             const det = detach(src, immutable);
+            detFast = lastFast;
             if (!validNode(det, root.id))
                 return "invalid_input";
             next = det;
             if (t) {
                 if (det.id !== t.node.id)
                     return "replacement_id_mismatch";
-                if (count === 1 && !t.node.children?.length && (!det.children || childCount(det.children) === 0))
-                    return replaceLeaf(store, t, det, o, track);
+                if (count === 1 && !t.node.children?.length && (!det.children || childCount(det.children) === 0)) {
+                    return replaceLeaf(store, t, det, detFast, o, track);
+                }
+            }
+            else if (count === 1 && !val && !det.children) {
+                return spliceOne(store, pid, pe || undefined, sibs, idx, det, detFast, "", d0, o, track);
             }
         }
+        else if (count === 1 && !val && !t.node.children?.length) {
+            return spliceOne(store, pid, pe || undefined, sibs, idx, undefined, false, t.node.id, d0, o, track);
+        }
         const tx = (ov ??= new Overlay(store.index, root));
-        let sk, oldSub;
+        let sk, oldSub, sameOrder = false;
         if (t && next && t.node.children && next.children) {
             const so = tx.lists.get(t.node.id);
             sk = so ? so.list : t.node.children;
+            sameOrder = !so && store.index.get(t.node.id)?.node === t.node;
             if (sk.length && (so || tx.lists.size))
                 oldSub = collectOld(sk, tx.lists);
         }
@@ -649,23 +875,56 @@ function transact(store, patches, o, track) {
             tx.splice(pid, sibs, idx, last);
         }
         else {
-            const added = [];
-            const reg = (n, p0, j, d) => {
+            const added = [], entries = [];
+            let maxD = d0, direct = 0;
+            const reg = (n, p0, j, d, out) => {
                 if (tx.get(n.id))
                     return "duplicate_id";
                 if (tx.size >= o.maxNodes)
                     return "max_nodes";
+                if (d > maxD)
+                    maxD = d;
                 tx.size++;
-                tx.set(n.id, { node: n, parent: p0, index: j, depth: d, fast: lastFast });
-                tx.hit.add(n.id);
+                const fast = out ? lastFast : detFast;
+                if (out && p0 === next.id) {
+                    if (!sk || j >= sk.length || sk[j].id !== n.id)
+                        sameOrder = false;
+                    direct++;
+                }
+                // Reuse unchanged leaves inline during container replace to avoid entry churn and re-sealing.
+                if (out && sk?.length && !n.children) {
+                    const prev = !oldSub && p0 === next.id && j < sk.length && sk[j].id === n.id ? sk[j] : (oldSub ??= collectOld(sk, tx.lists)).get(n.id);
+                    if (prev) {
+                        const s = store.index.get(n.id);
+                        if (nodesEqual(prev, n, Boolean(fast && s?.fast && s.node === prev))) {
+                            out[j] = prev;
+                            if (last && !val && s && s.node === prev && s.parent === p0 && s.index === j && s.depth === d) {
+                                tx.ch.delete(n.id);
+                                tx.reused++;
+                                return;
+                            }
+                            const e = s && s.node === prev && s.parent === p0 && s.index === j && s.depth === d ? s : { node: prev, parent: p0, index: j, depth: d, fast: s?.fast };
+                            tx.ch.set(n.id, e);
+                            return;
+                        }
+                    }
+                }
+                const e = { node: n, parent: p0, index: j, depth: d, fast };
+                if (tx.ch.get(n.id) !== null)
+                    tx.hit.add(n.id);
+                tx.ch.set(n.id, e);
                 added.push(n);
+                entries.push(e);
             };
             const err = reg(next, pid, idx, d0) ?? admitChildren(next, d0 + 1, root.id, o.maxNodes - tx.size, o, immutable, reg);
             if (err)
                 return err;
+            if (sameOrder && (!sk || direct !== sk.length))
+                sameOrder = false;
+            // Bottom-up reuse for containers (and leaves whose parent was a reused container).
             if (sk?.length)
                 for (let k = added.length - 1; k >= 1; k--) {
-                    const n = added[k], e = tx.ch.get(n.id);
+                    const n = added[k], e = entries[k];
                     const prev = !oldSub && e.parent === next.id && e.index < sk.length && sk[e.index].id === n.id ? sk[e.index] : (oldSub ??= collectOld(sk, tx.lists)).get(n.id);
                     const s = e.fast ? store.index.get(n.id) : undefined;
                     if (!prev || !nodesEqual(prev, n, Boolean(s?.fast && s.node === prev)))
@@ -674,34 +933,38 @@ function transact(store, patches, o, track) {
                     (e.parent === next.id ? next : tx.ch.get(e.parent).node).children[e.index] = prev;
                     added[k] = undefined;
                 }
-            for (const n of added)
-                if (n) {
-                    if (immutable || val)
-                        seal(n);
-                    if (track && store.index.has(n.id))
+            for (let k = 0; k < added.length; k++) {
+                const n = added[k];
+                if (!n)
+                    continue;
+                if (immutable || val)
+                    seal(n);
+                if (track) {
+                    if (store.index.has(n.id))
                         (tx.upd ??= new Set()).add(n.id);
+                    if (n.children && (k > 0 || !sameOrder))
+                        tx.mark(n.id, null);
                 }
+            }
             if (val)
                 for (const n of added)
                     if (n && !accepted(n, o))
                         return "validation_failed";
+            tx.bumpUb(pid, maxD - d0 + 1);
             if (t) {
                 tx.own(pid).list[idx] = next;
-                if (track && (t.node.children || next.children))
+                if (track && t.node.children && !next.children)
                     tx.mark(next.id, null);
             }
             else {
                 tx.splice(pid, sibs, idx, last, next);
-                if (track) {
+                if (track)
                     tx.mark(pid, next.id);
-                    if (store.index.has(next.id) && next.children)
-                        tx.mark(next.id, null);
-                }
             }
         }
     }
     if (!ov || !ov.lists.size)
-        return { changedEntries: 0, changedNodes: 0, changes: EMPTY_CHANGES };
+        return { changedEntries: 0, changedNodes: 0, changes: EMPTY_CHANGES, kind: 0 };
     const tx = ov, reb = [], seen = new Set();
     for (const id of tx.lists.keys())
         for (let c = id; c && c !== root.id && !seen.has(c);) {
@@ -736,7 +999,7 @@ function transact(store, patches, o, track) {
                 return "validation_failed";
     let rem, upd, plan;
     if (track) {
-        if (tx.nulls > 0)
+        if (tx.hasRem)
             for (const [id, e] of tx.ch)
                 if (e === null && store.index.has(id))
                     (rem ??= []).push(id);
@@ -767,18 +1030,55 @@ function transact(store, patches, o, track) {
                 plan.sort((a, b) => a[0] - b[0]);
         }
     }
-    let entries = tx.ch.size;
+    let oldD;
+    if (tx.droots) {
+        oldD = new Map();
+        for (const id of tx.droots) {
+            const e = store.index.get(id);
+            if (e)
+                oldD.set(id, e.depth);
+        }
+    }
+    let entries = tx.ch.size + tx.reused;
     for (const [id, e] of tx.ch)
         if (e)
             store.index.set(id, e);
         else
             store.index.delete(id);
-    if (tx.dfix)
-        for (const [id, d] of tx.dfix) {
+    // Resolve descendant depths of moved roots once at commit, pruning unchanged subtrees.
+    if (tx.droots) {
+        const danc = new Set();
+        for (const pid of tx.lists.keys())
+            for (let c = pid; c !== root.id && !danc.has(c);) {
+                const e = store.index.get(c);
+                if (!e)
+                    break;
+                danc.add(c);
+                c = e.parent;
+            }
+        const st = [];
+        for (const id of tx.droots) {
             const e = store.index.get(id);
-            if (e)
-                e.depth = d;
+            if (!e)
+                continue;
+            let d = 0;
+            for (let c = id; c !== root.id; c = store.index.get(c).parent)
+                d++;
+            const ch = oldD.get(id) !== d;
+            e.depth = d;
+            if ((ch || danc.has(id)) && e.node.children)
+                st.push([e.node, d]);
         }
+        while (st.length) {
+            const [n, d] = st.pop(), kids = n.children, cd = d + 1;
+            for (let i = 0; i < kids.length; i++) {
+                const c = kids[i], ce = store.index.get(c.id), ch = ce.depth !== cd;
+                ce.depth = cd;
+                if ((ch || danc.has(c.id)) && c.children)
+                    st.push([c, cd]);
+            }
+        }
+    }
     for (const [pid, ol] of tx.lists)
         if (pid === root.id || store.index.has(pid)) {
             for (let i = ol.from; i < ol.list.length; i++) {
@@ -798,7 +1098,7 @@ function transact(store, patches, o, track) {
             pl.push(...ids);
         }
     }
-    return { changedEntries: entries, changedNodes: tx.hit.size, changes: track ? packChanges(pl, rem, upd) : undefined };
+    return { changedEntries: entries, changedNodes: tx.hit.size, changes: track ? packChanges(pl, rem, upd) : EMPTY_CHANGES, kind: 0 };
 }
 function resetStore(store, nextRoot, o) {
     if (!isRoot(nextRoot) || nextRoot.id !== store.root.id)
@@ -843,7 +1143,7 @@ function resetStore(store, nextRoot, o) {
             if (!accepted(node, o))
                 return "validation_failed";
     if (same)
-        return { changedEntries: 0, changedNodes: 0, changes: EMPTY_CHANGES };
+        return { changedEntries: 0, changedNodes: 0, changes: EMPTY_CHANGES, kind: 0 };
     const rem = [], upd = [], pl = [];
     for (const id of old.keys())
         if (!next.has(id))
@@ -873,18 +1173,19 @@ function resetStore(store, nextRoot, o) {
     }
     store.root = copy;
     store.index = next;
-    return { changedEntries: entries, changedNodes: log.size, changes: packChanges(pl, rem, upd) };
+    return { changedEntries: entries, changedNodes: log.size, changes: packChanges(pl, rem, upd), kind: 0 };
 }
 export function createTreeSession(root, options) {
     try {
         const o = resolveOptions(options), store = o && initialize(root, o, true);
         if (!o || !store)
             return null;
-        let busy = false, notifying = false, lastChanges = null;
+        let busy = false, notifying = false, lastChanges = null, chKind = 0;
         const rej = {};
         const subs = new Set();
         const st = { commits: 0, rejected: 0, lastChangedEntries: 0, lastChangedNodes: 0, totalChangedNodes: 0,
             lastRejectionCategory: null, lastResyncReason: null };
+        // Snapshot subscribers so unsubscribes take effect immediately and observer throws are isolated.
         const notify = (e) => { Object.freeze(e); for (const s of [...subs])
             if (subs.has(s))
                 try {
@@ -920,7 +1221,8 @@ export function createTreeSession(root, options) {
                 st.lastChangedEntries = r.changedEntries;
                 st.lastChangedNodes = r.changedNodes;
                 st.totalChangedNodes += r.changedNodes;
-                lastChanges = r.changes ?? EMPTY_CHANGES;
+                chKind = r.kind;
+                lastChanges = r.changes;
                 if (subs.size)
                     notify({ type: "commit", snapshot: store.root, changedEntries: r.changedEntries, changedNodes: r.changedNodes, size: store.index.size });
                 return store.root;
@@ -936,7 +1238,15 @@ export function createTreeSession(root, options) {
             get size() { return store.index.size; },
             snapshot: () => store.root,
             getNode: (id) => store.index.get(id)?.node,
-            changes: () => (typeof lastChanges === "string" ? (lastChanges = packChanges(undefined, undefined, [lastChanges])) : lastChanges),
+            changes() {
+                if (chKind) {
+                    const id = lastChanges;
+                    lastChanges = chKind === 1 ? packChanges(undefined, undefined, [id])
+                        : chKind === 2 ? packChanges([id]) : packChanges(undefined, [id]);
+                    chKind = 0;
+                }
+                return lastChanges;
+            },
             stats: () => ({ size: store.index.size, ...st, rejectionsByCategory: { ...rej }, subscriberCount: subs.size }),
             subscribe(listener) { const s = { listener }; subs.add(s); return () => { subs.delete(s); }; },
             apply: (patches) => run(false, patches),
@@ -947,6 +1257,7 @@ export function createTreeSession(root, options) {
         return null;
     }
 }
+// Re-detach a validated writable tree because schema hooks may retain sealed node references.
 function writableCopy(root) {
     const result = detach(root, false), st = [result];
     while (st.length) {
@@ -956,6 +1267,7 @@ function writableCopy(root) {
     }
     return result;
 }
+// Linear stateless chains transfer one index; consume before reading input, rebuild on branch.
 const indexes = new WeakMap();
 export function patchTree(root, patches, options) {
     try {
