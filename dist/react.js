@@ -159,15 +159,19 @@ export function useSurfaceChildren(session, surfaceId, nodeId) {
     const getSnapshot = () => session.surface(surfaceId)?.getChildIds(nodeId) ?? EMPTY_IDS;
     return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
+function DefaultComponent({ node, children }) {
+    const { props, type } = node;
+    const cells = props.cells && typeof props.cells === "object" ? Object.values(props.cells).filter((cell) => cell !== null && typeof cell !== "object").join(", ") : "";
+    const text = [props.text, props.label, props.title, props.summary, cells].find((value) => typeof value === "string" && value) ?? `[${type}]`;
+    return createElement("div", { "data-node-type": type, "data-fallback": "true", hidden: props.hidden === true }, createElement("p", null, text), children);
+}
 const SurfaceNodeView = memo(function SurfaceNodeView({ session, surfaceId, nodeId, components, fallback, }) {
     const node = useSurfaceNode(session, surfaceId, nodeId);
     const childIds = useSurfaceChildren(session, surfaceId, nodeId);
     const view = session.surface(surfaceId);
     if (!node || !view)
         return null;
-    const Comp = Object.hasOwn(components, node.type) ? components[node.type] : fallback;
-    if (!Comp)
-        return null;
+    const Comp = Object.hasOwn(components, node.type) ? components[node.type] : fallback ?? DefaultComponent;
     const children = childIds.length > 0
         ? childIds.map((cid) => createElement(SurfaceNodeView, {
             key: cid,
@@ -187,7 +191,7 @@ export function Surface(props) {
     if (!info)
         return null;
     if (info.missing.length > 0) {
-        return info.fallback ? createElement("p", { "data-surface-fallback": "true" }, info.fallback) : null;
+        return createElement("p", { "data-surface-fallback": "true" }, info.fallback || "Unsupported surface requirements.");
     }
     return createElement(Fragment, null, childIds.map((cid) => createElement(SurfaceNodeView, {
         key: cid,
@@ -196,5 +200,5 @@ export function Surface(props) {
         nodeId: cid,
         components,
         fallback,
-    })));
+    })), info.status === "failed" ? createElement("p", { role: "alert", "data-surface-alert": "true" }, info.error ? `${info.error.code}: ${info.error.message}` : "Surface failed.") : null);
 }

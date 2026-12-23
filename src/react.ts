@@ -220,6 +220,15 @@ type NodeRendererProps = Readonly<{
   fallback?: ComponentType<SurfaceComponentProps>
 }>
 
+/** What a node says when the host has no component for its type. Nothing disappears without a word, and nothing can be pressed. */
+function DefaultComponent({ node, children }: SurfaceComponentProps): ReactElement {
+  const { props, type } = node
+  const cells = props.cells && typeof props.cells === "object" ? Object.values(props.cells).filter((cell) => cell !== null && typeof cell !== "object").join(", ") : ""
+  const text = [props.text, props.label, props.title, props.summary, cells].find((value) => typeof value === "string" && value) ?? `[${type}]`
+  return createElement("div", { "data-node-type": type, "data-fallback": "true", hidden: props.hidden === true },
+    createElement("p", null, text as string), children)
+}
+
 const SurfaceNodeView = memo(function SurfaceNodeView({
   session,
   surfaceId,
@@ -231,8 +240,7 @@ const SurfaceNodeView = memo(function SurfaceNodeView({
   const childIds = useSurfaceChildren(session, surfaceId, nodeId)
   const view = session.surface(surfaceId)
   if (!node || !view) return null
-  const Comp = Object.hasOwn(components, node.type) ? components[node.type] : fallback
-  if (!Comp) return null
+  const Comp = Object.hasOwn(components, node.type) ? components[node.type] : fallback ?? DefaultComponent
   const children =
     childIds.length > 0
       ? childIds.map((cid) =>
@@ -260,7 +268,7 @@ export function Surface(props: {
   const childIds = useSurfaceChildren(session, surfaceId, surfaceId)
   if (!info) return null
   if (info.missing.length > 0) {
-    return info.fallback ? createElement("p", { "data-surface-fallback": "true" }, info.fallback) : null
+    return createElement("p", { "data-surface-fallback": "true" }, info.fallback || "Unsupported surface requirements.")
   }
   return createElement(
     Fragment,
@@ -275,5 +283,7 @@ export function Surface(props: {
         fallback,
       }),
     ),
+    info.status === "failed" ? createElement("p", { role: "alert", "data-surface-alert": "true" },
+      info.error ? `${info.error.code}: ${info.error.message}` : "Surface failed.") : null,
   )
 }
