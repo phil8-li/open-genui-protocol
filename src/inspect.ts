@@ -39,13 +39,8 @@ function redact(v: Json, ctx: Ctx, k = ""): Json {
     const ch = sub(ctx, k)
     return v.map((e) => redact(e, ch))
   }
-  const obj = v as JsonObject, out: Record<string, Json> = {}
-  for (const key of Object.keys(obj)) {
-    const val = obj[key], r = redact(val, isObj(val) ? sub(ctx, key) : ctx, key)
-    if (key === "__proto__") Object.defineProperty(out, key, { value: r, enumerable: true, writable: true, configurable: true })
-    else out[key] = r
-  }
-  return out
+  // fromEntries defines own properties, so a "__proto__" key stays data.
+  return Object.fromEntries(Object.entries(v as JsonObject).map(([key, val]) => [key, redact(val, isObj(val) ? sub(ctx, key) : ctx, key)]))
 }
 
 export function redactEvent(event: Json): Json { return redact(event, "v") }
@@ -77,12 +72,8 @@ export function createRecorder(options?: {
 
 export function replayInto(session: SurfaceSession, recording: Recording, options?: { until?: number }): readonly ReceiveResult[] {
   if (recording?.format !== "open-genui-recording" || recording.version !== 1 || !Array.isArray(recording.events)) return freeze([])
-  const n = Math.min(recording.events.length, cap(options?.until, recording.events.length)), out: ReceiveResult[] = []
-  for (let i = 0; i < n; i++) {
-    const item = recording.events[i]
-    if (isObj(item) && Object.hasOwn(item, "event")) out.push(session.receive(item.event))
-  }
-  return freeze(out)
+  const { events } = recording
+  return freeze(events.slice(0, cap(options?.until, events.length)).flatMap((item) => isObj(item) && Object.hasOwn(item, "event") ? [session.receive(item.event)] : []))
 }
 
 const RESYNC = "; send surface.started.", LIM = " limit; trim or raise."
@@ -136,8 +127,7 @@ export function outline(view: SurfaceView): string {
     const [id, d] = stack.pop()!, n = view.getNode(id)
     if (!n) continue
     const p = n.props
-    let t = ""
-    for (const k of ["text", "label", "title", "summary"]) if (isStr(p[k]) && p[k]) { t = p[k] as string; break }
+    let t = [p.text, p.label, p.title, p.summary].find((v) => isStr(v) && v) as string ?? ""
     if (!t && n.type === "row" && isObj(p.cells)) {
       t = Object.values(p.cells).filter((v) => v != null).map((v) => isStr(v) ? v : JSON.stringify(v)).join(" | ")
     }

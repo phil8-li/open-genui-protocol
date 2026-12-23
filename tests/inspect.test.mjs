@@ -299,3 +299,11 @@ test("outline formats nested nodes, inputs, passwords, actions, degraded nodes, 
   }
   assert.equal(outline(fallbackView), "fallback: Upgrade app.")
 })
+
+test("a \"__proto__\" key in a message stays data in a redacted recording and never becomes a prototype", () => {
+  const event = JSON.parse('{"v":2,"type":"surface.updated","data":{"surfaceId":"s","baseRevision":0,"nextRevision":1,"patch":[{"op":"data","path":"/a","value":{"__proto__":{"secret":"abc"}}}]}}')
+  const { value } = redactEvent(event).data.patch[0]
+  assert.equal(Object.getPrototypeOf(value), Object.prototype)
+  assert.deepEqual(Object.keys(value), ["__proto__"])
+  assert.equal(JSON.stringify(value), '{"__proto__":{"secret":"xxx"}}')
+})
