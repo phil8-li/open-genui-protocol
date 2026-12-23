@@ -8,15 +8,21 @@
  *     [--seed <int>] [--rounds <int>]
  */
 import assert from "node:assert/strict"
-import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs"
-import { dirname, resolve } from "node:path"
+import { execFileSync } from "node:child_process"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { parseArgs } from "node:util"
 import { createSyntheticDom } from "./fixtures/dom.mjs"
 
+const PINNED_BASELINE_COMMIT = "8dcabf9cc7033db8e79965c7196b80437ced0989"
+const REQUIRED_DIST_MODULES = ["index.js", "events.js", "tree.js"]
+const ALL_DIST_FILES = ["index.js", "events.js", "tree.js", "index.d.ts", "events.d.ts", "tree.d.ts"]
+
 const { values: cli } = parseArgs({
   options: {
-    baseline: { type: "string", default: "/tmp/ogp-work/baseline-8dcabf9" },
+    baseline: { type: "string" },
     candidate: { type: "string", default: "." },
     json: { type: "string" },
     seed: { type: "string", default: "42" },
@@ -24,12 +30,60 @@ const { values: cli } = parseArgs({
   },
 })
 
-const baselineDir = resolve(cli.baseline)
 const candidateDir = resolve(cli.candidate)
 const seed = Number.parseInt(cli.seed, 10)
 const rounds = Number.parseInt(cli.rounds, 10)
 assert(Number.isSafeInteger(seed), `Invalid --seed: ${cli.seed}`)
 assert(Number.isSafeInteger(rounds) && rounds >= 1, `Invalid --rounds: ${cli.rounds}`)
+
+function verifyDistFiles(dir, label) {
+  for (const name of REQUIRED_DIST_MODULES) {
+    const filePath = resolve(dir, "dist", name)
+    if (!existsSync(filePath) || !statSync(filePath).isFile()) {
+      throw new Error(`Missing required ${label} artifact: ${filePath}`)
+    }
+  }
+}
+
+function resolveBaseline(explicitDir, repoDir) {
+  if (explicitDir !== undefined) {
+    const dir = resolve(explicitDir)
+    verifyDistFiles(dir, "baseline")
+    return { dir, label: dir, cleanup: () => {} }
+  }
+  const verifiedSha = execFileSync(
+    "git",
+    ["rev-parse", "--verify", `${PINNED_BASELINE_COMMIT}^{commit}`],
+    { cwd: repoDir, encoding: "utf8" },
+  ).trim()
+  assert.equal(
+    verifiedSha,
+    PINNED_BASELINE_COMMIT,
+    `Pinned baseline commit mismatch: expected ${PINNED_BASELINE_COMMIT}, got ${verifiedSha}`,
+  )
+  const tempDir = mkdtempSync(join(tmpdir(), "open-genui-bench-"))
+  try {
+    chmodSync(tempDir, 0o700)
+    const distDir = join(tempDir, "dist")
+    mkdirSync(distDir, { recursive: true, mode: 0o700 })
+    writeFileSync(join(tempDir, "package.json"), '{"type":"module"}\n', { mode: 0o600 })
+    for (const name of ALL_DIST_FILES) {
+      const content = execFileSync("git", ["show", `${PINNED_BASELINE_COMMIT}:dist/${name}`], {
+        cwd: repoDir,
+      })
+      writeFileSync(join(distDir, name), content, { mode: 0o600 })
+    }
+    verifyDistFiles(tempDir, "materialized baseline")
+  } catch (err) {
+    rmSync(tempDir, { recursive: true, force: true })
+    throw err
+  }
+  return {
+    dir: tempDir,
+    label: `git:${PINNED_BASELINE_COMMIT}`,
+    cleanup: () => rmSync(tempDir, { recursive: true, force: true }),
+  }
+}
 
 /** Deterministic 32-bit PRNG (Mulberry32). */
 function mulberry32(initialSeed) {
@@ -175,6 +229,8 @@ function countSubtreeListeners(root) {
   return total
 }
 
+const overallMem = createMemoryTracker()
+
 /**
  * Run an interleaved A/B workload so thermal / OS drift cancels out across rounds:
  * round 0: baseline then candidate
@@ -247,11 +303,14 @@ function runInterleaved({ name, warmup, rounds: totalRounds, runSide, verify }) 
   return out
 }
 
-// Load both checkouts
+// Load both checkouts (verifying required dist/ modules before importing)
+verifyDistFiles(candidateDir, "candidate")
+const baselineHandle = resolveBaseline(cli.baseline, candidateDir)
+try {
+const baselineDir = baselineHandle.dir
 const baseline = await loadPackage(baselineDir)
 const candidate = await loadPackage(candidateDir)
 const pkgs = { baseline, candidate }
-const overallMem = createMemoryTracker()
 
 // ---------- Deterministic Fixtures (Mulberry32) ----------
 const rng = mulberry32(seed)
@@ -434,6 +493,45 @@ const w4 = runInterleaved({
     for (let i = 0; i < flatEvents1000.length; i++) {
       const opStart = nowNs()
       state = api.apply(state, flatEvents1000[i])
+      api.renderKeyed(root, state, options)
+      perOpUs[i] = nsToUs(nowNs() - opStart)
+    }
+    const totalMs = nsToMs(nowNs() - tStart)
+
+    assert.equal(doc.activeElement, input)
+    assert.equal(input.value, "Gate 4291")
+    assert.equal(options.drafts.get("note"), "Gate 4291")
+    assert.equal(root.children[127].textContent, expectedFinalPrice)
+    api.disposeKeyed(root)
+    return { totalMs, perOpUs, finalText: root.children[127].textContent }
+  },
+  verify(b, c) {
+    assert.equal(c.finalText, b.finalText)
+  },
+})
+
+// Workload 4b: 128-item flat surface (focused field + draft), 1,000 single-leaf price updates — apply({ immutable: true }) + renderKeyed
+const w4b = runInterleaved({
+  name: "flat_128_1000_apply_and_renderKeyed_immutable",
+  warmup: fastWarmup,
+  rounds,
+  runSide(side) {
+    const api = pkgs[side].index
+    const { doc, root } = createSyntheticDom()
+    const options = { drafts: new Map() }
+    const applyOpts = { immutable: true }
+    let state = api.apply(undefined, flatStart, applyOpts)
+    api.renderKeyed(root, state, options)
+    const input = root.children[0].children[1]
+    input.focus()
+    input.value = "Gate 4291"
+    input.dispatchEvent("input")
+
+    const perOpUs = new Array(flatEvents1000.length)
+    const tStart = nowNs()
+    for (let i = 0; i < flatEvents1000.length; i++) {
+      const opStart = nowNs()
+      state = api.apply(state, flatEvents1000[i], applyOpts)
       api.renderKeyed(root, state, options)
       perOpUs[i] = nsToUs(nowNs() - opStart)
     }
@@ -865,7 +963,7 @@ const report = {
     arch: process.arch,
     seed,
     rounds,
-    baselineDir,
+    baselineSource: baselineHandle.label,
     candidateDir,
     timestamp: new Date().toISOString(),
     overallMemory: overallMem.result(),
@@ -876,6 +974,7 @@ const report = {
     w2_tree10kImmutableStateless: w2,
     w3_tree10kSession: w3,
     w4_flat128ApplyAndRender: w4,
+    w4b_flat128ApplyAndRenderImmutable: w4b,
     w5_flat128RenderAlone: w5,
     w6_parseSurfaceEvent50k: w6,
     w7_limitsRejectionMatrix: w7,
@@ -900,7 +999,7 @@ function fmtCompare(label, cmp) {
 
 console.log(`=== open-genui-protocol Extended Interleaved A/B Benchmark ===`)
 console.log(`Node ${process.version} | seed=${seed} | rounds=${rounds}`)
-console.log(`Baseline : ${baselineDir}`)
+console.log(`Baseline : ${baselineHandle.label}`)
 console.log(`Candidate: ${candidateDir}`)
 console.log("")
 console.log("Workloads (interleaved A/B rounds):")
@@ -914,6 +1013,8 @@ console.log(fmtCompare("   10k tree createTreeSession (200-op)", w3.totalMs))
 console.log(fmtCompare("   10k tree createTreeSession admission", w3.admissionMs))
 console.log(fmtCompare("4. 128-item apply+renderKeyed (per-op)", w4.perOpUs))
 console.log(fmtCompare("   128-item apply+renderKeyed (1000-op)", w4.totalMs))
+console.log(fmtCompare("4b. 128-item apply+render immutable (per-op)", w4b.perOpUs))
+console.log(fmtCompare("    128-item apply+render immutable (1000-op)", w4b.totalMs))
 console.log(fmtCompare("5. 128-item renderKeyed alone (per-op)", w5.perOpUs))
 console.log(fmtCompare("   128-item renderKeyed alone (1000-op)", w5.totalMs))
 console.log(fmtCompare("6. 50,000 parseSurfaceEvent (total)", w6.totalMs))
@@ -943,4 +1044,7 @@ if (cli.json) {
   mkdirSync(dirname(outPath), { recursive: true })
   writeFileSync(outPath, JSON.stringify(report, null, 2) + "\n", "utf8")
   console.log(`JSON report written to ${outPath}`)
+}
+} finally {
+  baselineHandle.cleanup()
 }

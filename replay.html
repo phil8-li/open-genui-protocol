@@ -179,7 +179,7 @@
       document.querySelector("#unavailable").hidden = false
       throw error
     })
-    const { apply, createDraftScope, renderKeyed, renderText, replay } = runtime
+    const { apply, createDraftScope, renderKeyed, renderText, replay, SurfaceError } = runtime
     const {
       checkoutEvents,
       checkoutFailedEvents,
@@ -187,6 +187,9 @@
       checkoutReorderOptionsEvents,
       checkoutConflictEvents,
     } = fixture
+
+    const DEFAULT_RECONNECT_MSG = 'Click "Verify reconnect from step" to replay from the current snapshot.'
+    const STALE_RECONNECT_MSG = 'Step changed — click "Verify reconnect from step" to re-verify from this snapshot.'
 
     const surfaceEl = document.querySelector("#surface")
     const statusBadge = document.querySelector("#status-badge")
@@ -202,23 +205,30 @@
     const tryFailedBatchBtn = document.querySelector("#try-failed-batch")
 
     const draftScopes = createDraftScope()
-    const observer = typeof runtime.createSurfaceObserver === "function"
-      ? runtime.createSurfaceObserver()
-      : null
 
     let step = 0
     let activeScenario = "checkout"
     let activeEvents = checkoutEvents
-    let activeEventIndices = checkoutEvents.map((_, i) => i)
-    let replayed = replay(activeEvents, observer ? { observer } : undefined)
+    let activeEventIndices = []
+    let activeStepCheckpoints = []
+    let activeTimeline = []
+    let replayed = null
     let previousSnapshot = null
-    let lastRejectionCategory = null
-    let lastResyncReason = null
+    let manualRejection = null
     let lastFallbackNotice = null
-    let lastConflictLog = []
+    let delayedPriceTimer = null
+    let delayedPriceGen = 0
 
     function currentDrafts(surfaceId) {
       return draftScopes.forSurface(surfaceId)
+    }
+
+    function cancelDelayedPrice() {
+      delayedPriceGen += 1
+      if (delayedPriceTimer !== null) {
+        clearTimeout(delayedPriceTimer)
+        delayedPriceTimer = null
+      }
     }
 
     function stripOptionsFallback(events) {
@@ -255,44 +265,178 @@
       })
     }
 
-    function replayConflictFallback(events, initialState) {
+    function replayConflictFallback(events, initialState, initialCheckpoint) {
       const snapshots = []
       const indices = []
-      const conflicts = []
+      const checkpoints = []
+      const timeline = []
       let state = initialState
-      let resyncRequired = false
+      let resyncRequired = Boolean(initialCheckpoint?.resyncRequired)
+      let resyncReason = initialCheckpoint?.resyncReason ?? null
       for (let i = 0; i < events.length; i++) {
         const ev = events[i]
         if (resyncRequired) {
           if (ev.type === "surface.started") {
             state = apply(undefined, ev)
             resyncRequired = false
-            conflicts.push({ index: i, outcome: "resynced", resyncReason: "snapshot_reset" })
+            resyncReason = null
+            timeline.push({
+              eventIndex: i,
+              diag: {
+                eventIndex: i,
+                surfaceId: state.id,
+                eventType: ev.type,
+                outcome: "resynced",
+                revision: state.revision,
+                changedNodes: state.items.length,
+                rejectionCategory: null,
+                resyncReason: "snapshot_reset",
+              },
+            })
             snapshots.push(state)
             indices.push(i)
+            checkpoints.push({ resyncRequired: false, resyncReason: null })
+          } else {
+            timeline.push({
+              eventIndex: i,
+              diag: {
+                eventIndex: i,
+                surfaceId: ev?.data?.surfaceId ?? state?.id ?? null,
+                eventType: ev?.type ?? null,
+                outcome: "dropped",
+                revision: state?.revision ?? null,
+                changedNodes: 0,
+                rejectionCategory: null,
+                resyncReason: null,
+              },
+            })
           }
           continue
         }
         try {
           state = apply(state, ev)
+          timeline.push({
+            eventIndex: i,
+            diag: {
+              eventIndex: i,
+              surfaceId: state.id,
+              eventType: ev.type,
+              outcome: "applied",
+              revision: state.revision,
+              changedNodes: 0,
+              rejectionCategory: null,
+              resyncReason: ev.type === "surface.failed" ? "surface_failed" : null,
+            },
+          })
           snapshots.push(state)
           indices.push(i)
+          checkpoints.push({ resyncRequired: false, resyncReason: null })
         } catch (err) {
           const code = err?.code ?? "invalid_event"
           if (code === "stale_revision" && ev.type === "surface.updated" && state) {
             if (ev.data.nextRevision <= state.revision || ev.data.baseRevision < state.revision) {
-              conflicts.push({ index: i, outcome: "dropped", rejectionCategory: code, resyncReason: "stale_revision" })
+              timeline.push({
+                eventIndex: i,
+                diag: {
+                  eventIndex: i,
+                  surfaceId: ev.data.surfaceId,
+                  eventType: ev.type,
+                  outcome: "dropped",
+                  revision: state.revision,
+                  changedNodes: 0,
+                  rejectionCategory: code,
+                  resyncReason: "stale_revision",
+                },
+              })
               continue
             }
             resyncRequired = true
-            conflicts.push({ index: i, outcome: "resync_required", rejectionCategory: code, resyncReason: "revision_gap" })
+            resyncReason = "revision_gap"
+            timeline.push({
+              eventIndex: i,
+              diag: {
+                eventIndex: i,
+                surfaceId: ev.data.surfaceId,
+                eventType: ev.type,
+                outcome: "resync_required",
+                revision: state.revision,
+                changedNodes: 0,
+                rejectionCategory: code,
+                resyncReason: "revision_gap",
+              },
+            })
             continue
           }
           resyncRequired = true
-          conflicts.push({ index: i, outcome: "resync_required", rejectionCategory: code, resyncReason: code })
+          resyncReason = code
+          timeline.push({
+            eventIndex: i,
+            diag: {
+              eventIndex: i,
+              surfaceId: ev?.data?.surfaceId ?? state?.id ?? null,
+              eventType: ev?.type ?? null,
+              outcome: "resync_required",
+              revision: state?.revision ?? null,
+              changedNodes: 0,
+              rejectionCategory: code,
+              resyncReason: code,
+            },
+          })
         }
       }
-      return { snapshots, final: state, indices, conflicts }
+      return {
+        snapshots,
+        final: state,
+        indices,
+        checkpoints,
+        timeline,
+        checkpoint: { resyncRequired, resyncReason },
+      }
+    }
+
+    function replayWithTimeline(events, extraOptions = {}) {
+      if (typeof runtime.createSurfaceObserver !== "function") {
+        const res = replay(events, extraOptions)
+        const indices = events.map((_, i) => i)
+        const checkpoints = indices.map(() => ({ resyncRequired: false, resyncReason: null }))
+        const timeline = res.snapshots.map((snap, i) => ({
+          eventIndex: i,
+          diag: {
+            eventIndex: i,
+            surfaceId: snap.id,
+            eventType: events[i]?.type ?? null,
+            outcome: "applied",
+            revision: snap.revision,
+            changedNodes: 0,
+            rejectionCategory: null,
+            resyncReason: snap.status === "failed" ? "surface_failed" : null,
+          },
+        }))
+        return { replayed: res, indices, checkpoints, timeline }
+      }
+
+      const replayObserver = runtime.createSurfaceObserver()
+      const timeline = []
+      const indices = []
+      const checkpoints = []
+      let seqCounter = 0
+      const unsub = replayObserver.subscribe((ev) => {
+        if (ev.type !== "apply") return
+        const diag = ev.diagnostic
+        const idx = typeof diag.eventIndex === "number" ? diag.eventIndex : seqCounter
+        seqCounter += 1
+        timeline.push({ eventIndex: idx, diag })
+        if (diag.outcome === "applied" || diag.outcome === "resynced") {
+          indices.push(idx)
+          checkpoints.push({ resyncRequired: false, resyncReason: null })
+        }
+      })
+      try {
+        const res = replay(events, { ...extraOptions, observer: replayObserver })
+        return { replayed: res, indices, checkpoints, timeline }
+      } finally {
+        unsub()
+      }
     }
 
     function computeFallbackDiff(prev, next) {
@@ -319,14 +463,29 @@
     }
 
     function updateObservability(metrics, snapshot) {
-      const stats = observer?.stats?.()
-      const rejectionCategory = lastRejectionCategory ?? stats?.lastRejectionCategory ?? null
-      const resyncReason =
-        lastResyncReason ??
-        stats?.lastResyncReason ??
-        (snapshot.status === "failed" ? "surface_failed" : null)
+      const cutoff = activeEventIndices[step] ?? step
+      const scoped = activeTimeline.filter((entry) => entry.eventIndex <= cutoff)
+      let stepRejectionCategory = null
+      let stepResyncReason = null
+      const stepConflicts = []
+      for (const entry of scoped) {
+        const diag = entry.diag
+        if (diag.rejectionCategory !== null && diag.rejectionCategory !== undefined) {
+          stepRejectionCategory = diag.rejectionCategory
+        }
+        if (diag.resyncReason !== null && diag.resyncReason !== undefined) {
+          stepResyncReason = diag.resyncReason
+        }
+        if (diag.outcome !== "applied") {
+          stepConflicts.push({ eventIndex: entry.eventIndex, ...diag })
+        }
+      }
+      const rejectionCategory = manualRejection ? manualRejection.rejectionCategory : stepRejectionCategory
+      const resyncReason = manualRejection ? manualRejection.resyncReason : stepResyncReason
       const readout = {
         scenario: activeScenario,
+        step,
+        eventIndex: cutoff,
         revision: snapshot.revision,
         status: snapshot.status,
         changedNodes: metrics.changedNodes,
@@ -336,91 +495,91 @@
         resyncReason,
       }
       if (metrics.mode) readout.renderMode = metrics.mode
-      if (lastConflictLog.length) readout.conflicts = lastConflictLog
+      if (stepConflicts.length) readout.conflicts = stepConflicts
       if (lastFallbackNotice) readout.note = lastFallbackNotice
       observabilityOutEl.textContent = JSON.stringify(readout, null, 2)
     }
 
     function loadScenario(name) {
+      cancelDelayedPrice()
       activeScenario = name
-      lastRejectionCategory = null
-      lastResyncReason = null
+      manualRejection = null
       lastFallbackNotice = null
-      lastConflictLog = []
       previousSnapshot = null
-      observer?.reset?.()
+      actionLog.textContent = ""
+      reconnectOutEl.textContent = DEFAULT_RECONNECT_MSG
 
       if (name === "checkout") {
         failureToggle.checked = false
         activeEvents = checkoutEvents
-        activeEventIndices = activeEvents.map((_, i) => i)
-        replayed = replay(activeEvents, observer ? { observer } : undefined)
+        const res = replayWithTimeline(activeEvents)
+        replayed = res.replayed
+        activeEventIndices = res.indices
+        activeStepCheckpoints = res.checkpoints
+        activeTimeline = res.timeline
       } else if (name === "failed") {
         failureToggle.checked = true
         activeEvents = checkoutFailedEvents
-        activeEventIndices = activeEvents.map((_, i) => i)
-        replayed = replay(activeEvents, observer ? { observer } : undefined)
+        const res = replayWithTimeline(activeEvents)
+        replayed = res.replayed
+        activeEventIndices = res.indices
+        activeStepCheckpoints = res.checkpoints
+        activeTimeline = res.timeline
       } else if (name === "reorder-options") {
         failureToggle.checked = false
         activeEvents = checkoutReorderOptionsEvents
         try {
-          replayed = replay(activeEvents, observer ? { observer } : undefined)
-          activeEventIndices = activeEvents.map((_, i) => i)
+          const res = replayWithTimeline(activeEvents)
+          replayed = res.replayed
+          activeEventIndices = res.indices
+          activeStepCheckpoints = res.checkpoints
+          activeTimeline = res.timeline
         } catch (err) {
           activeEvents = stripOptionsFallback(checkoutReorderOptionsEvents)
-          activeEventIndices = activeEvents.map((_, i) => i)
-          replayed = replay(activeEvents, observer ? { observer } : undefined)
+          const res = replayWithTimeline(activeEvents)
+          replayed = res.replayed
+          activeEventIndices = res.indices
+          activeStepCheckpoints = res.checkpoints
+          activeTimeline = res.timeline
           lastFallbackNotice = `Runtime lacks selectable options (${err?.code ?? "unsupported"}); showing text-field fallback.`
           actionLog.textContent = lastFallbackNotice
         }
       } else if (name === "conflict-resync") {
         failureToggle.checked = false
         activeEvents = checkoutConflictEvents
-        const conflicts = []
         let usedNative = false
         try {
-          const nativeReplay = replay(activeEvents, {
-            conflictPolicy: "resync",
-            ...(observer ? { observer } : {}),
-            onConflict: (diag) => conflicts.push(diag),
-          })
-          // If the loaded runtime ignores conflictPolicy, it would have thrown on stale_revision.
+          const res = replayWithTimeline(activeEvents, { conflictPolicy: "resync" })
           usedNative = true
-          replayed = nativeReplay
-          const indices = []
-          for (const snap of replayed.snapshots) {
-            const matchIdx = activeEvents.findIndex(
-              (ev, idx) =>
-                (indices.length === 0 || idx > indices[indices.length - 1]) &&
-                ((ev.type === "surface.started" && ev.data.revision === snap.revision && snap.status === "streaming") ||
-                  (ev.type === "surface.updated" && ev.data.nextRevision === snap.revision && snap.status === "streaming") ||
-                  (ev.type === "surface.completed" && ev.data.revision === snap.revision && snap.status === "completed") ||
-                  (ev.type === "surface.failed" && ev.data.revision === snap.revision && snap.status === "failed")),
-            )
-            indices.push(matchIdx >= 0 ? matchIdx : Math.min(indices.length, activeEvents.length - 1))
-          }
-          activeEventIndices = indices
-          lastConflictLog = conflicts
-          if (conflicts.length) {
-            const last = conflicts[conflicts.length - 1]
-            lastRejectionCategory = last.rejectionCategory ?? null
-            lastResyncReason = last.resyncReason ?? null
-          }
+          replayed = res.replayed
+          activeEventIndices = res.indices
+          activeStepCheckpoints = res.checkpoints
+          activeTimeline = res.timeline
         } catch {
           if (!usedNative) {
             const fallback = replayConflictFallback(activeEvents)
-            replayed = { snapshots: fallback.snapshots, final: fallback.final }
+            replayed = { snapshots: fallback.snapshots, final: fallback.final, checkpoint: fallback.checkpoint }
             activeEventIndices = fallback.indices
-            lastConflictLog = fallback.conflicts
-            const last = fallback.conflicts[fallback.conflicts.length - 1]
-            lastRejectionCategory = last?.rejectionCategory ?? "stale_revision"
-            lastResyncReason = last?.resyncReason ?? "snapshot_reset"
+            activeStepCheckpoints = fallback.checkpoints
+            activeTimeline = fallback.timeline
             lastFallbackNotice = "Runtime lacks native conflictPolicy; emulated resync recovery in viewer."
           }
         }
       }
 
       step = 0
+      draw()
+    }
+
+    function navigateTo(nextStep, { cancelTimer = true } = {}) {
+      if (cancelTimer) cancelDelayedPrice()
+      const bounded = Math.max(0, Math.min(replayed.snapshots.length - 1, nextStep))
+      const changed = bounded !== step
+      step = bounded
+      manualRejection = null
+      if (changed) {
+        reconnectOutEl.textContent = STALE_RECONNECT_MSG
+      }
       draw()
     }
 
@@ -431,11 +590,11 @@
       slider.value = String(step)
       stepLabel.textContent = `${step} / ${replayed.snapshots.length - 1} (rev ${snapshot.revision})`
       statusBadge.textContent = snapshot.status
+      tryFailedBatchBtn.disabled = snapshot.status !== "streaming"
 
       let capturedMetrics = null
       renderKeyed(surfaceEl, snapshot, {
         drafts,
-        ...(observer ? { observer } : {}),
         onMetrics: (metrics) => {
           capturedMetrics = metrics
         },
@@ -458,18 +617,15 @@
     }
 
     document.querySelector("#prev").addEventListener("click", () => {
-      step = Math.max(0, step - 1)
-      draw()
+      navigateTo(step - 1)
     })
 
     document.querySelector("#next").addEventListener("click", () => {
-      step = Math.min(replayed.snapshots.length - 1, step + 1)
-      draw()
+      navigateTo(step + 1)
     })
 
     slider.addEventListener("input", () => {
-      step = Number(slider.value)
-      draw()
+      navigateTo(Number(slider.value))
     })
 
     scenarioSelect.addEventListener("change", () => {
@@ -484,11 +640,14 @@
 
     // Preserve active input focus inside #surface when clicking the failed-batch test button.
     tryFailedBatchBtn.addEventListener("mousedown", (event) => {
-      if (surfaceEl.contains(document.activeElement)) event.preventDefault()
+      if (!tryFailedBatchBtn.disabled && surfaceEl.contains(document.activeElement)) {
+        event.preventDefault()
+      }
     })
 
     tryFailedBatchBtn.addEventListener("click", () => {
       const snapshot = replayed.snapshots[step]
+      if (snapshot.status !== "streaming") return
       const drafts = currentDrafts(snapshot.id)
       const beforeJson = JSON.stringify(snapshot)
       const input = surfaceEl.querySelector('input[data-field-input="delivery-note"]')
@@ -514,21 +673,28 @@
             }
 
       try {
-        apply(snapshot, eventToTry, observer ? { observer } : undefined)
+        apply(snapshot, eventToTry)
         actionLog.textContent = "Unexpectedly accepted invalid batch"
       } catch (err) {
-        const code = err?.code ?? "unknown_error"
+        const isSurfaceError = typeof SurfaceError === "function" && err instanceof SurfaceError
+        const code = isSurfaceError ? err.code : (err?.code ?? "unknown_error")
         const snapshotUnchanged = JSON.stringify(snapshot) === beforeJson
         const draftIntact = (drafts.get("delivery-note") ?? "") === beforeDraft && (!input || input.value === beforeValue)
         const focusIntact = !hadFocus || document.activeElement === input
-        lastRejectionCategory = code
-        lastResyncReason =
-          typeof runtime.classifyResyncReason === "function"
+        const reason =
+          isSurfaceError && typeof runtime.classifyResyncReason === "function"
             ? runtime.classifyResyncReason(code)
             : code
-        actionLog.textContent =
-          `Atomic rollback: SurfaceError("${code}") — snapshot unchanged: ${snapshotUnchanged}, ` +
-          `draft intact: ${draftIntact}, focus intact: ${focusIntact}`
+        manualRejection = { rejectionCategory: code, resyncReason: reason }
+        if (isSurfaceError && code === "unknown_node") {
+          actionLog.textContent =
+            `Atomic rollback: SurfaceError("unknown_node") — snapshot unchanged: ${snapshotUnchanged}, ` +
+            `draft intact: ${draftIntact}, focus intact: ${focusIntact}`
+        } else {
+          actionLog.textContent =
+            `Batch rejected (${isSurfaceError ? `SurfaceError("${code}")` : code}): ` +
+            `${err?.message ?? String(err)} — snapshot unchanged: ${snapshotUnchanged}`
+        }
         updateObservability(
           { changedNodes: 0, rerenderedNodes: 0, untouchedNodes: snapshot.items.length },
           snapshot,
@@ -537,14 +703,16 @@
     })
 
     document.querySelector("#delayed-price").addEventListener("click", () => {
-      step = 0
-      draw()
+      cancelDelayedPrice()
+      const gen = delayedPriceGen
+      navigateTo(0, { cancelTimer: false })
       const input = surfaceEl.querySelector('input[data-field-input="delivery-note"]')
       if (input) input.focus()
       actionLog.textContent = "Focus is in Delivery note — keep typing! Price updates in 2 seconds..."
-      setTimeout(() => {
-        step = Math.min(1, replayed.snapshots.length - 1)
-        draw()
+      delayedPriceTimer = setTimeout(() => {
+        if (gen !== delayedPriceGen) return
+        delayedPriceTimer = null
+        navigateTo(Math.min(1, replayed.snapshots.length - 1), { cancelTimer: false })
         const stillFocused = document.activeElement === surfaceEl.querySelector('input[data-field-input="delivery-note"]')
         actionLog.textContent = `Price updated to rev ${replayed.snapshots[step].revision}. Input stayed focused: ${stillFocused}`
       }, 2000)
@@ -553,13 +721,18 @@
     document.querySelector("#verify-reconnect").addEventListener("click", () => {
       const fromSnapshot = replayed.snapshots[step]
       const eventIndex = activeEventIndices[step] ?? step
+      const checkpoint = activeStepCheckpoints[step]
       const remaining = activeEvents.slice(eventIndex + 1)
       let resumed
       if (activeScenario === "conflict-resync") {
         try {
-          resumed = replay(remaining, { initialState: fromSnapshot, conflictPolicy: "resync" })
+          resumed = replay(remaining, {
+            initialState: fromSnapshot,
+            conflictPolicy: "resync",
+            ...(checkpoint ? { checkpoint } : {}),
+          })
         } catch {
-          const fallback = replayConflictFallback(remaining, fromSnapshot)
+          const fallback = replayConflictFallback(remaining, fromSnapshot, checkpoint)
           resumed = { final: fallback.final }
         }
       } else {
@@ -569,6 +742,7 @@
       reconnectOutEl.textContent = JSON.stringify(
         {
           reconnectedFromStep: step,
+          reconnectedEventIndex: eventIndex,
           reconnectedRevision: fromSnapshot.revision,
           remainingEventsReplayed: remaining.length,
           identicalFinalState: equal,
@@ -580,7 +754,7 @@
       )
     })
 
-    draw()
+    loadScenario("checkout")
     document.querySelector(".controls").inert = false
   </script>
 </body>
