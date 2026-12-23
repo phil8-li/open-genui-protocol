@@ -1,72 +1,54 @@
 const SVG_NS = "http://www.w3.org/2000/svg";
+const NO_SCROLL = { preventScroll: true };
 const mountedRoots = new WeakSet();
 const PROBLEMS = {
-    required: "This field is required.",
-    too_long: "Value is too long.",
-    bad_number: "Enter a valid number.",
-    too_small: "Value is below the minimum.",
-    too_large: "Value exceeds the maximum.",
-    bad_format: "Value format is invalid.",
-    not_an_option: "Selected value is not offered.",
+    required: "Required.",
+    too_long: "Too long.",
+    bad_number: "Invalid number.",
+    too_small: "Below minimum.",
+    too_large: "Above maximum.",
+    bad_format: "Invalid format.",
+    not_an_option: "Not offered.",
 };
 let mountSeq = 0;
 const str = (v, fb = "") => (typeof v === "string" ? v : fb);
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 const fmt = (v) => (v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v));
+const valOf = (n, k) => (n.input ? n.input.value : n.props[k]);
+const detach = (n) => { n?.parentNode?.removeChild(n); };
+const append = (p, ...cs) => { for (const c of cs)
+    p.appendChild(c); };
+const overTable = (cols, rows) => cols > 256 || cols * rows > 50_000;
+const readPairs = (raw, a, b) => Array.isArray(raw) ? raw.filter((o) => o && typeof o === "object" && typeof o[a] === "string" && typeof o[b] === "string") : [];
 function setAttr(el, name, value) {
     if (value == null) {
         if (el.getAttribute(name) !== null)
             el.removeAttribute(name);
     }
-    else if (el.getAttribute(name) !== value) {
+    else if (el.getAttribute(name) !== value)
         el.setAttribute(name, value);
-    }
+}
+function setAttrs(el, attrs) {
+    for (const [k, v] of Object.entries(attrs))
+        setAttr(el, k, v);
 }
 function setText(el, text) {
     if (el.textContent !== text)
         el.textContent = text;
 }
-function setHidden(el, hidden) {
-    if ("hidden" in el && el.hidden !== hidden)
-        el.hidden = hidden;
-    setAttr(el, "hidden", hidden ? "" : null);
+function setBool(el, prop, on) {
+    if (prop in el)
+        el[prop] = on;
+    setAttr(el, prop, on ? "" : null);
 }
-function mk(doc, tag, attrs, text) {
-    const el = doc.createElement(tag);
-    if (attrs)
-        for (const [k, v] of Object.entries(attrs))
-            el.setAttribute(k, v);
-    if (text !== undefined)
-        el.textContent = text;
-    return el;
-}
-function mkSvg(doc, tag, attrs) {
-    const el = typeof doc.createElementNS === "function" ? doc.createElementNS(SVG_NS, tag) : doc.createElement(tag);
-    if (attrs)
-        for (const [k, v] of Object.entries(attrs))
-            el.setAttribute(k, v);
-    return el;
-}
-function clearEl(el) {
-    while (el.children.length > 0)
+function trimEl(el, len = 0) {
+    while (el.children.length > len)
         el.removeChild(el.children[el.children.length - 1]);
 }
-function syncOpt(doc, parent, cur, text, tag, attrs, before = null) {
-    if (!text) {
-        cur?.parentNode?.removeChild(cur);
-        return null;
-    }
-    const el = cur ?? mk(doc, tag, attrs);
-    if (!cur)
-        parent.insertBefore(el, before);
-    setText(el, text);
-    return el;
-}
 function fallbackText(node) {
-    const p = node.props;
     for (const key of ["fallback", "text", "label", "title", "summary"]) {
-        if (typeof p[key] === "string" && p[key])
-            return p[key];
+        if (typeof node.props[key] === "string" && node.props[key])
+            return node.props[key];
     }
     return `[${node.type}]`;
 }
@@ -76,48 +58,36 @@ function sanitizeAssetUrl(raw) {
     const u = raw.trim();
     if (!u || /[\u0000-\u001f\u007f]/.test(u))
         return null;
-    if (/^https?:\/\//i.test(u) || /^blob:/i.test(u))
-        return u;
-    if (/^[a-z][a-z0-9+.-]*:/i.test(u) || u.startsWith("//"))
-        return null;
-    return u;
+    return /^(https?:\/\/|blob:)/i.test(u) ? u : /^[a-z][a-z0-9+.-]*:/i.test(u) || u.startsWith("//") ? null : u;
 }
 function createTextUpdater(doc, el) {
-    let prev = "";
-    let tn = null;
+    let prev = "", tn = null;
     const canNode = typeof doc.createTextNode === "function";
     return (next) => {
         if (next === prev && (tn !== null || !canNode))
             return;
         if (canNode) {
-            if (!tn) {
-                tn = doc.createTextNode(next);
-                el.appendChild(tn);
-            }
-            else if (prev.length > 0 && next.startsWith(prev) && next.length > prev.length && typeof tn.appendData === "function") {
+            if (!tn)
+                el.appendChild((tn = doc.createTextNode(next)));
+            else if (prev.length > 0 && next.startsWith(prev) && next.length > prev.length && typeof tn.appendData === "function")
                 tn.appendData(next.slice(prev.length));
-            }
-            else {
+            else
                 tn.data = next;
-            }
         }
-        else {
+        else
             el.textContent = next;
-        }
         prev = next;
     };
 }
 function getActive(root, doc) {
     const r = typeof root.getRootNode === "function" ? root.getRootNode() : null;
-    if (r && "activeElement" in r && r.activeElement)
-        return r.activeElement;
-    return doc.activeElement ?? null;
+    return ((r && "activeElement" in r && r.activeElement) || doc.activeElement || null);
 }
 function isFocusable(el) {
     if (el.hidden || el.getAttribute("hidden") !== null)
         return false;
     const tag = el.tagName;
-    if (tag === "BUTTON" || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA")
+    if (/^(BUTTON|INPUT|SELECT|TEXTAREA)$/.test(tag))
         return !el.disabled;
     if (tag === "A")
         return el.getAttribute("href") !== null;
@@ -126,16 +96,35 @@ function isFocusable(el) {
     const ti = el.getAttribute("tabindex");
     return ti !== null && Number(ti) >= 0;
 }
-function collectFocusables(el, out) {
-    if (el.hidden || el.getAttribute("hidden") !== null)
-        return;
-    if (isFocusable(el))
-        out.push(el);
-    for (let i = 0; i < el.children.length; i++)
-        collectFocusables(el.children[i], out);
+function findNextFocusable(root, from, view) {
+    const walk = (el) => {
+        if (el.hidden || el.getAttribute("hidden") !== null)
+            return null;
+        const nid = el.getAttribute("data-node-id");
+        if (nid && !view.getNode(nid))
+            return null;
+        if (isFocusable(el))
+            return el;
+        for (const ch of el.children) {
+            const hit = walk(ch);
+            if (hit)
+                return hit;
+        }
+        return null;
+    };
+    for (let cur = from; cur && cur !== root; cur = cur.parentNode) {
+        for (let sib = cur.nextSibling; sib; sib = sib.nextSibling) {
+            if (typeof sib.getAttribute === "function") {
+                const hit = walk(sib);
+                if (hit)
+                    return hit;
+            }
+        }
+    }
+    return null;
 }
 function saveSel(el) {
-    if (el.tagName !== "INPUT" && el.tagName !== "TEXTAREA")
+    if (!/^(INPUT|TEXTAREA)$/.test(el.tagName))
         return null;
     try {
         const i = el;
@@ -149,38 +138,14 @@ function restoreSel(el, sel) {
     if (!sel)
         return;
     try {
-        const i = el;
-        const len = i.value.length;
+        const i = el, len = i.value.length;
         i.setSelectionRange(Math.min(sel[0], len), Math.min(sel[1], len), sel[2]);
     }
-    catch {
-        // Input types without text selection.
-    }
-}
-function readOpts(raw) {
-    if (!Array.isArray(raw))
-        return null;
-    return raw.filter((o) => Boolean(o && typeof o === "object" && typeof o.value === "string" && typeof o.label === "string"));
-}
-function readCols(raw) {
-    if (!Array.isArray(raw))
-        return [];
-    return raw.filter((c) => Boolean(c && typeof c === "object" && typeof c.key === "string" && typeof c.label === "string"));
-}
-function readSeries(raw) {
-    if (!Array.isArray(raw))
-        return [];
-    const out = [];
-    for (const s of raw) {
-        if (s && typeof s === "object" && typeof s.name === "string" && Array.isArray(s.values)) {
-            out.push({ name: s.name, values: s.values.filter((v) => typeof v === "number" && Number.isFinite(v)) });
-        }
-    }
-    return out;
+    catch { /* ignore */ }
 }
 export function mountSurface(root, session, surfaceId, options = {}) {
     if (mountedRoots.has(root))
-        throw new RangeError(`Surface root is already mounted (surface "${surfaceId}").`);
+        throw new RangeError(`Already mounted: "${surfaceId}".`);
     mountedRoots.add(root);
     const doc = root.ownerDocument;
     const prefix = `genui-${++mountSeq}-`;
@@ -188,24 +153,62 @@ export function mountSurface(root, session, surfaceId, options = {}) {
     const scrolled = new Set();
     const scrollable = new Set();
     const composing = new Set();
-    const deferredMoves = new Set();
-    const rootListeners = [];
-    let disposed = false;
-    let mounted = false;
-    let suppressingFocus = false;
-    let alertEl = null;
-    let fallbackEl = null;
-    let created = 0;
-    let updated = 0;
-    let moved = 0;
-    let removed = 0;
-    let listenerCount = 0;
-    const reportError = (err, nodeId) => {
-        try {
-            options.onError?.(err, nodeId);
+    const elSets = [scrolled, scrollable, composing];
+    const defParents = new Set();
+    const defUpdates = new Set();
+    const defRemovals = new Set();
+    const overTables = new Set();
+    const rootListen = [];
+    let disposed = false, mounted = false, noBlur = false;
+    let alertEl = null, fallbackEl = null;
+    let created = 0, updated = 0, moved = 0, removed = 0, listenerCount = 0;
+    const curView = () => session.surface(surfaceId);
+    const reportError = (err, nodeId) => { try {
+        options.onError?.(err, nodeId);
+    }
+    catch { /* ignore */ } };
+    const actNode = (nodeId) => curView()?.act(nodeId) ?? { ok: false, code: "disposed", message: "Surface closed." };
+    function h(tag, attrs, text) {
+        const el = doc.createElement(tag);
+        if (attrs) {
+            setAttrs(el, attrs);
+            if (attrs.type)
+                el.type = attrs.type;
         }
-        catch { /* ignore */ }
-    };
+        if (text !== undefined)
+            el.textContent = text;
+        return el;
+    }
+    function mkTable() {
+        const table = h("table"), caption = h("caption"), thead = h("thead"), headRow = h("tr"), tbody = h("tbody");
+        thead.appendChild(headRow);
+        append(table, caption, thead, tbody);
+        return { table, caption, thead, headRow, tbody };
+    }
+    function childAt(parent, i, tag, attrs) {
+        let el = parent.children[i];
+        if (!el || el.tagName !== tag.toUpperCase())
+            parent.appendChild((el = h(tag, attrs)));
+        return el;
+    }
+    function addSvg(parent, tag, attrs) {
+        const s = typeof doc.createElementNS === "function" ? doc.createElementNS(SVG_NS, tag) : doc.createElement(tag);
+        if (attrs)
+            setAttrs(s, attrs);
+        parent.appendChild(s);
+        return s;
+    }
+    function syncOpt(parent, cur, text, tag, attrs, before = null) {
+        if (!text) {
+            detach(cur);
+            return null;
+        }
+        const el = cur ?? h(tag, attrs);
+        if (!cur)
+            parent.insertBefore(el, before);
+        setText(el, text);
+        return el;
+    }
     const addListen = (bucket, target, type, fn, opts) => {
         target.addEventListener(type, fn, opts);
         bucket.push([target, type, fn, opts]);
@@ -218,7 +221,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
         }
         bucket.length = 0;
     };
-    const onScroll = (ev) => {
+    addListen(rootListen, root, "scroll", (ev) => {
         const t = ev.target;
         if (!t || typeof t.scrollTop !== "number")
             return;
@@ -226,730 +229,654 @@ export function mountSurface(root, session, surfaceId, options = {}) {
             scrolled.add(t);
         else
             scrolled.delete(t);
-    };
-    const suppressBlur = (ev) => {
-        if (suppressingFocus)
-            ev.stopImmediatePropagation?.();
-    };
-    addListen(rootListeners, root, "scroll", onScroll, { capture: true, passive: true });
+    }, { capture: true, passive: true });
+    const suppressBlur = (ev) => { if (noBlur)
+        ev.stopImmediatePropagation?.(); };
     for (const ev of ["blur", "focusout", "focus", "focusin"])
-        addListen(rootListeners, root, ev, suppressBlur, true);
-    const resolveAsset = (asset) => {
+        addListen(rootListen, root, ev, suppressBlur, true);
+    const resolveAsset = (asset, nodeId = surfaceId) => {
         if (!options.resolveAsset)
             return null;
         try {
             return sanitizeAssetUrl(options.resolveAsset(asset));
         }
-        catch {
+        catch (err) {
+            reportError(err, nodeId);
             return null;
         }
     };
-    function hasComposing(el) {
-        for (const c of composing)
-            if (el.contains(c))
+    function hasComposing(el, view) {
+        for (const c of composing) {
+            if (!el.contains(c))
+                continue;
+            if (!view)
                 return true;
-        return false;
-    }
-    function collectScroll(el) {
-        if (scrolled.size === 0 && scrollable.size === 0)
-            return [];
-        const saved = [];
-        const seen = new Set();
-        for (const set of [scrolled, scrollable]) {
-            for (const s of set) {
-                if (seen.has(s) || !el.contains(s))
-                    continue;
-                seen.add(s);
-                const top = s.scrollTop || 0;
-                const left = s.scrollLeft || 0;
-                if (top || left)
-                    saved.push([s, top, left]);
-                else if (set === scrolled)
-                    scrolled.delete(s);
+            for (let cur = c; cur && cur !== root; cur = cur.parentNode) {
+                const nid = cur.getAttribute?.("data-node-id");
+                if (nid) {
+                    if (view.getNode(nid))
+                        return true;
+                    break;
+                }
             }
         }
-        return saved;
+        return false;
     }
-    function place(slot, element, next, nodeId) {
+    function place(slot, element, next, parentId) {
         if (element.parentNode === slot && element.nextSibling === next)
             return;
         const isMove = element.parentNode !== null;
-        const canMB = isMove &&
-            typeof slot.moveBefore === "function" &&
-            Boolean(slot.isConnected) &&
-            Boolean(element.isConnected);
+        const canMB = isMove && typeof slot.moveBefore === "function" && slot.isConnected && element.isConnected;
         if (isMove && !canMB && hasComposing(element)) {
-            if (nodeId)
-                deferredMoves.add(nodeId);
+            if (parentId)
+                defParents.add(parentId);
             return;
         }
-        const savedScroll = isMove ? collectScroll(element) : [];
-        let active = null;
-        let sel = null;
-        if (isMove && !canMB) {
-            const a = getActive(root, doc);
-            if (a && element.contains(a)) {
-                active = a;
-                sel = saveSel(a);
-            }
+        const saved = [];
+        if (isMove) {
+            const save = (s, prune) => {
+                if (!element.contains(s))
+                    return;
+                const top = s.scrollTop || 0, left = s.scrollLeft || 0;
+                if (top || left)
+                    saved.push([s, top, left]);
+                else if (prune)
+                    scrolled.delete(s);
+            };
+            for (const s of scrolled)
+                save(s, true);
+            for (const s of scrollable)
+                if (!scrolled.has(s))
+                    save(s, false);
         }
-        if (canMB) {
-            ;
+        const a = isMove && !canMB ? getActive(root, doc) : null;
+        const active = a && element.contains(a) ? a : null, sel = active ? saveSel(active) : null;
+        if (canMB)
             slot.moveBefore(element, next);
-        }
         else if (active) {
-            suppressingFocus = true;
+            noBlur = true;
             try {
                 slot.insertBefore(element, next);
-                active.focus({ preventScroll: true });
+                active.focus(NO_SCROLL);
                 restoreSel(active, sel);
             }
             finally {
-                suppressingFocus = false;
+                noBlur = false;
             }
         }
-        else {
+        else
             slot.insertBefore(element, next);
-        }
         if (isMove)
             moved += 1;
-        for (const [s, top, left] of savedScroll) {
+        for (const [s, top, left] of saved) {
             s.scrollTop = top;
             s.scrollLeft = left;
         }
     }
-    function flushDeferredMoves() {
-        if (deferredMoves.size === 0 || disposed)
+    function flushDeferred() {
+        if (disposed || (!defUpdates.size && !defParents.size && !defRemovals.size))
             return;
-        const view = session.surface(surfaceId);
-        const ids = [...deferredMoves];
-        deferredMoves.clear();
+        const view = curView();
         if (!view)
             return;
-        for (const id of ids) {
-            const m = instances.get(id);
-            if (m && view.getNode(id))
-                placeNode(id, m.instance.element, view);
+        for (const id of [...defUpdates]) {
+            defUpdates.delete(id);
+            if (disposed)
+                return;
+            const n = view.getNode(id), m = n ? instances.get(id) : undefined;
+            if (n && m)
+                updateManaged(m, n, view);
+        }
+        for (const pid of [...defParents]) {
+            defParents.delete(pid);
+            if (disposed)
+                return;
+            const slot = pid === surfaceId ? root : instances.get(pid)?.inst.slot;
+            if (!slot)
+                continue;
+            const kids = view.getChildIds(pid);
+            let nextEl = slot === root && alertEl?.parentNode === root ? alertEl : null;
+            for (let i = kids.length - 1; i >= 0; i--) {
+                const cm = instances.get(kids[i]);
+                if (!cm)
+                    continue;
+                place(slot, cm.inst.element, nextEl, pid);
+                if (cm.inst.element.parentNode === slot)
+                    nextEl = cm.inst.element;
+            }
+        }
+        for (const dm of [...defRemovals]) {
+            if (disposed)
+                return;
+            if (!hasComposing(dm.inst.element, view)) {
+                defRemovals.delete(dm);
+                disposeManaged(dm, true, view);
+            }
         }
     }
-    function applyCommon(el, node, btnPending = false) {
-        const p = node.props;
-        setAttr(el, "data-surface-id", surfaceId);
-        setAttr(el, "data-node-id", node.id);
-        setAttr(el, "data-node-type", node.type);
-        setHidden(el, p.hidden === true);
-        setAttr(el, "aria-busy", p.busy === true || btnPending ? "true" : null);
-        const live = str(p.live);
-        if (live === "polite" || live === "assertive")
+    function applyCommon(m, node, btnPending = false) {
+        const el = m.inst.element, p = node.props, live = str(p.live), tr = str(p.transition);
+        setBool(el, "hidden", p.hidden === true);
+        setAttrs(el, {
+            "data-surface-id": surfaceId,
+            "data-node-id": node.id,
+            "data-node-type": node.type,
+            "aria-busy": p.busy === true || btnPending ? "true" : null,
+            "data-transition": tr && tr !== "none" ? tr : null,
+            "data-degraded": node.degraded?.type ?? null,
+            "data-degraded-reason": node.degraded?.reason ?? null,
+        });
+        if (live === "polite" || live === "assertive") {
             setAttr(el, "aria-live", live);
-        else if (live === "off")
+            m.liveSet = true;
+        }
+        else if (m.liveSet || live === "off") {
             setAttr(el, "aria-live", null);
-        const tr = str(p.transition);
-        setAttr(el, "data-transition", tr && tr !== "none" ? tr : null);
-        setAttr(el, "data-degraded", node.degraded?.type ?? null);
-        setAttr(el, "data-degraded-reason", node.degraded?.reason ?? null);
+            m.liveSet = false;
+        }
     }
-    function makeFallback(node) {
-        const el = mk(doc, "p", { "data-fallback": "true" });
-        const setT = createTextUpdater(doc, el);
+    function makeFallback(node, withSlot = false) {
+        const textEl = h("p"), setT = createTextUpdater(doc, textEl);
         const update = (n) => setT(fallbackText(n));
         update(node);
-        return { element: el, update };
+        if (!withSlot) {
+            textEl.setAttribute("data-fallback", "true");
+            return { element: textEl, update };
+        }
+        const element = h("div", { "data-fallback": "true" }), slot = h("div", { "data-slot": "true" });
+        append(element, textEl, slot);
+        return { element, slot, update };
     }
-    function makeDescribed(container, id, listen, nodeId) {
-        let descEl = null;
-        let errEl = null;
-        let confWrap = null;
-        let confMsg = null;
-        return (control, node, offList) => {
-            const p = node.props;
-            const ids = [];
-            descEl = syncOpt(doc, container, descEl, str(p.description), "p", { id: id("desc"), "data-part": "description" });
-            if (descEl)
-                ids.push(id("desc"));
-            const err = str(p.error) ||
-                (node.input?.problem ? PROBLEMS[node.input.problem] ?? node.input.problem : "") ||
-                (offList ? PROBLEMS.not_an_option : "");
-            errEl = syncOpt(doc, container, errEl, err, "p", { id: id("err"), "data-part": "error" });
-            if (errEl)
-                ids.push(id("err"));
-            const conflict = node.input?.conflict;
-            if (conflict) {
-                if (!confWrap) {
-                    confWrap = mk(doc, "div", { "data-part": "conflict" });
-                    confMsg = mk(doc, "span", { id: id("conflict") });
-                    const b1 = mk(doc, "button", { type: "button", "data-conflict-action": "mine" }, "Keep mine");
-                    const b2 = mk(doc, "button", { type: "button", "data-conflict-action": "theirs" }, "Use updated");
-                    listen(b1, "click", () => session.surface(surfaceId)?.resolveConflict(nodeId, "mine"));
-                    listen(b2, "click", () => session.surface(surfaceId)?.resolveConflict(nodeId, "theirs"));
-                    confWrap.appendChild(confMsg);
-                    confWrap.appendChild(b1);
-                    confWrap.appendChild(b2);
-                    container.appendChild(confWrap);
+    function makeDescribed(container, id, nodeId) {
+        let descEl = null, errEl = null, confWrap = null, confMsg = null;
+        const confListen = [];
+        return {
+            sync(control, node, offList) {
+                const p = node.props, ids = [];
+                descEl = syncOpt(container, descEl, str(p.description), "p", { id: id("desc"), "data-part": "description" }, errEl ?? confWrap);
+                if (descEl)
+                    ids.push(id("desc"));
+                const prob = node.input?.problem;
+                const err = str(p.error) || (prob ? PROBLEMS[prob] ?? prob : "") || (offList ? PROBLEMS.not_an_option : "");
+                errEl = syncOpt(container, errEl, err, "p", { id: id("err"), "data-part": "error" }, confWrap);
+                if (errEl)
+                    ids.push(id("err"));
+                const conflict = node.input?.conflict;
+                if (conflict) {
+                    if (!confWrap) {
+                        confWrap = h("div", { "data-part": "conflict" });
+                        confMsg = h("span", { id: id("conflict") });
+                        confWrap.appendChild(confMsg);
+                        for (const [k, label] of [["mine", "Keep mine"], ["theirs", "Use updated"]]) {
+                            const b = h("button", { type: "button", "data-conflict-action": k }, label);
+                            addListen(confListen, b, "click", () => curView()?.resolveConflict(nodeId, k));
+                            confWrap.appendChild(b);
+                        }
+                        container.appendChild(confWrap);
+                    }
+                    setText(confMsg, `Updated: ${fmt(conflict.value)}`);
+                    ids.push(id("conflict"));
                 }
-                setText(confMsg, `Updated value offered: ${fmt(conflict.value)}`);
-                ids.push(id("conflict"));
-            }
-            else if (confWrap) {
-                confWrap.parentNode?.removeChild(confWrap);
-                confWrap = confMsg = null;
-            }
-            setAttr(control, "aria-invalid", err ? "true" : null);
-            setAttr(control, "aria-describedby", ids.length ? ids.join(" ") : null);
+                else if (confWrap) {
+                    clearListen(confListen);
+                    detach(confWrap);
+                    confWrap = confMsg = null;
+                }
+                setAttrs(control, { "aria-invalid": err ? "true" : null, "aria-describedby": ids.length ? ids.join(" ") : null });
+            },
+            dispose: () => clearListen(confListen),
         };
     }
-    function createBuiltIn(node, bucket) {
-        const listen = (t, type, fn, opts) => addListen(bucket, t, type, fn, opts);
-        const id = (part) => `${prefix}${node.id}-${part}`;
-        const setInput = (value) => { session.surface(surfaceId)?.setInput(node.id, value); };
-        const act = () => {
-            const v = session.surface(surfaceId);
-            return v ? v.act(node.id) : { ok: false, code: "disposed", message: "Surface is closed." };
+    function createBuiltIn(node, bucket, id) {
+        const listen = (t, type, fn) => addListen(bucket, t, type, fn);
+        const setInput = (value) => {
+            const v = curView();
+            if (!v)
+                return false;
+            const ok = v.setInput(node.id, value);
+            if (!ok) {
+                const latest = v.getNode(node.id);
+                if (latest)
+                    instances.get(node.id)?.inst.update(latest);
+            }
+            return ok;
         };
         switch (node.type) {
             case "group": {
-                const el = doc.createElement("div");
+                const el = h("div"), slot = h("div", { "data-slot": "true" });
                 let titleEl = null;
-                const slot = mk(doc, "div", { "data-slot": "true" });
                 el.appendChild(slot);
                 const update = (n) => {
-                    const p = n.props;
-                    const title = str(p.title);
-                    const role = str(p.role);
-                    titleEl = syncOpt(doc, el, titleEl, title, "div", { id: id("title"), "data-part": "title" }, slot);
-                    setAttr(el, "aria-labelledby", titleEl ? id("title") : null);
-                    setAttr(el, "role", role || (titleEl ? "group" : null));
-                    setAttr(el, "data-layout", str(p.layout, "stack"));
-                    setAttr(el, "data-gap", str(p.gap, "medium"));
-                    const cols = num(p.columns);
+                    const p = n.props, cols = num(p.columns), isScroll = p.scroll === true;
+                    titleEl = syncOpt(el, titleEl, str(p.title), "div", { id: id("title"), "data-part": "title" }, slot);
+                    setAttrs(el, {
+                        "aria-labelledby": titleEl ? id("title") : null,
+                        role: str(p.role) || (titleEl ? "group" : null),
+                        "data-layout": str(p.layout, "stack"),
+                        "data-gap": str(p.gap, "medium"),
+                        "data-scroll": isScroll ? "true" : null,
+                    });
                     if (el.style?.setProperty) {
                         if (cols !== undefined)
                             el.style.setProperty("--genui-columns", String(cols));
                         else
                             el.style.removeProperty("--genui-columns");
                     }
-                    const isScroll = p.scroll === true;
-                    setAttr(el, "data-scroll", isScroll ? "true" : null);
                     if (isScroll)
                         scrollable.add(el);
                     else
                         scrollable.delete(el);
                 };
                 update(node);
-                return {
-                    instance: {
-                        element: el,
-                        slot,
-                        update,
-                        dispose() {
-                            scrollable.delete(el);
-                            scrolled.delete(el);
-                        },
-                    },
-                };
+                return { element: el, slot, update };
             }
             case "heading": {
-                let lvl = Math.min(6, Math.max(1, Math.trunc(num(node.props.level) ?? 2)));
-                let el = doc.createElement(`h${lvl}`);
-                let setT = createTextUpdater(doc, el);
+                const levelOf = (n) => Math.min(6, Math.max(1, Math.trunc(num(n.props.level) ?? 2)));
+                let lvl = levelOf(node), el = h(`h${lvl}`), setT = createTextUpdater(doc, el);
                 const inst = {
                     element: el,
                     update(n) {
-                        const nextLvl = Math.min(6, Math.max(1, Math.trunc(num(n.props.level) ?? 2)));
+                        const nextLvl = levelOf(n);
                         if (nextLvl !== lvl) {
-                            const nextEl = doc.createElement(`h${nextLvl}`);
+                            const nextEl = h(`h${nextLvl}`);
                             lvl = nextLvl;
                             setT = createTextUpdater(doc, nextEl);
-                            if (el.parentNode) {
-                                el.parentNode.insertBefore(nextEl, el);
-                                el.parentNode.removeChild(el);
-                            }
-                            el = nextEl;
-                            inst.element = nextEl;
-                            applyCommon(nextEl, n);
+                            el.parentNode?.insertBefore(nextEl, el);
+                            detach(el);
+                            el = inst.element = nextEl;
                         }
                         setT(str(n.props.text));
                     },
                 };
                 setT(str(node.props.text));
-                return { instance: inst };
+                return inst;
             }
-            case "text": {
-                const el = doc.createElement("p");
-                const setT = createTextUpdater(doc, el);
-                const update = (n) => {
-                    setAttr(el, "data-tone", str(n.props.tone) || null);
-                    setT(str(n.props.text));
-                };
-                update(node);
-                return { instance: { element: el, update } };
-            }
+            case "text":
             case "notice": {
-                const el = doc.createElement("div");
-                const setT = createTextUpdater(doc, el);
+                const isN = node.type === "notice", el = h(isN ? "div" : "p"), setT = createTextUpdater(doc, el);
                 const update = (n) => {
-                    const tone = str(n.props.tone, "info");
-                    setAttr(el, "data-tone", tone);
-                    setAttr(el, "role", tone === "error" ? "alert" : "status");
+                    const tone = str(n.props.tone, isN ? "info" : "");
+                    setAttr(el, "data-tone", tone || null);
+                    if (isN)
+                        setAttr(el, "role", tone === "error" ? "alert" : "status");
                     setT(str(n.props.text));
                 };
                 update(node);
-                return { instance: { element: el, update } };
+                return { element: el, update };
             }
             case "button": {
-                const wrap = doc.createElement("div");
-                const btn = mk(doc, "button", { type: "button" });
-                btn.type = "button";
+                const wrap = h("div"), btn = h("button", { type: "button" });
                 wrap.appendChild(btn);
-                let msgEl = null;
-                let state = "ready";
-                let propOff = false;
+                let msgEl = null, state = "ready", propOff = false;
+                const hardOff = () => propOff || state === "waiting" || state === "off" || state === "done";
                 const applyDisable = (focused) => {
-                    const hardOff = propOff || state === "waiting" || state === "off" || state === "done";
-                    if (state === "pending") {
-                        btn.disabled = false;
-                        setAttr(btn, "aria-disabled", "true");
-                        setAttr(btn, "aria-busy", "true");
-                    }
-                    else if (hardOff) {
-                        setAttr(btn, "aria-busy", null);
-                        btn.disabled = !focused;
-                        setAttr(btn, "aria-disabled", focused ? "true" : null);
-                    }
-                    else {
-                        btn.disabled = false;
-                        setAttr(btn, "aria-disabled", null);
-                        setAttr(btn, "aria-busy", null);
-                    }
+                    const off = hardOff();
+                    btn.disabled = state !== "pending" && off && !focused;
+                    setAttrs(btn, { "aria-disabled": state === "pending" || (off && focused) ? "true" : null, "aria-busy": state === "pending" ? "true" : null });
                 };
-                listen(btn, "click", () => {
-                    if (propOff || state === "pending" || state === "waiting" || state === "off" || state === "done")
-                        return;
-                    act();
-                });
+                listen(btn, "click", () => { if (state !== "pending" && !hardOff())
+                    actNode(node.id); });
                 listen(btn, "blur", () => { if (state !== "pending")
                     applyDisable(false); });
                 const update = (n) => {
-                    const p = n.props;
+                    const p = n.props, av = n.action, tone = str(p.tone) || null;
                     propOff = p.disabled === true;
-                    const av = n.action;
                     state = av ? av.state : propOff ? "off" : "ready";
                     setText(btn, str(p.text));
-                    const tone = str(p.tone) || null;
-                    setAttr(wrap, "data-tone", tone);
-                    setAttr(btn, "data-tone", tone);
-                    setAttr(wrap, "data-action-state", state);
-                    setAttr(btn, "data-action-state", state);
+                    for (const e of [wrap, btn])
+                        setAttrs(e, { "data-tone": tone, "data-action-state": state });
                     applyDisable(getActive(root, doc) === btn);
-                    const msg = av?.message || (state === "failed" ? "Action failed." : state === "unknown" ? "Action outcome unknown." : "");
-                    msgEl = syncOpt(doc, wrap, msgEl, msg, "span", { id: id("msg"), "data-part": "message" });
+                    const msg = av?.message || (state === "failed" ? "Failed." : state === "unknown" ? "Outcome unknown." : "");
+                    msgEl = syncOpt(wrap, msgEl, msg, "span", { id: id("msg"), "data-part": "message" });
                     setAttr(btn, "aria-describedby", msgEl ? id("msg") : null);
                 };
                 update(node);
-                return { instance: { element: wrap, update } };
+                return { element: wrap, update };
             }
             case "field": {
-                const wrap = doc.createElement("div");
-                const ctrlId = id("control");
-                const labelEl = mk(doc, "label", { for: ctrlId });
+                const wrap = h("div"), ctrlId = id("control"), labelEl = h("label", { for: ctrlId });
                 wrap.appendChild(labelEl);
-                let ctrl = null;
-                let mode = "";
-                let ctrlListen = [];
-                let isComp = false;
-                let pendingNode = null;
-                let curNode = node;
-                let lastOptKey = "";
-                const syncDesc = makeDescribed(wrap, id, listen, node.id);
+                let ctrl = null, mode = "";
+                const ctrlListen = [];
+                let isComp = false, pendingNode = null, curNode = node;
+                const desc = makeDescribed(wrap, id, node.id);
                 const bind = (nextMode) => {
-                    const hadFocus = ctrl !== null && getActive(root, doc) === ctrl;
+                    const hadFocus = ctrl !== null && getActive(root, doc) === ctrl, prevSel = hadFocus && ctrl ? saveSel(ctrl) : null;
                     if (ctrl) {
                         clearListen(ctrlListen);
-                        scrollable.delete(ctrl);
-                        scrolled.delete(ctrl);
-                        composing.delete(ctrl);
+                        for (const s of elSets)
+                            s.delete(ctrl);
                     }
-                    const next = mk(doc, nextMode, { id: ctrlId, "data-field-control": "true" });
+                    const next = h(nextMode, { id: ctrlId, "data-field-control": "true" });
+                    const on = (t, fn) => addListen(ctrlListen, next, t, fn);
                     if (nextMode === "textarea")
                         scrollable.add(next);
                     if (nextMode === "select") {
-                        addListen(ctrlListen, next, "change", () => {
-                            setInput(next.value);
-                            if (curNode.action)
-                                act();
-                        });
+                        on("change", () => { if (setInput(next.value) && curNode.action)
+                            actNode(node.id); });
                     }
                     else {
-                        addListen(ctrlListen, next, "compositionstart", () => {
-                            isComp = true;
-                            composing.add(next);
-                        });
-                        addListen(ctrlListen, next, "compositionend", () => {
+                        on("compositionstart", () => { isComp = true; composing.add(next); });
+                        on("compositionend", () => {
                             isComp = false;
                             composing.delete(next);
                             setInput(next.value);
                             const p = pendingNode;
                             pendingNode = null;
                             if (p)
-                                update(session.surface(surfaceId)?.getNode(node.id) ?? p);
-                            flushDeferredMoves();
+                                update(curView()?.getNode(node.id) ?? p);
+                            flushDeferred();
                         });
-                        addListen(ctrlListen, next, "input", () => {
-                            if (!isComp)
-                                setInput(next.value);
-                        });
-                        addListen(ctrlListen, next, "change", () => {
-                            if (!isComp && curNode.action)
-                                act();
-                        });
+                        on("input", () => { if (!isComp)
+                            setInput(next.value); });
+                        on("change", () => { if (!isComp && curNode.action)
+                            actNode(node.id); });
                     }
-                    if (ctrl?.parentNode === wrap) {
-                        wrap.insertBefore(next, ctrl);
-                        wrap.removeChild(ctrl);
+                    if (hadFocus)
+                        noBlur = true;
+                    try {
+                        if (ctrl?.parentNode === wrap) {
+                            wrap.insertBefore(next, ctrl);
+                            wrap.removeChild(ctrl);
+                        }
+                        else
+                            wrap.insertBefore(next, labelEl.nextSibling ?? null);
+                        if (hadFocus)
+                            next.focus(NO_SCROLL);
                     }
-                    else {
-                        wrap.insertBefore(next, labelEl.nextSibling ?? null);
+                    finally {
+                        noBlur = false;
                     }
                     ctrl = next;
                     mode = nextMode;
-                    lastOptKey = "";
-                    if (hadFocus)
-                        next.focus({ preventScroll: true });
+                    return prevSel;
                 };
                 const update = (n) => {
                     curNode = n;
-                    const p = n.props;
+                    const p = n.props, req = p.required === true, opts = Array.isArray(p.options) ? readPairs(p.options, "value", "label") : null, kind = str(p.kind, "text");
                     setText(labelEl, str(p.label));
-                    const req = p.required === true;
                     setAttr(wrap, "data-required", req ? "true" : null);
-                    const opts = readOpts(p.options);
-                    const kind = str(p.kind, "text");
                     const want = opts !== null ? "select" : kind === "multiline" ? "textarea" : "input";
                     if (isComp && (want !== mode || (want === "input" && ctrl.type !== kind))) {
                         pendingNode = n;
                         return;
                     }
-                    if (want !== mode || !ctrl)
-                        bind(want);
-                    const el = ctrl;
+                    const pendingSel = want !== mode || !ctrl ? bind(want) : null;
+                    const el = ctrl, rawVal = valOf(n, "value"), ph = str(p.placeholder);
                     setAttr(el, "required", req ? "" : null);
-                    const off = p.disabled === true;
-                    el.disabled = off;
-                    setAttr(el, "disabled", off ? "" : null);
+                    setBool(el, "disabled", p.disabled === true);
                     let offList = false;
-                    const rawVal = n.input ? n.input.value : p.value;
                     if (want === "select") {
-                        const selEl = el;
-                        const hasVal = rawVal !== null && rawVal !== undefined && rawVal !== "";
-                        const valStr = hasVal ? String(rawVal) : "";
-                        const match = hasVal ? opts.find((o) => o.value === valStr) : undefined;
-                        const needOff = hasVal && !match;
+                        const selEl = el, hasVal = rawVal != null, valStr = fmt(rawVal);
+                        const match = hasVal ? opts.find((o) => o.value === valStr) : undefined, needOff = hasVal && !match;
                         if (needOff || (match?.disabled && n.input?.source === "user"))
                             offList = true;
-                        const ph = str(p.placeholder);
-                        const list = [];
-                        if (!hasVal || ph || !opts.some((o) => o.value === "")) {
-                            list.push({ value: "", label: ph, disabled: false, off: false });
-                        }
+                        let idx = 0;
+                        const putOpt = (val, lbl, dis, off) => {
+                            const optEl = childAt(selEl, idx++, "option");
+                            if (optEl.value !== val)
+                                optEl.value = val;
+                            setAttrs(optEl, { value: val, "data-off-list": off ? "true" : null });
+                            setText(optEl, lbl);
+                            setBool(optEl, "disabled", dis);
+                        };
+                        if (!hasVal || (!opts.some((o) => o.value === "") && valStr !== ""))
+                            putOpt("", ph, false, false);
                         for (const o of opts)
-                            list.push({ value: o.value, label: o.label, disabled: Boolean(o.disabled), off: false });
+                            putOpt(o.value, o.label, Boolean(o.disabled), false);
                         if (needOff)
-                            list.push({ value: valStr, label: `${valStr} (not offered)`, disabled: false, off: true });
-                        const key = list.map((o) => `${o.value}\0${o.label}\0${o.disabled ? 1 : 0}\0${o.off ? 1 : 0}`).join("\x01");
-                        if (key !== lastOptKey) {
-                            for (let i = 0; i < list.length; i++) {
-                                const d = list[i];
-                                let optEl = selEl.children[i];
-                                if (!optEl || optEl.tagName !== "OPTION") {
-                                    optEl = doc.createElement("option");
-                                    selEl.appendChild(optEl);
-                                }
-                                if (optEl.value !== d.value)
-                                    optEl.value = d.value;
-                                setAttr(optEl, "value", d.value);
-                                setText(optEl, d.label);
-                                optEl.disabled = d.disabled;
-                                setAttr(optEl, "disabled", d.disabled ? "" : null);
-                                setAttr(optEl, "data-off-list", d.off ? "true" : null);
-                            }
-                            while (selEl.children.length > list.length)
-                                selEl.removeChild(selEl.children[selEl.children.length - 1]);
-                            lastOptKey = key;
+                            putOpt(valStr, `${valStr} (not offered)`, false, true);
+                        trimEl(selEl, idx);
+                        if (!hasVal) {
+                            if ("selectedIndex" in selEl && selEl.selectedIndex !== 0)
+                                selEl.selectedIndex = 0;
+                            if (selEl.value !== "")
+                                selEl.value = "";
                         }
-                        const target = hasVal ? valStr : "";
-                        if (selEl.value !== target)
-                            selEl.value = target;
+                        else if (selEl.value !== valStr)
+                            selEl.value = valStr;
                     }
                     else {
                         const inp = el;
                         if (want === "input") {
                             if (inp.type !== kind)
                                 inp.type = kind;
-                            setAttr(inp, "type", kind);
                             const noCap = kind === "email" || kind === "url";
-                            setAttr(inp, "autocapitalize", noCap ? "none" : null);
-                            setAttr(inp, "autocorrect", noCap ? "off" : null);
+                            setAttrs(inp, { type: kind, autocapitalize: noCap ? "none" : null, autocorrect: noCap ? "off" : null });
                         }
-                        const ph = str(p.placeholder);
                         if (inp.placeholder !== ph)
                             inp.placeholder = ph;
                         setAttr(inp, "placeholder", ph || null);
-                        setAttr(inp, "min", num(p.min) !== undefined ? String(num(p.min)) : null);
-                        setAttr(inp, "max", num(p.max) !== undefined ? String(num(p.max)) : null);
-                        setAttr(inp, "maxlength", num(p.maxLength) !== undefined ? String(num(p.maxLength)) : null);
+                        for (const k of ["min", "max", "maxLength"]) {
+                            const v = num(p[k]);
+                            setAttr(inp, k.toLowerCase(), v !== undefined ? String(v) : null);
+                        }
                         if (!isComp) {
-                            const desired = rawVal == null ? "" : String(rawVal);
+                            const desired = fmt(rawVal), focused = getActive(root, doc) === inp;
                             if (inp.value !== desired) {
-                                const focused = getActive(root, doc) === inp;
-                                const sel = focused ? saveSel(inp) : null;
+                                const sel = pendingSel ?? (focused ? saveSel(inp) : null);
                                 inp.value = desired;
                                 if (focused)
                                     restoreSel(inp, sel);
                             }
+                            else if (pendingSel && focused)
+                                restoreSel(inp, pendingSel);
                         }
                     }
-                    syncDesc(el, n, offList);
+                    desc.sync(el, n, offList);
                 };
                 update(node);
-                return {
-                    instance: {
-                        element: wrap,
-                        update,
-                        dispose() {
-                            clearListen(ctrlListen);
-                            if (ctrl) {
-                                scrollable.delete(ctrl);
-                                scrolled.delete(ctrl);
-                                composing.delete(ctrl);
-                            }
-                        },
-                    },
-                };
+                return { element: wrap, update, dispose() { clearListen(ctrlListen); desc.dispose(); } };
             }
             case "checkbox": {
-                const wrap = doc.createElement("div");
-                const row = mk(doc, "div", { "data-part": "row" });
-                const cid = id("control");
-                const inp = mk(doc, "input", { type: "checkbox", id: cid });
-                inp.type = "checkbox";
-                const labelEl = mk(doc, "label", { for: cid });
-                row.appendChild(inp);
-                row.appendChild(labelEl);
+                const wrap = h("div"), row = h("div", { "data-part": "row" }), cid = id("control");
+                const inp = h("input", { type: "checkbox", id: cid }), labelEl = h("label", { for: cid });
+                append(row, inp, labelEl);
                 wrap.appendChild(row);
                 let curNode = node;
-                const syncDesc = makeDescribed(wrap, id, listen, node.id);
-                listen(inp, "change", () => {
-                    setInput(Boolean(inp.checked));
-                    if (curNode.action)
-                        act();
-                });
+                const desc = makeDescribed(wrap, id, node.id);
+                listen(inp, "change", () => { if (setInput(Boolean(inp.checked)) && curNode.action)
+                    actNode(node.id); });
                 const update = (n) => {
                     curNode = n;
                     const p = n.props;
                     setText(labelEl, str(p.label));
                     setAttr(inp, "required", p.required === true ? "" : null);
-                    const off = p.disabled === true;
-                    inp.disabled = off;
-                    setAttr(inp, "disabled", off ? "" : null);
-                    const desired = Boolean(n.input ? n.input.value : p.checked);
-                    if (Boolean(inp.checked) !== desired)
-                        inp.checked = desired;
-                    syncDesc(inp, n, false);
+                    setBool(inp, "disabled", p.disabled === true);
+                    const on = Boolean(valOf(n, "checked"));
+                    if (Boolean(inp.checked) !== on)
+                        inp.checked = on;
+                    desc.sync(inp, n, false);
                 };
                 update(node);
-                return { instance: { element: wrap, update } };
+                return { element: wrap, update, dispose: desc.dispose };
             }
             case "disclosure": {
-                const wrap = doc.createElement("div");
-                const btn = mk(doc, "button", { type: "button", id: id("toggle"), "aria-controls": id("panel") });
-                btn.type = "button";
-                const panel = mk(doc, "div", { id: id("panel"), role: "region", "aria-labelledby": id("toggle"), "data-slot": "true" });
-                wrap.appendChild(btn);
-                wrap.appendChild(panel);
+                const wrap = h("div"), btn = h("button", { type: "button", id: id("toggle"), "aria-controls": id("panel") });
+                const panel = h("div", { id: id("panel"), role: "region", "aria-labelledby": id("toggle"), "data-slot": "true" });
+                append(wrap, btn, panel);
                 let open = false;
                 listen(btn, "click", () => setInput(!open));
                 const update = (n) => {
                     setText(btn, str(n.props.label));
-                    open = Boolean(n.input ? n.input.value : n.props.open);
+                    open = Boolean(valOf(n, "open"));
                     const v = open ? "true" : "false";
                     setAttr(btn, "aria-expanded", v);
                     setAttr(wrap, "data-open", v);
-                    setHidden(panel, !open);
+                    setBool(panel, "hidden", !open);
                 };
                 update(node);
-                return { instance: { element: wrap, slot: panel, update } };
+                return { element: wrap, slot: panel, update };
             }
             case "progress": {
-                const wrap = doc.createElement("div");
-                const labelEl = mk(doc, "label", { for: id("bar") });
-                const bar = mk(doc, "progress", { id: id("bar"), max: "1" });
-                wrap.appendChild(labelEl);
-                wrap.appendChild(bar);
+                const wrap = h("div"), labelEl = h("label", { for: id("bar") }), bar = h("progress", { id: id("bar"), max: "1" });
+                append(wrap, labelEl, bar);
                 let detailEl = null;
                 const update = (n) => {
-                    const p = n.props;
+                    const p = n.props, val = num(p.value);
                     setText(labelEl, str(p.label));
                     setAttr(wrap, "data-status", str(p.status, "running"));
-                    const val = num(p.value);
                     if (val !== undefined) {
                         const c = Math.min(1, Math.max(0, val));
                         setAttr(bar, "value", String(c));
                         bar.value = c;
                     }
-                    else {
+                    else
                         setAttr(bar, "value", null);
-                    }
-                    detailEl = syncOpt(doc, wrap, detailEl, str(p.detail), "span", { id: id("detail"), "data-part": "detail" });
+                    detailEl = syncOpt(wrap, detailEl, str(p.detail), "span", { id: id("detail"), "data-part": "detail" });
                     setAttr(bar, "aria-describedby", detailEl ? id("detail") : null);
                 };
                 update(node);
-                return { instance: { element: wrap, update } };
+                return { element: wrap, update };
             }
             case "table": {
-                const table = doc.createElement("table");
-                const caption = doc.createElement("caption");
-                const thead = doc.createElement("thead");
-                const headRow = doc.createElement("tr");
-                thead.appendChild(headRow);
-                const tbody = mk(doc, "tbody", { "data-slot": "true" });
-                table.appendChild(caption);
-                table.appendChild(thead);
-                table.appendChild(tbody);
-                let lastHKey = "";
-                let lastSel = "";
+                const { table, caption, thead, headRow, tbody } = mkTable();
+                tbody.setAttribute("data-slot", "true");
+                let lastHKey = "", lastSel = "", wasOver = false;
                 const update = (n) => {
-                    const p = n.props;
-                    setText(caption, str(p.label));
-                    const cols = readCols(p.columns);
-                    const selectable = p.selectable === true;
-                    const sel = fmt(n.input ? n.input.value : p.selected);
-                    setAttr(table, "data-selectable", selectable ? "true" : null);
-                    const hKey = `${selectable ? 1 : 0}|${cols.map((c) => `${c.key}\0${c.label}\0${c.align ?? ""}`).join("\x01")}`;
-                    const hChanged = hKey !== lastHKey;
-                    if (hChanged) {
-                        const headers = selectable ? [["Select"]] : [];
-                        for (const c of cols)
-                            headers.push([c.label, c.align]);
-                        for (let i = 0; i < headers.length; i++) {
-                            let th = headRow.children[i];
-                            if (!th) {
-                                th = mk(doc, "th", { scope: "col" });
-                                headRow.appendChild(th);
-                            }
-                            setText(th, headers[i][0]);
-                            setAttr(th, "data-align", headers[i][1] ?? null);
+                    const p = n.props, label = str(p.label), cols = readPairs(p.columns, "key", "label"), v = curView();
+                    const over = overTable(cols.length, v ? v.getChildIds(node.id).length : 0);
+                    setAttr(table, "data-limit-exceeded", over ? "true" : null);
+                    setBool(thead, "hidden", over);
+                    setBool(tbody, "hidden", over);
+                    if (over) {
+                        overTables.add(node.id);
+                        setText(caption, `${label ? `${label} — ` : ""}Exceeds limit (256 cols, 50000 cells).`);
+                        if (!wasOver) {
+                            trimEl(headRow);
+                            lastHKey = "";
+                            if (v)
+                                for (const cid of v.getChildIds(node.id))
+                                    instances.get(cid)?.inst.syncRow?.();
                         }
-                        while (headRow.children.length > headers.length)
-                            headRow.removeChild(headRow.children[headRow.children.length - 1]);
+                        wasOver = true;
+                        return;
+                    }
+                    overTables.delete(node.id);
+                    setText(caption, label);
+                    const selectable = p.selectable === true, sel = fmt(valOf(n, "selected"));
+                    setAttr(table, "data-selectable", selectable ? "true" : null);
+                    const hKey = JSON.stringify([selectable, cols]), hChanged = hKey !== lastHKey || wasOver;
+                    wasOver = false;
+                    if (hChanged) {
+                        let hi = 0;
+                        const putTh = (t, a) => { const th = childAt(headRow, hi++, "th", { scope: "col" }); setText(th, t); setAttr(th, "data-align", a ?? null); };
+                        if (selectable)
+                            putTh("Select");
+                        for (const c of cols)
+                            putTh(c.label, c.align);
+                        trimEl(headRow, hi);
                         lastHKey = hKey;
                     }
-                    if (hChanged || sel !== lastSel) {
+                    if ((hChanged || sel !== lastSel) && v) {
                         lastSel = sel;
-                        const curView = session.surface(surfaceId);
-                        if (curView)
-                            for (const cid of curView.getChildIds(node.id))
-                                instances.get(cid)?.syncRow?.();
+                        for (const cid of v.getChildIds(node.id))
+                            instances.get(cid)?.inst.syncRow?.();
                     }
                 };
                 update(node);
-                return { instance: { element: table, slot: tbody, update } };
+                return { element: table, slot: tbody, update };
             }
             case "row": {
-                const tr = doc.createElement("tr");
-                let radioTd = null;
-                let radio = null;
-                let curNode = node;
+                const tr = h("tr"), radioListen = [];
+                let radioTd = null, radio = null, curNode = node;
                 const sync = () => {
-                    const curView = session.surface(surfaceId);
-                    const pid = curView?.getParentId(node.id);
-                    const tNode = pid ? curView?.getNode(pid) : undefined;
-                    const isTbl = tNode?.type === "table";
-                    const cols = isTbl ? readCols(tNode.props.columns) : null;
-                    const selectable = isTbl && tNode.props.selectable === true;
-                    const sel = isTbl ? fmt(tNode.input ? tNode.input.value : tNode.props.selected) : "";
+                    const v = curView(), pid = v?.getParentId(node.id), tNode = pid ? v?.getNode(pid) : undefined;
+                    const isTbl = tNode?.type === "table", cols = isTbl ? readPairs(tNode.props.columns, "key", "label") : null;
+                    if (isTbl && cols && pid && v && overTable(cols.length, v.getChildIds(pid).length)) {
+                        if (!overTables.has(pid))
+                            instances.get(pid)?.inst.update(tNode);
+                        if (radioTd) {
+                            clearListen(radioListen);
+                            radioTd = radio = null;
+                        }
+                        trimEl(tr);
+                        setAttr(tr, "data-selected", null);
+                        return;
+                    }
+                    if (isTbl && pid && overTables.has(pid))
+                        instances.get(pid)?.inst.update(tNode);
+                    const selectable = isTbl && tNode.props.selectable === true, sel = isTbl ? fmt(valOf(tNode, "selected")) : "";
                     const cells = (curNode.props.cells && typeof curNode.props.cells === "object" ? curNode.props.cells : {});
                     const keys = cols ? cols.map((c) => c.key) : Object.keys(cells);
-                    const first = keys.length ? fmt(cells[keys[0]]) : "";
+                    const own = (k) => (Object.hasOwn(cells, k) ? cells[k] : undefined);
                     if (selectable && pid) {
                         if (!radioTd) {
-                            radioTd = mk(doc, "td", { "data-part": "select" });
-                            radio = mk(doc, "input", { type: "radio", value: node.id });
-                            radio.type = "radio";
-                            listen(radio, "change", () => {
+                            radioTd = h("td", { "data-part": "select" });
+                            radio = h("input", { type: "radio", value: node.id });
+                            addListen(radioListen, radio, "change", () => {
                                 if (!radio?.checked)
                                     return;
-                                const v = session.surface(surfaceId);
-                                const parentId = v?.getParentId(node.id);
-                                if (v && parentId) {
-                                    v.setInput(parentId, node.id);
-                                    if (v.getNode(parentId)?.action)
-                                        v.act(parentId);
+                                const sv = curView(), parentId = sv?.getParentId(node.id);
+                                if (sv && parentId) {
+                                    if (!sv.setInput(parentId, node.id))
+                                        for (const cid of sv.getChildIds(parentId))
+                                            instances.get(cid)?.inst.syncRow?.();
+                                    else if (sv.getNode(parentId)?.action)
+                                        sv.act(parentId);
                                 }
                             });
                             radioTd.appendChild(radio);
                             tr.insertBefore(radioTd, tr.children[0] ?? null);
                         }
-                        setAttr(radio, "name", `${prefix}${pid}-sel`);
-                        setAttr(radio, "aria-label", `Select ${first || node.id}`);
                         const on = sel === node.id;
+                        if (!on && radio.checked)
+                            radio.checked = false;
+                        setAttrs(radio, { name: `${prefix}${pid}-sel`, "aria-label": `Select ${(keys.length ? fmt(own(keys[0])) : "") || node.id}` });
                         if (Boolean(radio.checked) !== on)
                             radio.checked = on;
                         setAttr(tr, "data-selected", on ? "true" : null);
                     }
                     else {
                         if (radioTd) {
-                            radioTd.parentNode?.removeChild(radioTd);
+                            clearListen(radioListen);
+                            detach(radioTd);
                             radioTd = radio = null;
                         }
                         setAttr(tr, "data-selected", null);
                     }
                     const off = selectable ? 1 : 0;
                     for (let i = 0; i < keys.length; i++) {
-                        let td = tr.children[off + i];
-                        if (!td) {
-                            td = doc.createElement("td");
-                            tr.appendChild(td);
-                        }
-                        setAttr(td, "data-col", keys[i]);
-                        setAttr(td, "data-align", cols?.[i].align ?? null);
-                        setText(td, fmt(cells[keys[i]]));
+                        const td = childAt(tr, off + i, "td");
+                        setAttrs(td, { "data-col": keys[i], "data-align": cols?.[i].align ?? null });
+                        setText(td, fmt(own(keys[i])));
                     }
-                    while (tr.children.length > off + keys.length)
-                        tr.removeChild(tr.children[tr.children.length - 1]);
+                    trimEl(tr, off + keys.length);
                 };
-                const update = (n) => {
-                    curNode = n;
-                    sync();
-                };
+                const update = (n) => { curNode = n; sync(); };
                 update(node);
-                return { instance: { element: tr, update }, syncRow: sync };
+                return { element: tr, update, syncRow: sync, dispose: () => clearListen(radioListen) };
             }
             case "chart": {
-                const fig = doc.createElement("figure");
-                const titleEl = mk(doc, "figcaption", { id: id("title") });
+                const fig = h("figure"), titleEl = h("figcaption", { id: id("title") });
                 fig.appendChild(titleEl);
-                let summaryEl = null;
-                const svg = mkSvg(doc, "svg", { "aria-hidden": "true", viewBox: "0 0 400 180", "data-part": "drawing" });
-                fig.appendChild(svg);
-                const details = mk(doc, "details", { "data-part": "data" });
-                const sum = doc.createElement("summary");
-                const tbl = doc.createElement("table");
-                const cap = doc.createElement("caption");
-                const thead = doc.createElement("thead");
-                const tbody = doc.createElement("tbody");
-                tbl.appendChild(cap);
-                tbl.appendChild(thead);
-                tbl.appendChild(tbody);
-                details.appendChild(sum);
-                details.appendChild(tbl);
+                let summaryEl = null, limitEl = null;
+                const svg = addSvg(fig, "svg", { "aria-hidden": "true", viewBox: "0 0 400 180", "data-part": "drawing" });
+                const details = h("details", { "data-part": "data" }), sum = h("summary"), { table: tbl, caption: cap, headRow, tbody } = mkTable();
+                append(details, sum, tbl);
                 fig.appendChild(details);
-                let curNode = node;
-                let lastKey = "";
-                let lastSel = "";
+                let curNode = node, lastKey = "", lastSel = "";
+                const syncSel = (sel) => {
+                    lastSel = sel;
+                    for (const c of svg.children) {
+                        const pt = c.getAttribute("data-point");
+                        if (pt !== null)
+                            setAttr(c, "data-selected", sel !== "" && sel === pt ? "true" : null);
+                    }
+                    for (const tr of tbody.children) {
+                        const on = sel !== "" && sel === tr.getAttribute("data-point"), r = tr.children[0]?.children[0];
+                        setAttr(tr, "data-selected", on ? "true" : null);
+                        if (r && Boolean(r.checked) !== on)
+                            r.checked = on;
+                    }
+                };
                 const selectPt = (pt) => {
-                    setInput(pt);
+                    if (!setInput(pt)) {
+                        syncSel(fmt(valOf(curView()?.getNode(node.id) ?? curNode, "selected")));
+                        return;
+                    }
                     if (curNode.action)
-                        act();
+                        actNode(node.id);
                 };
                 listen(svg, "click", (ev) => {
                     for (let cur = ev.target; cur && cur !== svg; cur = cur.parentNode) {
@@ -960,31 +887,52 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                         }
                     }
                 });
-                listen(tbody, "change", (ev) => {
-                    const t = ev.target;
-                    if (t?.tagName === "INPUT" && t.checked)
-                        selectPt(t.value);
-                });
+                listen(tbody, "change", (ev) => { const t = ev.target; if (t?.tagName === "INPUT" && t.checked)
+                    selectPt(t.value); });
                 const update = (n) => {
                     curNode = n;
-                    const p = n.props;
-                    const lbl = str(p.label);
+                    const p = n.props, lbl = str(p.label), kind = str(p.kind, "bar");
                     setText(titleEl, lbl);
                     setText(sum, `Data table: ${lbl}`);
                     setText(cap, lbl);
-                    summaryEl = syncOpt(doc, fig, summaryEl, str(p.summary), "p", { "data-part": "summary" }, svg);
-                    const kind = str(p.kind, "bar");
+                    summaryEl = syncOpt(fig, summaryEl, str(p.summary), "p", { "data-part": "summary" }, limitEl ?? svg);
                     setAttr(fig, "data-kind", kind);
-                    const pts = Array.isArray(p.points) ? p.points.map(fmt) : [];
-                    const series = readSeries(p.series);
-                    const sel = fmt(n.input ? n.input.value : p.selected);
-                    const key = `${kind}|${pts.join("\0")}|${series.map((s) => `${s.name}:${s.values.join(",")}`).join(";")}`;
-                    const count = Math.max(pts.length, ...series.map((s) => s.values.length), 0);
+                    const rp = Array.isArray(p.points) ? p.points : [], rs = Array.isArray(p.series) ? p.series : [];
+                    let count = rp.length, total = 0, over = rs.length > 64 || count > 2_000;
+                    const series = [];
+                    for (const s of rs) {
+                        if (over)
+                            break;
+                        if (!s || typeof s !== "object" || typeof s.name !== "string" || !Array.isArray(s.values))
+                            continue;
+                        if (s.values.length > count)
+                            count = s.values.length;
+                        total += s.values.length;
+                        if (count > 2_000 || total > 10_000) {
+                            over = true;
+                            break;
+                        }
+                        series.push({ name: s.name, values: s.values.filter((v) => typeof v === "number" && Number.isFinite(v)) });
+                    }
+                    setAttr(fig, "data-limit-exceeded", over ? "true" : null);
+                    setBool(svg, "hidden", over);
+                    setBool(details, "hidden", over);
+                    if (over) {
+                        trimEl(svg);
+                        trimEl(headRow);
+                        trimEl(tbody);
+                        lastKey = "";
+                        lastSel = "\0";
+                        limitEl = syncOpt(fig, limitEl, "Exceeds limit (64 series, 2000 points, 10000 values).", "p", { "data-part": "limit" }, svg);
+                        return;
+                    }
+                    detach(limitEl);
+                    limitEl = null;
+                    const pts = rp.map(fmt), sel = fmt(valOf(n, "selected")), key = JSON.stringify([kind, pts, series]);
                     if (key !== lastKey) {
                         lastKey = key;
-                        clearEl(svg);
-                        let maxV = 0;
-                        let minV = 0;
+                        trimEl(svg);
+                        let maxV = 0, minV = 0;
                         for (const s of series)
                             for (const v of s.values) {
                                 if (v > maxV)
@@ -992,346 +940,304 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                                 if (v < minV)
                                     minV = v;
                             }
-                        const span = maxV - minV || 1;
-                        const padL = 24, padT = 14, w = 360, h = 140, baseY = 154;
-                        svg.appendChild(mkSvg(doc, "line", { x1: "24", y1: "154", x2: "384", y2: "154", "data-part": "axis" }));
+                        const span = maxV - minV || 1, yOf = (v) => 154 - ((v - minV) / span) * 140, zeroY = yOf(0);
+                        const xAt = (i) => 24 + (kind === "line" ? (count === 1 ? 180 : (i / (count - 1)) * 360) : (i + 0.5) * (360 / count));
+                        addSvg(svg, "line", { x1: "24", y1: zeroY.toFixed(1), x2: "384", y2: zeroY.toFixed(1), "data-part": "axis" });
                         if (count > 0 && series.length > 0) {
                             if (kind === "line") {
                                 series.forEach((s, si) => {
-                                    const coords = s.values.map((v, i) => {
-                                        const x = padL + (count === 1 ? w / 2 : (i / (count - 1)) * w);
-                                        const y = padT + h - ((v - minV) / span) * h;
-                                        return [x.toFixed(1), y.toFixed(1)];
-                                    });
-                                    svg.appendChild(mkSvg(doc, "polyline", { fill: "none", points: coords.map((c) => c.join(",")).join(" "), "data-series": String(si) }));
-                                    coords.forEach(([cx, cy], i) => {
-                                        svg.appendChild(mkSvg(doc, "circle", { cx, cy, r: "5", "data-series": String(si), "data-point": String(i) }));
-                                    });
+                                    const ds = String(si), coords = s.values.map((v, i) => [xAt(i).toFixed(1), yOf(v).toFixed(1)]);
+                                    addSvg(svg, "polyline", { fill: "none", points: coords.map((c) => c.join(",")).join(" "), "data-series": ds });
+                                    coords.forEach(([cx, cy], i) => addSvg(svg, "circle", { cx, cy, r: "5", "data-series": ds, "data-point": String(i) }));
                                 });
                             }
                             else {
-                                const gw = w / count;
-                                const bw = Math.max(4, (gw * 0.76) / series.length);
+                                const gw = 360 / count, bw = Math.max(4, (gw * 0.76) / series.length), wBar = Math.max(2, bw - 2).toFixed(1);
                                 for (let i = 0; i < count; i++) {
-                                    const gx = padL + i * gw + gw * 0.12;
+                                    const gx = 24 + i * gw + gw * 0.12, dp = String(i);
                                     series.forEach((s, si) => {
-                                        const bh = Math.max(2, (((s.values[i] ?? 0) - minV) / span) * h);
-                                        svg.appendChild(mkSvg(doc, "rect", {
-                                            x: (gx + si * bw).toFixed(1),
-                                            y: (baseY - bh).toFixed(1),
-                                            width: Math.max(2, bw - 2).toFixed(1),
-                                            height: bh.toFixed(1),
-                                            "data-series": String(si),
-                                            "data-point": String(i),
-                                        }));
+                                        const v = s.values[i] ?? 0, bh = v === 0 ? 0 : Math.max(2, Math.abs(zeroY - yOf(v)));
+                                        addSvg(svg, "rect", { x: (gx + si * bw).toFixed(1), y: (v < 0 ? zeroY : zeroY - bh).toFixed(1), width: wBar, height: bh.toFixed(1), "data-series": String(si), "data-point": dp });
                                     });
                                 }
                             }
                             const step = Math.max(1, Math.ceil(count / 8));
                             for (let i = 0; i < count; i += step) {
-                                const x = kind === "line" ? padL + (count === 1 ? w / 2 : (i / (count - 1)) * w) : padL + (i + 0.5) * (w / count);
-                                const tx = mkSvg(doc, "text", { x: x.toFixed(1), y: "172", "text-anchor": "middle", "font-size": "11" });
-                                tx.textContent = pts[i] ?? String(i);
-                                svg.appendChild(tx);
+                                addSvg(svg, "text", { x: xAt(i).toFixed(1), y: "172", "text-anchor": "middle", "font-size": "11" }).textContent = pts[i] ?? String(i);
                             }
                         }
-                        clearEl(thead);
-                        const htr = doc.createElement("tr");
-                        for (const t of ["Select", "Point", ...series.map((s) => s.name)])
-                            htr.appendChild(mk(doc, "th", { scope: "col" }, t));
-                        thead.appendChild(htr);
-                        clearEl(tbody);
+                        setText(childAt(headRow, 0, "th", { scope: "col" }), "Select");
+                        setText(childAt(headRow, 1, "th", { scope: "col" }), "Point");
+                        for (let i = 0; i < series.length; i++)
+                            setText(childAt(headRow, 2 + i, "th", { scope: "col" }), series[i].name);
+                        trimEl(headRow, 2 + series.length);
                         const rName = id("point");
                         for (let i = 0; i < count; i++) {
                             const ptLbl = pts[i] ?? String(i);
-                            const tr = mk(doc, "tr", { "data-point": String(i) });
-                            const std = doc.createElement("td");
-                            const r = mk(doc, "input", { type: "radio", name: rName, value: String(i), "aria-label": `Select ${ptLbl}` });
-                            r.type = "radio";
-                            std.appendChild(r);
-                            tr.appendChild(std);
-                            tr.appendChild(mk(doc, "th", { scope: "row" }, ptLbl));
-                            for (const s of series)
-                                tr.appendChild(mk(doc, "td", undefined, s.values[i] !== undefined ? String(s.values[i]) : ""));
-                            tbody.appendChild(tr);
+                            let tr = tbody.children[i];
+                            if (!tr) {
+                                tr = h("tr", { "data-point": String(i) });
+                                const std = h("td");
+                                std.appendChild(h("input", { type: "radio", name: rName, value: String(i) }));
+                                append(tr, std, h("th", { scope: "row" }));
+                                tbody.appendChild(tr);
+                            }
+                            else
+                                setAttr(tr, "data-point", String(i));
+                            setAttr(tr.children[0].children[0], "aria-label", `Select ${ptLbl}`);
+                            setText(tr.children[1], ptLbl);
+                            for (let si = 0; si < series.length; si++)
+                                setText(childAt(tr, 2 + si, "td"), fmt(series[si].values[i]));
+                            trimEl(tr, 2 + series.length);
                         }
+                        trimEl(tbody, count);
                         lastSel = "\0";
                     }
-                    if (sel !== lastSel) {
-                        lastSel = sel;
-                        for (let i = 0; i < svg.children.length; i++) {
-                            const c = svg.children[i];
-                            const pt = c.getAttribute("data-point");
-                            if (pt !== null)
-                                setAttr(c, "data-selected", sel !== "" && (sel === pt || sel === pts[Number(pt)]) ? "true" : null);
-                        }
-                        for (let i = 0; i < tbody.children.length; i++) {
-                            const tr = tbody.children[i];
-                            const pt = tr.getAttribute("data-point") ?? String(i);
-                            const on = sel !== "" && (sel === pt || sel === pts[i]);
-                            setAttr(tr, "data-selected", on ? "true" : null);
-                            const r = tr.children[0]?.children[0];
-                            if (r && Boolean(r.checked) !== on)
-                                r.checked = on;
-                        }
-                    }
+                    if (sel !== lastSel)
+                        syncSel(sel);
                 };
                 update(node);
-                return { instance: { element: fig, update } };
+                return { element: fig, update };
             }
             case "asset": {
-                const wrap = doc.createElement("div");
-                let inner = null;
-                let lblEl = null;
-                let mode = "";
+                const wrap = h("div");
+                let inner = null, lblEl = null, mode = "";
                 const update = (n) => {
-                    const p = n.props;
-                    const ref = {
-                        uri: str(p.uri),
-                        mediaType: str(p.mediaType),
-                        label: str(p.label),
-                        ...(num(p.bytes) !== undefined ? { bytes: num(p.bytes) } : {}),
-                        ...(str(p.digest) ? { digest: str(p.digest) } : {}),
-                    };
-                    const url = resolveAsset(ref);
-                    const nextMode = !url ? "none" : ref.mediaType.startsWith("image/") ? "image" : ref.mediaType.startsWith("audio/") ? "audio" : "link";
-                    if (nextMode !== mode) {
-                        clearEl(wrap);
+                    const p = n.props, bytes = num(p.bytes), digest = str(p.digest);
+                    const ref = { uri: str(p.uri), mediaType: str(p.mediaType), label: str(p.label), ...(bytes !== undefined ? { bytes } : {}), ...(digest ? { digest } : {}) };
+                    const url = resolveAsset(ref, node.id);
+                    const next = !url ? "none" : ref.mediaType.startsWith("image/") ? "image" : ref.mediaType.startsWith("audio/") ? "audio" : "link";
+                    if (next !== mode) {
+                        trimEl(wrap);
                         inner = lblEl = null;
-                        mode = nextMode;
-                        if (nextMode === "image")
-                            wrap.appendChild((inner = doc.createElement("img")));
-                        else if (nextMode === "audio") {
-                            wrap.appendChild((lblEl = mk(doc, "span", { "data-part": "label" })));
-                            wrap.appendChild((inner = mk(doc, "audio", { controls: "" })));
+                        mode = next;
+                        if (next === "audio" || next === "none")
+                            wrap.appendChild((lblEl = h("span", { "data-part": "label" })));
+                        if (next !== "none")
+                            wrap.appendChild((inner = h(next === "image" ? "img" : next === "audio" ? "audio" : "a", next === "audio" ? { controls: "" } : undefined)));
+                    }
+                    if (inner) {
+                        if (next === "image")
+                            setAttrs(inner, { src: url, alt: ref.label });
+                        else if (next === "audio")
+                            setAttrs(inner, { src: url, "aria-label": ref.label });
+                        else {
+                            setAttrs(inner, { href: url, rel: "noopener noreferrer" });
+                            setText(inner, ref.label);
                         }
-                        else if (nextMode === "link")
-                            wrap.appendChild((inner = mk(doc, "a", { rel: "noopener noreferrer" })));
-                        else
-                            wrap.appendChild((lblEl = mk(doc, "span", { "data-part": "label" })));
                     }
-                    if (nextMode === "image" && inner) {
-                        setAttr(inner, "src", url);
-                        setAttr(inner, "alt", ref.label);
-                    }
-                    else if (nextMode === "audio" && inner && lblEl) {
-                        setAttr(inner, "src", url);
-                        setAttr(inner, "aria-label", ref.label);
+                    if (lblEl)
                         setText(lblEl, ref.label);
-                    }
-                    else if (nextMode === "link" && inner) {
-                        setAttr(inner, "href", url);
-                        setAttr(inner, "rel", "noopener noreferrer");
-                        setText(inner, ref.label);
-                    }
-                    else if (lblEl) {
-                        setText(lblEl, ref.label);
-                    }
                 };
                 update(node);
-                return { instance: { element: wrap, update } };
+                return { element: wrap, update };
             }
-            default:
-                return null;
+            default: return null;
         }
     }
     function createNode(node, view) {
-        const bucket = [];
-        let instance;
-        let syncRow;
+        const bucket = [], id = (part) => `${prefix}${node.id}-${part}`;
         const custom = options.components && Object.hasOwn(options.components, node.type) ? options.components[node.type] : undefined;
-        if (custom) {
-            const ctx = Object.freeze({
-                document: doc,
-                view,
-                node,
-                id: (part) => `${prefix}${node.id}-${part}`,
-                setInput: (value) => { session.surface(surfaceId)?.setInput(node.id, value); },
-                act: () => {
-                    const v = session.surface(surfaceId);
-                    return v ? v.act(node.id) : { ok: false, code: "disposed", message: "Surface is closed." };
-                },
-                resolveAsset,
-            });
-            try {
-                instance = custom(ctx);
-            }
-            catch (err) {
-                reportError(err, node.id);
-                instance = makeFallback(node);
-            }
+        let inst, ok = false;
+        try {
+            inst = custom
+                ? custom(Object.freeze({
+                    document: doc, view, node, id,
+                    setInput: (value) => { curView()?.setInput(node.id, value); },
+                    act: () => actNode(node.id),
+                    resolveAsset: (asset) => resolveAsset(asset, node.id),
+                }))
+                : createBuiltIn(node, bucket, id) ?? makeFallback(node);
+            if (!inst?.element)
+                throw new TypeError(`Missing element: "${node.type}".`);
+            ok = true;
         }
-        else {
-            const built = createBuiltIn(node, bucket);
-            instance = built ? built.instance : makeFallback(node);
-            syncRow = built?.syncRow;
+        catch (err) {
+            clearListen(bucket);
+            reportError(err, node.id);
+            inst = makeFallback(node);
         }
-        applyCommon(instance.element, node, node.type === "button" && node.action?.state === "pending");
+        const m = { id: node.id, type: node.type, inst, lastNode: node, listeners: ok ? bucket : [] };
+        applyCommon(m, node, ok && node.type === "button" && node.action?.state === "pending");
         created += 1;
-        return { id: node.id, type: node.type, instance, lastNode: node, listeners: bucket, syncRow };
+        return m;
     }
-    function disposeManaged(m, detach, view) {
-        deferredMoves.delete(m.id);
-        if (m.instance.slot) {
-            const stack = [m.instance.slot];
+    function disposeManaged(m, detachEl, view) {
+        defUpdates.delete(m.id);
+        defParents.delete(m.id);
+        overTables.delete(m.id);
+        if (m.inst.slot) {
+            const stack = [m.inst.slot];
             while (stack.length > 0) {
                 const cur = stack.pop();
                 for (let i = cur.children.length - 1; i >= 0; i--) {
-                    const ch = cur.children[i];
-                    const cid = ch.getAttribute("data-node-id");
+                    const ch = cur.children[i], cid = ch.getAttribute("data-node-id");
                     if (cid && cid !== m.id && (!view || !view.getNode(cid))) {
                         const cm = instances.get(cid);
                         if (cm)
                             disposeManaged(cm, false, view);
                     }
-                    else if (ch.children.length > 0) {
+                    else if (ch.children.length > 0)
                         stack.push(ch);
-                    }
                 }
             }
         }
-        if (detach)
-            m.instance.element.parentNode?.removeChild(m.instance.element);
+        const rootEl = m.inst.element;
+        if (detachEl)
+            detach(rootEl);
         try {
-            m.instance.dispose?.();
+            m.inst.dispose?.();
         }
         catch (err) {
             reportError(err, m.id);
         }
         clearListen(m.listeners);
-        scrollable.delete(m.instance.element);
-        scrolled.delete(m.instance.element);
-        if (m.instance.slot) {
-            scrollable.delete(m.instance.slot);
-            scrolled.delete(m.instance.slot);
+        for (const set of elSets) {
+            if (set.size > 0)
+                for (const s of [...set])
+                    if (s === rootEl || rootEl.contains(s))
+                        set.delete(s);
         }
-        instances.delete(m.id);
+        if (instances.get(m.id) === m)
+            instances.delete(m.id);
         removed += 1;
     }
+    function swapManaged(m, next, view) {
+        m.inst.element.parentNode?.insertBefore(next.inst.element, m.inst.element);
+        if (m.inst.slot && next.inst.slot) {
+            for (const ch of [...m.inst.slot.children])
+                place(next.inst.slot, ch, null, m.id);
+        }
+        disposeManaged(m, true, view);
+        if (!disposed)
+            instances.set(m.id, next);
+    }
+    function mountChildren(slot, pid, view, livePlace) {
+        for (const cid of view.getChildIds(pid)) {
+            const cm = ensureSubtree(cid, view, livePlace);
+            if (cm && !disposed)
+                place(slot, cm.inst.element, null, pid);
+        }
+    }
     function updateManaged(m, node, view) {
-        if (m.lastNode === node)
+        if (disposed || m.lastNode === node)
             return m;
         if (m.type !== node.type) {
-            const next = createNode(node, view);
-            if (m.instance.slot && next.instance.slot) {
-                while (m.instance.slot.children.length > 0)
-                    place(next.instance.slot, m.instance.slot.children[0], null);
+            if (m.inst.slot && typeof m.inst.slot.moveBefore !== "function" && hasComposing(m.inst.slot, view)) {
+                defUpdates.add(node.id);
+                defParents.add(node.id);
+                return m;
             }
-            m.instance.element.parentNode?.insertBefore(next.instance.element, m.instance.element);
-            disposeManaged(m, true);
-            instances.set(node.id, next);
-            return next;
+            const next = createNode(node, view);
+            if (disposed)
+                return m;
+            swapManaged(m, next, view);
+            if (!disposed && !m.inst.slot && next.inst.slot)
+                mountChildren(next.inst.slot, node.id, view, true);
+            const latest = view.getNode(node.id);
+            return !disposed && latest && latest !== next.lastNode ? updateManaged(next, latest, view) : next;
         }
         try {
-            m.instance.update(node);
-            applyCommon(m.instance.element, node, node.type === "button" && node.action?.state === "pending");
+            m.inst.update(node);
+            applyCommon(m, node, node.type === "button" && node.action?.state === "pending");
         }
         catch (err) {
             reportError(err, node.id);
-            const fb = makeFallback(node);
-            applyCommon(fb.element, node);
-            m.instance.element.parentNode?.insertBefore(fb.element, m.instance.element);
-            disposeManaged(m, true);
-            const wrapped = { id: node.id, type: node.type, instance: fb, lastNode: node, listeners: [] };
-            instances.set(node.id, wrapped);
+            if (disposed)
+                return m;
+            const wrapped = { id: node.id, type: node.type, inst: makeFallback(node, Boolean(m.inst.slot)), lastNode: node, listeners: [] };
+            applyCommon(wrapped, node);
+            swapManaged(m, wrapped, view);
             return wrapped;
         }
         m.lastNode = node;
         updated += 1;
         return m;
     }
-    function getRef(slot, id, view) {
-        const nextId = view.getNextId(id);
-        if (nextId !== undefined) {
-            const nextEl = instances.get(nextId)?.instance.element;
-            if (nextEl && nextEl.parentNode === slot)
-                return nextEl;
-        }
-        return slot === root && alertEl?.parentNode === root ? alertEl : null;
-    }
     function placeNode(id, el, view) {
-        const pid = view.getParentId(id);
-        if (!pid)
+        const pid = view.getParentId(id), slot = pid ? (pid === surfaceId ? root : instances.get(pid)?.inst.slot) : undefined;
+        if (!slot)
             return;
-        const slot = pid === surfaceId ? root : instances.get(pid)?.instance.slot;
-        if (slot)
-            place(slot, el, getRef(slot, id, view), id);
+        const nextId = view.getNextId(id), nextEl = nextId !== undefined ? instances.get(nextId)?.inst.element : undefined;
+        place(slot, el, nextEl && nextEl.parentNode === slot ? nextEl : slot === root && alertEl?.parentNode === root ? alertEl : null, pid);
     }
     function ensureSubtree(id, view, livePlace) {
+        if (disposed)
+            return null;
         const node = view.getNode(id);
         if (!node)
             return null;
         let m = instances.get(id);
-        const isNew = !m;
+        const isNew = !m, hadSlot = Boolean(m?.inst.slot);
         if (!m) {
             m = createNode(node, view);
+            if (disposed)
+                return null;
             instances.set(id, m);
+            const latest = view.getNode(id);
+            if (latest && latest !== m.lastNode)
+                m = updateManaged(m, latest, view);
         }
-        else {
+        else
             m = updateManaged(m, node, view);
-        }
-        const slot = m.instance.slot;
-        if (slot && isNew) {
+        if (disposed)
+            return null;
+        const slot = m.inst.slot;
+        if (slot && (isNew || !hadSlot)) {
             if (livePlace)
-                placeNode(id, m.instance.element, view);
-            for (const cid of view.getChildIds(id)) {
-                const cm = ensureSubtree(cid, view, livePlace);
-                if (cm)
-                    place(slot, cm.instance.element, null, cid);
-            }
+                placeNode(id, m.inst.element, view);
+            mountChildren(slot, id, view, livePlace);
         }
         return m;
     }
-    function clearContent() {
+    function clearContent(keepFallback = false) {
+        for (const dm of [...defRemovals])
+            disposeManaged(dm, true);
         for (const m of [...instances.values()])
             disposeManaged(m, true);
-        instances.clear();
-        scrolled.clear();
-        scrollable.clear();
-        composing.clear();
-        deferredMoves.clear();
-        alertEl?.parentNode?.removeChild(alertEl);
-        fallbackEl?.parentNode?.removeChild(fallbackEl);
-        alertEl = fallbackEl = null;
+        for (const s of [defRemovals, instances, ...elSets, defParents, defUpdates, overTables])
+            s.clear();
+        detach(alertEl);
+        alertEl = null;
+        if (!keepFallback) {
+            detach(fallbackEl);
+            fallbackEl = null;
+        }
     }
     function syncInfo(info) {
-        setAttr(root, "data-surface-id", surfaceId);
-        setAttr(root, "data-surface-status", info.status);
-        setAttr(root, "data-surface-waiting", info.waiting === "no" ? null : info.waiting);
+        setAttrs(root, { "data-surface-id": surfaceId, "data-surface-status": info.status, "data-surface-waiting": info.waiting === "no" ? null : info.waiting });
         if (info.missing.length > 0) {
-            for (const m of [...instances.values()])
-                disposeManaged(m, true);
-            alertEl?.parentNode?.removeChild(alertEl);
-            alertEl = null;
-            fallbackEl = syncOpt(doc, root, fallbackEl, info.fallback || "This surface requires capabilities not supported here.", "p", { "data-surface-fallback": "true" });
+            clearContent(true);
+            fallbackEl = syncOpt(root, fallbackEl, info.fallback || "Unsupported surface requirements.", "p", { "data-surface-fallback": "true" });
             return true;
         }
-        fallbackEl = syncOpt(doc, root, fallbackEl, "", "p", { "data-surface-fallback": "true" });
+        detach(fallbackEl);
+        fallbackEl = null;
         const alertMsg = info.status === "failed" ? (info.error ? `${info.error.code}: ${info.error.message}` : "Surface failed.") : "";
-        alertEl = syncOpt(doc, root, alertEl, alertMsg, "div", { role: "alert", "data-surface-alert": "true" });
+        alertEl = syncOpt(root, alertEl, alertMsg, "div", { role: "alert", "data-surface-alert": "true" });
         return false;
     }
     function mountFull(view) {
         mounted = true;
-        if (syncInfo(view.info()))
+        if (syncInfo(view.info()) || disposed)
             return;
         const frag = typeof doc.createDocumentFragment === "function" ? doc.createDocumentFragment() : null;
         for (const cid of view.getChildIds(surfaceId)) {
             const m = ensureSubtree(cid, view, false);
-            if (m) {
+            if (m && !disposed) {
                 if (frag)
-                    frag.appendChild(m.instance.element);
+                    frag.appendChild(m.inst.element);
                 else
-                    place(root, m.instance.element, alertEl, cid);
+                    place(root, m.inst.element, alertEl, surfaceId);
             }
         }
-        if (frag)
+        if (frag && !disposed)
             root.insertBefore(frag, alertEl);
     }
     function applyChange(change) {
         if (disposed || change.surfaceId !== surfaceId)
             return;
-        const view = session.surface(surfaceId);
+        const view = curView();
         if (change.cause === "closed" || !view) {
             mounted = false;
             clearContent();
@@ -1342,88 +1248,122 @@ export function mountSurface(root, session, surfaceId, options = {}) {
             mountFull(view);
             return;
         }
-        if (change.info ? syncInfo(view.info()) : view.info().missing.length > 0)
+        const wasFallback = fallbackEl !== null;
+        if (change.info || wasFallback) {
+            if (syncInfo(view.info()))
+                return;
+            if (wasFallback) {
+                mountFull(view);
+                return;
+            }
+        }
+        else if (view.info().missing.length > 0)
             return;
-        let focusLost = false;
-        let nextFocus = null;
-        if (change.removed.length > 0) {
-            const active = getActive(root, doc);
-            if (active && root.contains(active)) {
-                const gone = [];
-                let activeGone = false;
-                for (const rid of change.removed) {
-                    if (view.getNode(rid))
-                        continue;
-                    const m = instances.get(rid);
-                    if (m) {
-                        gone.push(m);
-                        if (!activeGone && m.instance.element.contains(active))
-                            activeGone = true;
-                    }
-                }
-                if (activeGone) {
-                    focusLost = true;
-                    const all = [];
-                    collectFocusables(root, all);
-                    const idx = all.indexOf(active);
-                    for (let i = idx + 1; idx >= 0 && i < all.length; i++) {
-                        if (!gone.some((g) => g.instance.element.contains(all[i]))) {
-                            nextFocus = all[i];
-                            break;
-                        }
+        let active = null, activeOwnerId = null, preNext = null;
+        const curActive = getActive(root, doc);
+        if (curActive && curActive !== root && root.contains(curActive)) {
+            const touched = new Set([...change.removed, ...change.updated, ...change.placed]);
+            let fromEl = curActive, hit = false;
+            for (let cur = curActive; cur && cur !== root; cur = cur.parentNode) {
+                if (cur.getAttribute?.("data-part") === "conflict")
+                    fromEl = cur;
+                const nid = cur.getAttribute?.("data-node-id");
+                if (nid) {
+                    if (!activeOwnerId)
+                        activeOwnerId = nid;
+                    if (touched.has(nid) || !view.getNode(nid)) {
+                        hit = true;
+                        break;
                     }
                 }
             }
-        }
-        for (const id of change.removed) {
-            if (view.getNode(id))
-                continue;
-            const m = instances.get(id);
-            if (m)
-                disposeManaged(m, true, view);
-        }
-        for (const id of change.placed) {
-            const m = ensureSubtree(id, view, true);
-            if (m) {
-                placeNode(id, m.instance.element, view);
-                m.syncRow?.();
+            if (hit) {
+                active = curActive;
+                preNext = findNextFocusable(root, fromEl, view);
             }
         }
         for (const id of change.updated) {
-            const node = view.getNode(id);
-            const m = node ? instances.get(id) : undefined;
+            if (disposed)
+                return;
+            const node = view.getNode(id), m = node ? instances.get(id) : undefined;
             if (node && m)
                 updateManaged(m, node, view);
         }
-        if (focusLost) {
-            const cur = getActive(root, doc);
-            if (!cur || !root.contains(cur)) {
-                if (nextFocus && root.contains(nextFocus) && isFocusable(nextFocus))
-                    nextFocus.focus({ preventScroll: true });
+        for (const id of change.placed) {
+            if (disposed)
+                return;
+            const m = ensureSubtree(id, view, true);
+            if (m && !disposed) {
+                placeNode(id, m.inst.element, view);
+                m.inst.syncRow?.();
+            }
+        }
+        for (const id of change.removed) {
+            if (disposed)
+                return;
+            if (view.getNode(id))
+                continue;
+            const m = instances.get(id);
+            if (!m)
+                continue;
+            if (hasComposing(m.inst.element, view)) {
+                instances.delete(id);
+                defRemovals.add(m);
+            }
+            else
+                disposeManaged(m, true, view);
+        }
+        if (disposed)
+            return;
+        if (overTables.size > 0) {
+            for (const tid of [...overTables]) {
+                const tNode = view.getNode(tid), tm = instances.get(tid);
+                if (!tNode || !tm)
+                    overTables.delete(tid);
+                else if (!overTable(readPairs(tNode.props.columns, "key", "label").length, view.getChildIds(tid).length))
+                    tm.inst.update(tNode);
+            }
+        }
+        if (active) {
+            const nowActive = getActive(root, doc);
+            if (!nowActive || nowActive === doc.body || !root.contains(nowActive)) {
+                const ownerEl = activeOwnerId ? instances.get(activeOwnerId)?.inst.element : undefined;
+                const target = (preNext && root.contains(preNext) && isFocusable(preNext) ? preNext : null) ??
+                    (ownerEl && root.contains(ownerEl) ? findNextFocusable(root, ownerEl, view) : null);
+                if (target)
+                    target.focus(NO_SCROLL);
                 else {
                     setAttr(root, "tabindex", "-1");
-                    root.focus({ preventScroll: true });
+                    root.focus(NO_SCROLL);
                 }
             }
         }
     }
-    const unsubscribe = session.subscribe(applyChange);
-    const initialView = session.surface(surfaceId);
-    if (initialView)
-        mountFull(initialView);
+    let unsubscribe = null;
+    const dispose = () => {
+        if (disposed)
+            return;
+        disposed = true;
+        mounted = false;
+        unsubscribe?.();
+        clearContent();
+        clearListen(rootListen);
+        mountedRoots.delete(root);
+    };
+    try {
+        unsubscribe = session.subscribe(applyChange);
+        const initialView = curView();
+        if (initialView)
+            mountFull(initialView);
+    }
+    catch (err) {
+        dispose();
+        throw err;
+    }
     return {
         surfaceId,
-        element: (nodeId) => instances.get(nodeId)?.instance.element,
+        element: (nodeId) => instances.get(nodeId)?.inst.element,
         stats: () => ({ nodes: instances.size, created, updated, moved, removed, listeners: listenerCount }),
-        dispose() {
-            if (disposed)
-                return;
-            disposed = true;
-            mounted = false;
-            unsubscribe();
-            clearContent();
-            clearListen(rootListeners);
-            mountedRoots.delete(root);
-        },
+        dispose,
     };
 }
