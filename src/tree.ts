@@ -78,6 +78,17 @@ function validNode<N extends SurfaceNode>(node: N, rootId: string): boolean {
     (node.children === undefined || Array.isArray(node.children))
 }
 
+// Both indexing and admission traverse exactly the own slots of a plain array.
+// Never delegate traversal or the node budget to a caller-provided iterator.
+function childCount(children: readonly SurfaceNode[]): number {
+  if (!Array.isArray(children) || Object.getPrototypeOf(children) !== Array.prototype ||
+      Object.hasOwn(children, Symbol.iterator)) return -1
+  const length = Object.getOwnPropertyDescriptor(children, "length")
+  if (!length || length.configurable || length.enumerable || !Number.isSafeInteger(length.value) ||
+      length.value < 0 || length.value !== children.length) return -1
+  return length.value
+}
+
 export function nodeMap<N extends SurfaceNode>(
   root: SurfaceTree<N>,
   options?: TreeOptions<N>,
@@ -89,12 +100,17 @@ export function nodeMap<N extends SurfaceNode>(
     const stack = [{ children: root.children, depth: 1 }]
     while (stack.length) {
       const { children, depth } = stack.pop()!
-      if (depth > limits.maxDepth || children.length > limits.maxNodes - nodes.size) return null
-      for (const node of children) {
-        if (!validNode(node, root.id) || nodes.has(node.id) ||
-            (limits.validateNode && !limits.validateNode(node))) return null
-        nodes.set(node.id, node)
-        if (node.children?.length) stack.push({ children: node.children as readonly N[], depth: depth + 1 })
+      const count = childCount(children)
+      if (count < 0 || count > limits.maxNodes - nodes.size || (count && depth > limits.maxDepth)) return null
+      for (let i = 0; i < count; i++) {
+        if (!Object.hasOwn(children, i)) return null
+        const node = children[i]
+        if (!validNode(node, root.id)) return null
+        const id = node.id
+        if (nodes.has(id) || (limits.validateNode && !limits.validateNode(node))) return null
+        nodes.set(id, node)
+        const nested = node.children as readonly N[] | undefined
+        if (nested !== undefined) stack.push({ children: nested, depth: depth + 1 })
       }
     }
     return nodes
@@ -106,18 +122,35 @@ export function nodeMap<N extends SurfaceNode>(
 // Detach host data once, including arbitrary payload fields. Never freeze caller
 // objects. Non-JSON structured-clone types (Date, Map, etc.) have mutable internal
 // slots; they remain supported by patchTree but cannot enter the persistent cache.
-function freezePayload(value: object): boolean {
+function preparePayload(value: object, immutable: boolean): boolean {
+  // Inspect only the clone. Re-reading the original could invoke getters twice.
+  // structuredClone copies ArrayBuffers but retains SharedArrayBuffer storage.
+  const canShare = typeof SharedArrayBuffer !== "undefined"
+  if (!immutable && !canShare) return true
   const stack = [value]
   const seen = new Set<object>()
+  const visit = (child: unknown) => {
+    if (child && typeof child === "object") stack.push(child)
+  }
   while (stack.length) {
     const next = stack.pop()!
     if (seen.has(next)) continue
     seen.add(next)
-    if (!Array.isArray(next) && Object.getPrototypeOf(next) !== Object.prototype) return false
-    for (const child of Object.values(next)) {
-      if (child && typeof child === "object") stack.push(child)
+    if (immutable && !Array.isArray(next) && Object.getPrototypeOf(next) !== Object.prototype) return false
+    if (canShare && next instanceof SharedArrayBuffer) return false
+    if (ArrayBuffer.isView(next) || (typeof WebAssembly !== "undefined" && next instanceof WebAssembly.Memory)) {
+      if (canShare && next.buffer instanceof SharedArrayBuffer) return false
+      continue // no need to enumerate individual bytes
     }
-    Object.freeze(next)
+    if (next instanceof Map) {
+      for (const [key, item] of next) { visit(key); visit(item) }
+    } else if (next instanceof Set) {
+      for (const item of next) visit(item)
+    } else {
+      if (next instanceof Error) visit(next.cause) // non-enumerable on the clone
+      for (const child of Object.values(next)) visit(child)
+    }
+    if (immutable) Object.freeze(next)
   }
   return true
 }
@@ -138,7 +171,7 @@ function detach<T extends { children?: readonly SurfaceNode[] }>(source: T, owne
       } catch {
         throw uncloneable
       }
-      if (ownership.immutable && !freezePayload(value as object)) throw uncloneable
+      if (!preparePayload(value as object, ownership.immutable)) throw uncloneable
     }
     if (key === "__proto__") {
       Object.defineProperty(copy, key, { value, enumerable: true, writable: true, configurable: true })
@@ -155,37 +188,38 @@ function admitChildren<N extends SurfaceNode>(
   register: (entry: Entry<N>) => TreeRejectionCategory | undefined,
 ): TreeRejectionCategory | undefined {
   if (!container.children) return
-  const output: N[] = []
-  const stack = [{ children: container.children as readonly N[], count: container.children.length,
-    parent: container.id, depth, output }]
-  container.children = output
-  if (!Number.isSafeInteger(stack[0].count) || stack[0].count < 0) return "invalid_input"
-  remaining -= stack[0].count
+  const count = childCount(container.children)
+  if (count < 0) return "invalid_input"
+  remaining -= count
   if (remaining < 0) return "max_nodes"
+  const output = new Array<N>(count)
+  const stack = [{ children: container.children as readonly N[], next: 0, parent: container.id, depth, output }]
+  container.children = output
   while (stack.length) {
     const frame = stack[stack.length - 1]
-    const index = frame.output.length
-    if (index === frame.count) {
+    const index = frame.next++
+    if (index === frame.output.length) {
       stack.pop()
       continue
     }
     if (frame.depth > options.maxDepth) return "max_depth"
+    if (!Object.hasOwn(frame.children, index)) return "invalid_input"
     const source = frame.children[index]
     if (!isRecord(source)) return "invalid_input"
     const node = detach(source, ownership)
     if (!validNode(node, rootId)) return "invalid_input"
     const failure = register({ node, parent: frame.parent, index, depth: frame.depth })
     if (failure) return failure
-    frame.output.push(node)
+    frame.output[index] = node
     if (node.children) {
       const children = node.children as readonly N[]
-      const count = children.length
-      if (!Number.isSafeInteger(count) || count < 0) return "invalid_input"
+      const count = childCount(children)
+      if (count < 0) return "invalid_input"
       remaining -= count
       if (remaining < 0) return "max_nodes"
-      const output: N[] = []
+      const output = new Array<N>(count)
       node.children = output
-      if (count) stack.push({ children, count, parent: node.id, depth: frame.depth + 1, output })
+      if (count) stack.push({ children, next: 0, parent: node.id, depth: frame.depth + 1, output })
     }
   }
 }
@@ -381,7 +415,7 @@ function transact<N extends SurfaceNode>(
       if (!validNode(next, root.id)) return "invalid_input"
       if (target) {
         if (next.id !== target.node.id) return "replacement_id_mismatch"
-        if (count === 1 && !target.node.children?.length && (!next.children || next.children.length === 0)) {
+        if (count === 1 && !target.node.children?.length && (!next.children || childCount(next.children) === 0)) {
           return replaceLeaf(store, target, next, options)
         }
       }

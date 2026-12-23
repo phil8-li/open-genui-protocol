@@ -284,3 +284,79 @@ test("10,000-node JSON and compact batches produce identical writable, immutable
   assert.deepEqual(immutable, writable)
   assert.equal(tree.children[0].children[0].text, "")
 })
+
+test("tree indexing and admission require bounded dense plain arrays without custom iterators", () => {
+  let calls = 0
+  function* unexpected() { calls++; yield leaf("x"); yield leaf("y") }
+  class CustomList extends Array { [Symbol.iterator]() { return unexpected() } }
+  const ownIterator = [leaf("a")]
+  ownIterator[Symbol.iterator] = unexpected
+  const sparse = new Array(1)
+  const spoofed = new Proxy([leaf("a")], {
+    get(target, key) { return key === "length" ? 0 : target[key] },
+  })
+  const invalid = [new CustomList(leaf("a")), ownIterator, sparse, spoofed]
+  for (const children of invalid) {
+    const tree = { id: "r", children }
+    assert.equal(nodeMap(tree, { maxNodes: 1 }), null)
+    assert.equal(nodeMap({ id: "r", children: [{ ...group("g"), children }] }), null)
+    assert.equal(patchTree(tree, []), null)
+    assert.equal(createTreeSession(tree), null)
+    const session = createTreeSession(root)
+    const before = session.snapshot()
+    assert.equal(session.apply([replace({ ...leaf("a"), children })]), null)
+    assert.equal(session.snapshot(), before)
+    assert.equal(session.stats().lastRejectionCategory, "invalid_input")
+  }
+  assert.equal(calls, 0)
+  const accepted = { id: "r", children: Object.freeze([group("g")]) }
+  assert.equal(nodeMap(accepted, { maxDepth: 1, maxNodes: 1 }).size, 1)
+})
+
+test("tree payloads never retain shared backing storage, including views inside cyclic collections", {
+  skip: typeof SharedArrayBuffer === "undefined",
+}, () => {
+  const buffer = new SharedArrayBuffer(16)
+  const view = new Uint16Array(buffer)
+  const map = new Map()
+  map.set("self", map)
+  map.set("views", new Set([view]))
+  const session = createTreeSession(root)
+  const before = session.snapshot()
+  for (const payload of [buffer, view, new DataView(buffer), { list: [map] }, new Map([[buffer, "key"]]),
+    new Error("wrapped", { cause: buffer })]) {
+    const tree = { id: "r", children: [{ ...leaf("a"), payload }] }
+    assert.equal(patchTree(tree, []), null)
+    assert.equal(createTreeSession(tree), null)
+    const batch = [replace(tree.children[0])]
+    assert.equal(patchTree(root, batch), null)
+    assert.equal(patchTree(root, batch, { immutable: true }), null)
+    assert.equal(session.apply(batch), null)
+    assert.equal(session.snapshot(), before)
+    assert.equal(session.stats().lastRejectionCategory, "uncloneable_payload")
+  }
+  const bytes = new Uint8Array([1, 2])
+  const safe = new Map([["bytes", bytes]])
+  safe.set("self", safe)
+  const detached = patchTree(root, [replace({ ...leaf("a"), safe })]).children[0].children[0].safe
+  bytes[0] = 9
+  assert.equal(detached.get("self"), detached)
+  assert.equal(detached.get("bytes")[0], 1)
+  assert.notEqual(detached.get("bytes").buffer, bytes.buffer)
+})
+
+test("validation memoizes primitive-only aliases without skipping stricter depths or expanded bytes", () => {
+  let reads = 0
+  const shared = new Proxy({ text: "x".repeat(100) }, {
+    getOwnPropertyDescriptor(target, key) {
+      if (key === "text") reads++
+      return Reflect.getOwnPropertyDescriptor(target, key)
+    },
+  })
+  const aliases = Array(1000).fill(shared)
+  assert.equal(isJsonValue(aliases), true)
+  assert.equal(reads, 1)
+  // Validation visits siblings in reverse order, so the shallow visit comes first.
+  assert.equal(isJsonValue([[shared], shared], 2), false)
+  assert.equal(parseSurfaceEventResult(start({ aliases }), { maxBytes: 4096 }).code, "event_too_large")
+})
