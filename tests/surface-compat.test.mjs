@@ -1,0 +1,259 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { apply, isJsonValue, renderText, replay } from "../dist/index.js"
+import { commonProps, coreCatalog, createSurfaceSession, DEFAULT_LIMITS, readProtocolEvent, toFlatState } from "../dist/surface.js"
+import { checkoutConflictEvents, checkoutEvents, checkoutFailedBatchEvent, checkoutFailedEvents, checkoutReorderOptionsEvents } from "../fixtures/checkout-replay.mjs"
+import { fakeClock, group, list, open, random, stream, text } from "./surface-fixtures.mjs"
+
+const s = stream()
+
+test("G4: six additive changes and a newer version keep the known content", () => {
+  const price = text("price", "$5")
+  const shows = (event, more = []) => {
+    const { session, view } = open([price])
+    const results = [event, ...more].map((item) => session.receive(item))
+    return { text: view.getNode("price").props.text, results, view }
+  }
+  const chart = shows(s.start([price, { id: "sales", type: "sankey", text: "Sales: 3, 5, 9", flows: [3, 5] }], {}, 1))
+  assert.deepEqual([chart.text, chart.view.getNode("sales").type, chart.view.getNode("sales").props.text, chart.view.getNode("sales").degraded], ["$5", "text", "Sales: 3, 5, 9", { type: "sankey", reason: "unknown_component" }])
+  const property = shows(s.start([{ ...price, sparkle: { level: 9 } }], {}, 1))
+  assert.deepEqual([property.text, property.view.getNode("price").props.sparkle], ["$5", { level: 9 }])
+  const envelope = shows({ ...s.start([price], { layout: "wide" }, 1), v: 9, trace: "abc" })
+  assert.deepEqual([envelope.text, envelope.results[0].skipped], ["$5", ["/trace", "/data/root/layout"]])
+  const type = shows({ type: "surface.progress", data: { surfaceId: "s", revision: 0, percent: 40 } }, [s.update(0, { op: "set", nodeId: "price", props: { text: "$6" } })])
+  assert.deepEqual([type.text, type.results.map(({ outcome }) => outcome), type.results[0].code, type.view.info().waiting], ["$6", ["ignored", "applied"], "unsupported_event", "no"])
+  const operation = shows(s.update(0, { op: "sparkle", nodeId: "price" }, { op: "set", nodeId: "price", props: { text: "$7" }, speed: 2 }))
+  assert.deepEqual([operation.text, operation.results[0].skipped], ["$7", ["/data/patch/0", "/data/patch/1/speed"]])
+  const only = shows(s.update(0, { op: "sparkle" }))
+  assert.deepEqual([only.results[0].outcome, only.results[0].revision], ["applied", 1])
+  const must = shows(s.update(0, { op: "set", nodeId: "price", props: { text: "$7" } }, { op: "encrypt", must: true }))
+  assert.deepEqual([must.text, must.results[0].outcome, must.results[0].code, must.view.info().waiting], ["$5", "rejected", "unsupported_op", "snapshot"])
+})
+
+test("unknown content becomes something known, with the reason, and offers no action or input", () => {
+  const more = { id: "x", type: "map", action: { name: "go" }, value: "v" }
+  const { view } = open([
+    { ...more, id: "a", fallback: "Oslo on a map" }, { ...more, id: "b", fallback: { id: "z", type: "notice", text: "Open the web page", tone: "info" } }, { ...more, id: "c" }, { ...more, id: "d", fallback: { type: "alien", label: "Said" } },
+    { ...more, id: "e", title: "Map of Oslo", children: [text("inside", "kept")] }, { id: "f", type: "text" }, { id: "g", type: "text", text: { $bind: "/none" } }, { id: "h", type: "button", text: "Pay", requires: ["button@2"], fallback: "Pay on the web page" },
+    { id: "i", type: "group", requires: ["map"], fallback: "No map here", children: [text("hidden")] }, { id: "j", type: "field", label: 7 }, { id: "k", type: "__proto__" }, { id: "l", type: "constructor", text: "x" }, { ...more, id: "m", hidden: true, description: "D" },
+  ])
+  const look = (id) => { const { type, props, degraded, input, action } = view.getNode(id); assert.equal(input ?? action, undefined, id); return [type, props.text ?? props.title, degraded?.reason] }
+  assert.deepEqual(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m"].map(look), [
+    ["text", "Oslo on a map", "unknown_component"], ["notice", "Open the web page", "unknown_component"], ["text", "[map]", "unknown_component"], ["text", "Said", "unknown_component"],
+    ["group", "Map of Oslo", "unknown_component"], ["text", "[text]", "missing_property"], ["text", undefined, undefined], ["text", "Pay on the web page", "missing_requirement"],
+    ["text", "No map here", "missing_requirement"], ["text", "[field]", "missing_property"], ["text", "[__proto__]", "unknown_component"], ["text", "x", "unknown_component"], ["text", "[map]", "unknown_component"]])
+  assert.deepEqual([view.getNode("m").props.hidden, view.getNode("m").props.description, view.getNode("inside").props.text], [true, "D", "kept"])
+  assert.deepEqual([view.setInput("j", "x"), view.act("a").code], [false, "no_action"])
+})
+
+test("a container that gains or loses children is shown again", () => {
+  const { view, send, changes } = open([{ id: "x", type: "carousel", title: "Photos" }])
+  assert.equal(view.getNode("x").type, "text")
+  send({ op: "insert", parentId: "x", node: text("one") })
+  assert.deepEqual([view.getNode("x").type, changes.at(-1).updated, changes.at(-1).placed], ["group", ["x"], ["one"]])
+  send({ op: "replace", nodeId: "x", node: { id: "x", type: "carousel", title: "Photos" } })
+  assert.deepEqual([view.getNode("x").type, changes.at(-1).updated, changes.at(-1).removed], ["text", ["x"], ["one"]])
+})
+
+test("a malformed property is left out, and in a set the last good value stays", () => {
+  const { view, send, traces } = open([text("t", "ok", { tone: "loud" }), { id: "p", type: "progress", label: "Upload", value: 0.5 }])
+  assert.equal("tone" in view.getNode("t").props, false)
+  send({ op: "set", nodeId: "p", props: { value: 7, detail: "half" } }, { op: "set", nodeId: "t", props: { text: 5 } })
+  assert.deepEqual([view.getNode("p").props.value, view.getNode("p").props.detail, view.getNode("t").props.text], [0.5, "half", "ok"])
+  assert.deepEqual(traces.filter((entry) => entry.code === "invalid_property").map(({ ids }) => [...ids].sort()), [["t"], ["p", "t"]])
+})
+
+test("requirements of the surface, and what a consumer says about itself", () => {
+  const { session, view } = open([text("t"), { id: "b", type: "button", text: "Go", liveAction: true }], {}, { requires: ["text@1", "chart@2", "map", "text@x"], fallback: "Use a newer app." })
+  assert.deepEqual([view.info().missing, view.info().fallback], [["chart@2", "map", "text@x"], "Use a newer app."])
+  assert.equal(view.act("b").code, "no_action")
+  assert.deepEqual(toFlatState(view).state.items, [{ id: "fallback", type: "text", text: "Use a newer app." }])
+  const hello = session.hello()
+  assert.deepEqual([hello.protocol, hello.catalog, hello.components.includes("chart@1"), hello.limits], [{ min: 1, max: 2 }, "core@1", true, DEFAULT_LIMITS])
+  assert.ok(isJsonValue(hello) && commonProps.hidden)
+  const catalog = { id: "mine", version: 3, components: { ...coreCatalog.components, map: { version: 2, props: { city: { type: "string", required: true } } } } }
+  const mine = open([{ id: "m", type: "map", city: "Oslo", requires: ["map@2"] }], { catalog })
+  assert.deepEqual([mine.view.getNode("m").type, mine.view.getNode("m").degraded, mine.session.hello().catalog], ["map", undefined, "mine@3"])
+  assert.throws(() => createSurfaceSession({ catalog: { id: "x", version: 1, components: {} } }), /"text" and "group"/)
+  assert.throws(() => createSurfaceSession({ limits: { maxNodes: -1 } }), /maxNodes/)
+  assert.throws(() => createSurfaceSession({ gapTimeoutMs: Number.NaN }), /gapTimeoutMs/)
+})
+
+test("protocol 1 events of the fixtures end with the same text as replay", () => {
+  for (const events of [checkoutEvents, checkoutFailedEvents, checkoutReorderOptionsEvents, checkoutConflictEvents]) {
+    const { final } = replay(events, { conflictPolicy: "resync" }), clock = fakeClock(), session = createSurfaceSession({ clock })
+    for (const event of events) {
+      session.receive(event)
+      if (event.type === "surface.updated") clock.advance(1000)
+    }
+    const { state, omitted } = toFlatState(session.surface(final.id))
+    assert.equal(renderText(state), renderText(final))
+    assert.deepEqual([state.items, state.status, state.revision, omitted], [final.items, final.status, final.revision, []])
+  }
+  const session = createSurfaceSession()
+  session.receive(checkoutEvents[0])
+  assert.equal(session.receive(checkoutFailedBatchEvent).code, "unknown_node")
+  assert.equal(session.surface("checkout:order-1").getNode("price").props.text, "Total: $128.00")
+})
+
+test("G15 G17: dotted codes, long messages, 10,000 nodes and 64 levels in one event", () => {
+  const { session, view } = open(list(10_000, (i) => text(`n${i}`, "row")))
+  assert.equal(view.size, 10_000)
+  assert.deepEqual(session.receive(s.fail(0, "http.503", "x".repeat(9000))).skipped, ["/data/error/message"])
+  assert.deepEqual([view.info().error.code, view.info().error.message.length], ["http.503", 4096])
+  assert.equal(session.receive({ type: "surface.failed", data: { surfaceId: "s", revision: 0, error: {} } }).outcome, "stale")
+  let deep = text("leaf")
+  for (let i = 0; i < 63; i++) deep = group(`d${i}`, [deep])
+  assert.equal(open([deep]).view.size, 64)
+  assert.equal(open(undefined).session.receive(s.start([group("e", [deep])])).code, "max_depth")
+})
+
+test("hostile input is refused with a reason and never throws", () => {
+  const { session, view } = open([text("t")]), cyclic = {}, getter = { type: "surface.started", get data() { throw new Error("no") } }
+  cyclic.self = cyclic
+
+  const shifty = new Proxy(s.update(0, { op: "remove", nodeId: "t" }), { getOwnPropertyDescriptor() { throw new Error("trap") } })
+  const cases = [["{", "invalid_json"], ["", "invalid_json"], ["null", "invalid_event"], [undefined, "invalid_event"], [42, "invalid_event"], [[], "invalid_event"], [cyclic, "invalid_event"], [getter, "invalid_event"], [shifty, "invalid_event"], [() => {}, "invalid_event"], [new Date(), "invalid_event"],
+    [{ type: "surface.started" }, "invalid_event"], [s.start([{ id: "bad id", type: "text" }]), "invalid_event"], [s.start([{ id: "a" }]), "invalid_event"], [s.start([{ id: "a", type: "group", children: {} }]), "invalid_event"], [s.start({}), "invalid_event"],
+    [{ ...s.start([]), v: 0 }, "invalid_event"], [s.start([], {}, -1), "invalid_event"], [s.start([], {}, 1.5), "invalid_event"], [`{"type":"surface.started","data":{"surfaceId":"z","revision":0,"root":{"children":[],"data":1e999}}}`, "invalid_event"], [stream("s", "bad epoch").start([]), "invalid_event"],
+    [s.update(0), "invalid_event"], [{ type: "surface.updated", data: { surfaceId: "s", baseRevision: 0, nextRevision: 2, patch: [{ op: "remove", nodeId: "t" }] } }, "invalid_event"], [s.update(0, { op: "set", nodeId: "t", props: { children: [] } }), "invalid_event"], [s.update(0, { op: "set", nodeId: "t", unset: ["type"] }), "invalid_event"],
+    [s.update(0, { op: "append", nodeId: "t", prop: "id", text: "x" }), "invalid_event"], [s.update(0, { nodeId: "t" }), "invalid_event"], [`[${"[".repeat(5000)}`, "invalid_json"], [`${"[".repeat(500)}${"]".repeat(500)}`, "invalid_event"]]
+  for (const [raw, code] of cases) {
+    const result = session.receive(raw)
+    assert.deepEqual([result.code, result.outcome], [code, "rejected"], typeof raw === "string" ? raw.slice(0, 60) : JSON.stringify(result))
+    assert.match(result.message, /\. .*\.$|\.$/)
+  }
+  assert.deepEqual([view.size, view.info().revision, {}.polluted], [1, 0, undefined])
+  const small = open([text("t")], { limits: { maxEventBytes: 300 } })
+  assert.equal(small.session.receive(s.update(0, { op: "append", nodeId: "t", text: "é".repeat(120) })).code, "event_too_large")
+  const shared = list(30, () => 0).reduce((below) => ({ a: below, b: below }), {})
+  assert.equal(small.session.receive({ type: "x", data: shared }).code, "event_too_large")
+  // The session keeps its own copy.
+  const event = s.update(0, { op: "set", nodeId: "t", props: { text: "mine" } })
+  small.session.receive(event)
+  event.data.patch[0].props.text = "changed"
+  assert.equal(small.view.getNode("t").props.text, "mine")
+  assert.ok(Object.isFrozen(small.view.getNode("t").props))
+})
+
+test("readProtocolEvent works alone", () => {
+  const event = { ...s.update(0, { op: "replace", nodeId: "t", node: text("t"), transition: "fade" }), meta: { source: "agent-1", task: "has space", other: 1 } }, read = readProtocolEvent(JSON.stringify(event))
+  assert.deepEqual([read.ok, read.event.data.patch[0].node.transition, "transition" in read.event.data.patch[0], read.event.meta, read.skipped], [true, "fade", false, { source: "agent-1" }, ["/meta/task", "/meta/other"]])
+  assert.equal(read.byteLength, JSON.stringify(event).length)
+  assert.deepEqual(readProtocolEvent(s.update(0, { op: "x", must: true })), { ok: false, code: "unsupported_op", message: "This version does not know the required operation at /data/patch/0.", surfaceId: "s" })
+  assert.equal(readProtocolEvent(event, { maxBytes: 10 }).code, "event_too_large")
+  assert.equal(readProtocolEvent(event, { maxDepth: 2 }).code, "invalid_event")
+  assert.throws(() => readProtocolEvent(event, { maxDepth: 0 }), RangeError)
+  const many = readProtocolEvent(s.start([], Object.fromEntries(list(200, (i) => [`k${i}`, 1]))))
+  assert.deepEqual([many.skipped.length, many.skipped.at(-1)], [101, ""])
+})
+
+test("toFlatState: every item passes the first version, and what does not fit is named", () => {
+  const { view } = open([group("g", [text("t", "x"), text("long", "x".repeat(5000)), text("hide", "x", { hidden: true })], { title: "Head" }), { id: "c", type: "checkbox", label: "Agree" }, { id: "b", type: "button", text: "Go", disabled: true },
+    { id: "f", type: "field", label: "Plan", value: "a", options: [{ value: "a", label: "A" }, { value: "b", label: "B", disabled: true }] }, { id: "dup", type: "field", label: "D", options: [{ value: "a", label: "A" }, { value: "a", label: "B" }] },
+    { id: "tab", type: "table", label: "Rates", columns: [{ key: "n", label: "N" }], children: [{ id: "row", type: "row", cells: { n: 1, m: "two" } }] }, { id: "odd", type: "alien" }, ...list(200, (i) => text(`n${i}`, "row"))])
+  const { state, omitted } = toFlatState(view)
+  assert.deepEqual(state.items.slice(0, 8), [{ id: "g", type: "heading", text: "Head" }, { id: "t", type: "text", text: "x" }, { id: "c", type: "text", text: "Agree" }, { id: "b", type: "text", text: "Go" },
+    { id: "f", type: "field", label: "Plan", value: "a", options: [{ value: "a", label: "A" }, { value: "b", label: "B", disabled: true }] }, { id: "tab", type: "text", text: "Rates" }, { id: "row", type: "text", text: "1, two" }, { id: "odd", type: "text", text: "[alien]" }])
+  assert.equal(state.items.length, 128)
+  assert.deepEqual([omitted.length, omitted.slice(0, 3)], [2 + 80, ["long", "dup", "n120"]])
+  const old = apply(undefined, { type: "surface.started", data: { surfaceId: state.id, revision: state.revision, root: { children: state.items } } })
+  assert.deepEqual(old.items, state.items)
+})
+
+// ---------------------------------------------------------------- properties
+
+function longStream(next, length) {
+  const pick = (n) => Math.floor(next() * n), ids = list(6, (i) => `n${i}`), fields = ["f0", "f1"]
+  const events = [s.start([group("g", ids.map((id) => text(id))), ...fields.map((id) => ({ id, type: "field", label: id, value: "" })), { id: "go", type: "button", text: "Go", liveAction: true, action: { name: "go", args: { a: { $input: "f0" }, n: { $bind: "/n" } } } }], { data: { n: 0 } })]
+  for (let i = 0; i < length; i++) {
+    const id = ids[pick(ids.length)]
+    events.push(s.update(i, [{ op: "move", nodeId: id, parentId: next() < 0.5 ? "s" : "g", index: 0 }, { op: "set", nodeId: id, props: { text: `t${i}` } }, { op: "data", path: "/n", value: pick(3) }, { op: "set", nodeId: fields[pick(2)], props: { value: `p${i}` } }, { op: "append", nodeId: id, text: "+" }][pick(5)]))
+  }
+  events.push(s.complete(length))
+  return events
+}
+const everything = (session) => ({ checkpoint: session.checkpoint(), info: session.surface("s").info(), inputs: session.surface("s").inputs(), nodes: ["g", "f0", "f1", "go"].map((id) => session.surface("s").getNode(id)) })
+
+test("a checkpoint at every event of a stream continues like the session that never stopped", () => {
+  const next = random(20261223), events = longStream(next, 60), run = (cut) => {
+    const make = () => createSurfaceSession({ clock: fakeClock(), onAction: () => ({ status: "succeeded" }) })
+    let session = make()
+    events.forEach((event, i) => {
+      assert.equal(session.receive(event).outcome, "applied")
+      if (i % 7 === 3) session.surface("s").setInput("f0", `u${i}`)
+      if (i % 11 === 5) session.surface("s").act("go")
+      if (i !== cut) return
+      const saved = session.checkpoint()
+      assert.ok(isJsonValue(saved, 200))
+      const wire = JSON.stringify(saved)
+      session = make()
+      assert.deepEqual(session.restore(JSON.parse(wire)), { ok: true, surfaceIds: ["s"] })
+      assert.equal(JSON.stringify(session.checkpoint()), wire)
+    })
+    return everything(session)
+  }
+  const whole = run(-1)
+  for (let cut = 0; cut < events.length; cut++) assert.deepEqual(run(cut), whole, `cut after event ${cut}`)
+})
+
+test("the same events and the same input give equal snapshots and equal action ids", () => {
+  const events = longStream(random(7), 80), run = () => {
+    const ctx = open(undefined, {})
+    for (const [i, event] of events.entries()) {
+      ctx.session.receive(event)
+      if (i % 9 === 2) ctx.view.setInput("f0", `u${i}`)
+      if (i % 9 === 4) ctx.view.act("go")
+    }
+    return { ...everything(ctx.session), ids: ctx.calls.map(({ id }) => id), changes: ctx.changes }
+  }
+  assert.deepEqual(run(), run())
+  assert.ok(run().ids.length > 3)
+})
+
+test("restore refuses a bad file whole, and an unknown version keeps its data with the host", () => {
+  const { session } = open([text("t")], {}, { data: { a: 1 } })
+  session.receive(stream("u").start([text("t")]))
+  const good = JSON.parse(JSON.stringify(session.checkpoint())), change = (edit) => { const copy = structuredClone(good); edit(copy); return copy }
+  const bad = [null, {}, "{", change((c) => { c.format = "x" }), change((c) => { c.surfaces[1].root.children[0].id = "no good" }), change((c) => { c.surfaces[1].revision = -1 }), change((c) => { c.surfaces[1].id = "s" }), change((c) => { c.surfaces[1].status = "odd" }),
+    change((c) => { c.surfaces[1].inputs = [{ nodeId: "t" }] }), change((c) => { c.actions = [{ id: "a" }] }), change((c) => { c.surfaces[1].root.children.push({ id: "t", type: "text" }) }), change((c) => { delete c.surfaces })]
+  const fresh = open(undefined, {})
+  for (const file of bad) assert.deepEqual([fresh.session.restore(file).code, fresh.session.surfaceIds(), fresh.changes.length], ["invalid_checkpoint", [], 0])
+  assert.equal(fresh.session.restore(change((c) => { c.version = 2 })).code, "unsupported_checkpoint")
+  assert.equal(fresh.session.restore(JSON.stringify(good)).ok, true)
+  assert.deepEqual([fresh.changes.map(({ cause, surfaceId, placed }) => [cause, surfaceId, placed]), fresh.session.restore(good).code], [[["opened", "s", ["t"]], ["opened", "u", ["t"]]], "surface_exists"])
+})
+
+test("a checkpoint without inputs has no user value, and the same intent is still known", () => {
+  const { session, view } = open([{ id: "f", type: "field", label: "Name" }, { id: "go", type: "button", text: "Go", liveAction: true, action: { name: "go", args: { name: { $input: "f" } } } }], {})
+  view.setInput("f", "private words")
+  const { id } = view.act("go").action, saved = session.checkpoint({ inputs: false })
+  assert.ok(!JSON.stringify(saved).includes("private words"))
+  assert.deepEqual([saved.surfaces[0].inputs, saved.actions[0].args], [[], null])
+  const later = open(undefined, {})
+  later.session.restore(saved)
+  assert.equal(later.session.retryAction(id).code, "invalid_input")
+  later.view.setInput("f", "private words")
+  assert.equal(later.view.act("go").code, "outcome_unknown")
+  assert.equal(later.session.retryAction(id).action.id, id)
+})
+
+test("a trace never holds a property, a user value or an argument", () => {
+  const secret = (what) => `SECRET ${what}`, traces = []
+  const session = createSurfaceSession({ clock: fakeClock(), onTrace: (entry) => traces.push(entry), onAction: () => { throw new Error(secret("answer")) } })
+  const node = { id: "f", type: "field", label: secret("label"), value: secret("value") }
+  session.receive({ ...s.start([node, { id: "go", type: "button", text: secret("text"), liveAction: true, action: { name: "go", args: { a: { $input: "f" }, b: secret("argument") } } }], { data: { k: secret("data") } }), meta: { source: "agent", task: secret("task") }, [secret("key")]: 1 })
+  const view = session.surface("s")
+  view.setInput("f", secret("typed"))
+  view.act("go")
+  view.act(secret("node"))
+  session.receive(s.update(0, { op: "set", nodeId: "f", props: { value: secret("other"), kind: secret("kind") } }))
+  session.receive(s.update(1, { op: "remove", nodeId: "none" }))
+  session.receive(s.update(1, { op: "data", path: `/${secret("path")}/x`, value: 1 }))
+  session.receive(secret("not json"))
+  session.receive({ type: secret("type"), data: {} })
+  session.receive(s.fail(1, "timeout", secret("error")))
+  assert.equal(new Set(traces.map(({ kind }) => kind)).size, 4)
+  // A key that this version does not know is named, because the producer's developer needs it. Its value is not.
+  assert.deepEqual(traces.filter((entry) => JSON.stringify(entry).includes("SECRET")).map(({ skipped }) => skipped), [["/SECRET key", "/meta/task"]])
+})

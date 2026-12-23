@@ -35,9 +35,12 @@ export function randomBits() {
     return Array.from(crypto.getRandomValues(new Uint32Array(4)), (lane) => lane.toString(16).padStart(8, "0")).join("");
 }
 export const sameArguments = (a, b) => canonical(a) === canonical(b);
+const SECRET = "_s";
+/** The id was made from a password, so another session cannot make it again. */
+export const isSecretId = (id) => id.endsWith(SECRET);
 /** The same intent has the same id in every session. `salt` makes an id that nobody can predict or guess back. */
-export function actionId(surfaceId, epoch, nodeId, { name, key }, args, salt) {
-    return `a_${digest(canonical([surfaceId, epoch ?? "", nodeId, name, key ?? args, ...(salt === undefined ? [] : [salt])]))}`;
+export function actionId(surfaceId, epoch, nodeId, { name, key }, args, salt, secret = false) {
+    return `a_${digest(canonical([surfaceId, epoch ?? "", nodeId, name, key ?? args, ...(salt === undefined ? [] : [salt])]))}${secret ? SECRET : ""}`;
 }
 export function readOutcome(value) {
     if (!isRecord(value) || !isOutcomeStatus(value.status))

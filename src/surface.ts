@@ -1,5 +1,5 @@
 // The headless session: events in any order become surfaces, user values and an action ledger. No DOM, no network, no storage.
-import { actionId, intentOf, isSettled, Ledger, randomBits, readOutcome, resolveArguments, sameArguments, type Intent, type LedgerEntry } from "./actions.ts"
+import { actionId, intentOf, isSecretId, isSettled, Ledger, randomBits, readOutcome, resolveArguments, sameArguments, type Intent, type LedgerEntry } from "./actions.ts"
 import { coreCatalog } from "./catalog.ts"
 import { accepts, holds, inputArgument, ownedValue, problemOf, readCatalog, resolve, show, type Component, type Shown } from "./components.ts"
 import { isNodeId, isTransition } from "./events.ts"
@@ -213,8 +213,8 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
       return undefined
     })
     // An id made from a password could be guessed back, so it needs a secret of this session.
-    const extra = wanted.repeat ? randomBits() : secret && wanted.key === undefined ? salt ??= randomBits() : undefined
-    return { id: actionId(s.id, s.epoch, entry.id, wanted, args, extra), args, missing, problems, sent, secret, blank }
+    const salted = secret && !wanted.repeat && wanted.key === undefined, extra = wanted.repeat ? randomBits() : salted ? salt ??= randomBits() : undefined
+    return { id: actionId(s.id, s.epoch, entry.id, wanted, args, extra, salted), args, missing, problems, sent, secret, blank }
   }
 
   /** The ledger entry of what the node offers now. A new offer with the same node id has none. */
@@ -222,8 +222,8 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
     if (!ledger.has(s.id, entry.id)) return undefined
     const same = ({ record }: LedgerEntry) => record.epoch === s.epoch && record.name === wanted.name
     if (wanted.repeat) return ledger.last(s.id, entry.id, same)
-    const { id, secret } = prepared ?? prepare(s, entry, wanted)
-    return ledger.get(id) ?? (secret ? ledger.last(s.id, entry.id, (item) => item.opaque && same(item)) : undefined)
+    // After a restore nobody can tell whether the password is the same one, so the earlier request counts.
+    return ledger.get((prepared ?? prepare(s, entry, wanted)).id) ?? ledger.last(s.id, entry.id, (item) => item.opaque && isSecretId(item.record.id) && same(item))
   }
 
   function blocked(s: Surface, { props }: Shown, { name }: Intent): "off" | "waiting" | undefined {
@@ -465,7 +465,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
     // The checkpoint did not hold the arguments. They can come from the form again when the user typed them again.
     const entry = s?.tree.get(record.nodeId), wanted = entry && intent(entry, shown(s!, entry))
     const prepared = wanted && record.epoch === s!.epoch && wanted.name === record.name ? prepare(s!, entry!, wanted) : undefined
-    if (!prepared || prepared.problems.length || prepared.missing !== undefined || (prepared.secret ? prepared.blank : prepared.id !== id)) {
+    if (!prepared || prepared.problems.length || prepared.missing !== undefined || (isSecretId(id) ? !prepared.secret || prepared.blank : prepared.id !== id)) {
       return refuse(s, id, "invalid_input", "The arguments of this action were not stored. Fill in the form again, then retry.", prepared?.problems)
     }
     item.secret = prepared.secret

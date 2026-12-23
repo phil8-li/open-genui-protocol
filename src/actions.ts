@@ -55,9 +55,13 @@ export function randomBits(): string {
 
 export const sameArguments = (a: JsonObject, b: JsonObject): boolean => canonical(a) === canonical(b)
 
+const SECRET = "_s"
+/** The id was made from a password, so another session cannot make it again. */
+export const isSecretId = (id: string): boolean => id.endsWith(SECRET)
+
 /** The same intent has the same id in every session. `salt` makes an id that nobody can predict or guess back. */
-export function actionId(surfaceId: string, epoch: string | null, nodeId: string, { name, key }: Intent, args: JsonObject, salt?: string): string {
-  return `a_${digest(canonical([surfaceId, epoch ?? "", nodeId, name, key ?? args, ...(salt === undefined ? [] : [salt])]))}`
+export function actionId(surfaceId: string, epoch: string | null, nodeId: string, { name, key }: Intent, args: JsonObject, salt?: string, secret = false): string {
+  return `a_${digest(canonical([surfaceId, epoch ?? "", nodeId, name, key ?? args, ...(salt === undefined ? [] : [salt])]))}${secret ? SECRET : ""}`
 }
 
 export function readOutcome(value: unknown): ActionOutcome | undefined {

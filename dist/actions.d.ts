@@ -20,8 +20,10 @@ export type LedgerEntry = {
 export declare function intentOf(nodeId: string, action: JsonObject | undefined, emits: "press" | "change"): Intent;
 export declare function randomBits(): string;
 export declare const sameArguments: (a: JsonObject, b: JsonObject) => boolean;
+/** The id was made from a password, so another session cannot make it again. */
+export declare const isSecretId: (id: string) => boolean;
 /** The same intent has the same id in every session. `salt` makes an id that nobody can predict or guess back. */
-export declare function actionId(surfaceId: string, epoch: string | null, nodeId: string, { name, key }: Intent, args: JsonObject, salt?: string): string;
+export declare function actionId(surfaceId: string, epoch: string | null, nodeId: string, { name, key }: Intent, args: JsonObject, salt?: string, secret?: boolean): string;
 export declare function readOutcome(value: unknown): ActionOutcome | undefined;
 export declare const isSettled: ({ status }: ActionRecord) => boolean;
 export declare class Ledger {
