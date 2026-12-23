@@ -1030,7 +1030,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                             const step = Math.max(1, Math.ceil(count / 8));
                             for (let i = 0; i < count; i += step) {
                                 const x = kind === "line" ? padL + (count === 1 ? w / 2 : (i / (count - 1)) * w) : padL + (i + 0.5) * (w / count);
-                                const tx = mkSvg(doc, "text", { x: x.toFixed(1), y: "172", "text-anchor": "middle" });
+                                const tx = mkSvg(doc, "text", { x: x.toFixed(1), y: "172", "text-anchor": "middle", "font-size": "11" });
                                 tx.textContent = pts[i] ?? String(i);
                                 svg.appendChild(tx);
                             }
