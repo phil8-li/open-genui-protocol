@@ -1,0 +1,235 @@
+# Protocol 2 and the headless session
+
+`./surface` turns events from any number of agents into nested interfaces with data, user input and actions. It has no DOM, no network, no storage and
+no dependency. This page defines the messages, the rules and the limits. The types are in [surface-types.ts](../src/surface-types.ts).
+
+```js
+import { createSurfaceSession } from "@phil8-li/open-genui-protocol/surface"
+
+const session = createSurfaceSession({
+  onAction: (action, { signal }) => callYourService(action, signal), // authorize there; action.id is the idempotency key
+  onSnapshotNeeded: ({ surfaceId, epoch, revision }) => socket.send(JSON.stringify({ resend: surfaceId, epoch, after: revision })),
+})
+socket.onmessage = (message) => session.receive(message.data)
+session.subscribe((change) => redraw(session.surface(change.surfaceId), change))
+```
+
+`node examples/headless.mjs` runs a form with an action and prints it as text.
+
+## Messages
+
+Each message is one JSON object. A protocol 1 event is a valid protocol 2 event.
+
+```json
+{ "v": 2, "type": "surface.started", "meta": { "source": "planner", "task": "t-41" },
+  "data": { "surfaceId": "trip", "epoch": "run-7", "revision": 0,
+    "root": { "requires": ["field"], "fallback": "Open this form in a newer app.", "data": { "total": 120 }, "children": [
+      { "id": "name", "type": "field", "label": "Name", "required": true },
+      { "id": "sum", "type": "text", "text": { "$bind": "/total" } },
+      { "id": "ok", "type": "button", "text": "Book", "action": { "name": "book", "args": { "who": { "$input": "name" }, "total": { "$bind": "/total" } } } }
+    ] } } }
+{ "v": 2, "type": "surface.updated", "data": { "surfaceId": "trip", "epoch": "run-7", "baseRevision": 0, "nextRevision": 1,
+    "patch": [{ "op": "data", "path": "/total", "value": 118 }, { "op": "set", "nodeId": "ok", "props": { "tone": "primary" } }] } }
+{ "type": "surface.completed", "data": { "surfaceId": "trip", "epoch": "run-7", "revision": 1 } }
+{ "type": "surface.failed", "data": { "surfaceId": "trip", "epoch": "run-7", "revision": 1, "error": { "code": "http.503", "message": "The service is down." } } }
+{ "v": 2, "type": "surface.action", "data": { "surfaceId": "trip", "actionId": "a_…", "status": "succeeded", "message": "Booked" } }
+```
+
+- Ids of surfaces, nodes, epochs and actions have 1 to 128 letters, digits, `-`, `_` or `:`. The first character is not `:`.
+- A node has an `id`, a `type`, optional `children`, and properties. The root container's id is the surface id. An id is used once in a surface.
+- `revision` counts up by 1 with each update. `nextRevision` is always `baseRevision + 1`.
+- `epoch` names one run of a surface. Give each run a new one. Without it a late duplicate of the first event cannot be told from a restart.
+- `meta` holds `source`, `task` and `cause`: identifiers for attribution, at most 128 characters without spaces. They reach listeners and the trace.
+- An error `code` may have dots and has at most 128 characters. A message longer than 4,096 characters is cut and reported in `skipped`.
+- A start can be a skeleton: a `group` with `busy: true` that later `insert` operations fill.
+
+### Operations
+
+An update has 1 to 256 operations. They apply in order, all of them or none.
+
+| Operation | Fields | Effect |
+| --- | --- | --- |
+| `insert` | `parentId`, `node`, optional `index` | Adds a node with its subtree. Without `index` it goes last. |
+| `replace` | `nodeId`, `node` | The id must stay the same. Nodes inside are matched by id, and equal ones stay the same object. |
+| `remove` | `nodeId` | Removes the node and its subtree. |
+| `move` | `nodeId`, `parentId`, optional `index` | `index` counts the children of the destination without the moved node. Everything inside stays as it is. |
+| `set` | `nodeId`, optional `props`, `unset` | Changes the named properties only. `id`, `type` and `children` are not properties. |
+| `append` | `nodeId`, `text`, optional `prop` | Adds text to the end of a string property, `text` by default. |
+| `data` | `path`, optional `value` | Writes to the surface data. Without `value` it removes the target. |
+
+`path` is a JSON pointer (RFC 6901) with at most 64 keys and 1,024 characters. `""` is all data. `"-"` appends to an array, an existing index replaces, and an index past the
+end is refused. A parent must exist. Data that does not exist counts as an empty object. `__proto__`, `constructor` and `prototype` are ordinary keys.
+
+Streamed text is cheap: `append` sends only the new characters.
+
+### Bindings and references
+
+- `{ "$bind": "/total" }` reads the surface data. It can be a whole property, a value directly inside an object property such as `cells`, or an
+  argument of an action. It is never read deeper, and never inside an array.
+- `{ "$input": "name" }` in an action's `args` sends what the user sees in that control. A valid number field sends a number, an empty one sends `null`.
+- A number or a boolean becomes text where the component expects text. A binding without data is left out until the data comes.
+
+There are no expressions, no functions, no patterns and no HTML.
+
+## Compatibility
+
+A message has a known envelope and open content.
+
+- Unknown keys and operations are skipped. `receive` lists their pointers in `skipped`, at most 100; an extra `""` says that there were more.
+- An operation with `"must": true` that the consumer does not know refuses the whole event with `unsupported_op`.
+- An unknown event type gives `ignored`. It cannot change a revision, so a later version must send changes as `surface.updated`.
+- A larger `v` is accepted. The reader applies what it knows.
+- A malformed envelope is refused with `invalid_event`, and nothing changes.
+
+An unknown or unusable node is shown as something known, with `degraded: { type, reason }`:
+
+| Reason | When |
+| --- | --- |
+| `missing_requirement` | The node's `requires` names a component or a version that the catalog does not have. |
+| `unknown_component` | The catalog does not have the type. |
+| `missing_property` | A required property is absent or malformed. A binding that waits for data is not missing. |
+
+It becomes the node in `fallback`, or a text with the `fallback` string, or a `group` when it has children, or a text from `text`, `label`, `title` or `summary`, or `[type]`.
+A node that does not meet `requires` and names a `fallback` hides its children. A degraded node never offers an input or an action.
+
+A malformed optional property is left out. In a `set` the last good value stays. The trace names the node with `invalid_property`. Unknown properties stay in `props`.
+
+`requires` on the root works for the whole surface: `info().missing` names what is absent. Show `info().fallback` and no nodes then.
+
+**Negotiation.** Send `session.hello()` to the producer over your own channel. It names the protocol range, the catalog, `component@version` and the limits. A producer that
+gets no hello must send protocol 1 only: version 0.1.0 of this package has a closed reader and refuses every message with something new in it.
+
+## Order
+
+Each surface has its own order. `receive` returns one of five outcomes.
+
+| Event | Result |
+| --- | --- |
+| Base revision is the current one | `applied`, then every held event that follows |
+| Base revision is older | `stale`, `stale_revision` |
+| Base revision is newer, or the epoch or the surface is unknown | `held`, `revision_gap` |
+| The epoch has ended | `stale`, `retired_epoch` |
+| No epoch, but the surface has one | `stale`, `missing_epoch` |
+| It is next but cannot apply | `rejected`; nothing changed; a snapshot is requested |
+| An update after `surface.failed` | `rejected`, `inactive_surface` |
+
+A gap waits `gapTimeoutMs`, then the session calls `onSnapshotNeeded` once for that place. Held events stay, and a late event can still close the gap. The request or its answer can
+get lost too: while later events keep arriving, the request repeats after `10 * gapTimeoutMs`, at least one second apart.
+
+Answer with a `surface.started` that has the present state, revision and epoch.
+
+| The surface | `surface.started` | Result |
+| --- | --- | --- |
+| does not exist | any | opens it |
+| same epoch | revision above; or equal while a snapshot is wanted or after a failure | `applied`, a snapshot |
+| same epoch | otherwise | `stale_revision` |
+| any | with an epoch that ended, or in which the surface was closed | `retired_epoch` |
+| any | with a new epoch | `applied`, a new run; the old epoch ends |
+| has an epoch | without one | `missing_epoch` |
+| no epoch on both sides | revision above; or any while a snapshot is wanted or after a failure | `applied`, a snapshot |
+| no epoch on both sides | otherwise | `stale_revision` |
+
+A snapshot is compared with the present state. Nodes with the same id and content stay the same objects, and user values stay.
+
+`surface.completed` says that the producer is done for now. A later update makes the surface `streaming` again. `surface.failed` ends the run: only a start continues it.
+
+Two limits of these rules:
+- A surface without an epoch cannot tell a late duplicate from a restart while it waits for a snapshot. Send an epoch.
+- Epochs have no order. If the very first start of an old run arrives after the start of the new run, it looks like a newer run. Keep the starts of two runs in order.
+
+## User input
+
+A component can own one property, for example `value` of a field, `checked`, `open` or `selected`. The producer proposes its value and the user decides.
+
+| State | Producer writes another value | Ends when |
+| --- | --- | --- |
+| producer's value | shown | the user changes it with `setInput` |
+| user's value | kept; `conflict` shows the producer's value | `clearInput`, `resolveConflict(id, "theirs")` |
+| delivered: an action sent exactly this value and succeeded | shown; the user's value is released | the user changes it, or the producer writes |
+
+For a delivered value, a `set`, an `append`, or a `data` operation at the bound path counts as a write even when the value is the same. So `set` with an empty value clears a form after it was sent.
+
+Removal, replacement, another component, a snapshot and a new epoch keep the user's value. It returns when a component that owns the same property returns under the same id. An action can send
+it while the control is away, so earlier steps of a workflow stay part of the request. A value that was typed into a password field never enters a checkpoint, the trace or a stored action.
+
+`input.problem` is one of `required`, `too_long`, `bad_number`, `too_small`, `too_large`, `bad_format`, `not_an_option`. These checks help the user. The service must check again.
+
+## Actions
+
+`view.act(nodeId)` resolves the arguments, checks the controls that they name, records the request as `pending`, and then calls `onAction`. Nothing else calls `onAction`:
+not an event, not a restore, not a new subscriber.
+
+| Status | Next | A click |
+| --- | --- | --- |
+| `pending` | a result, or `unknown` after `actionTimeoutMs` or a restore | refused, `pending` |
+| `succeeded` | final | refused, `already_done` |
+| `failed`, `rejected` | `pending`, with the same id and `attempt + 1`; a late success | sends again |
+| `unknown` | any result, also a late one | refused, `outcome_unknown`; with `resend: "same-id"` it sends again |
+
+- A result comes from the return value of `onAction`, from `settleAction`, or from a `surface.action` event. When `onAction` throws or rejects, the action is `failed`.
+- `retryAction(id)` sends a failed, rejected or unknown action again with its first arguments.
+- The id is made from the surface, epoch, node, name and arguments, or from `action.key` instead of the arguments. The same intent has the same id after a double click, a reconnect, a reload and even a lost ledger.
+  Another argument is another intent. A key with other arguments gives `key_conflict`.
+- `repeat: true` lets a button send the same intent more than once. A control that sends its `action` on change repeats by default.
+- When an argument comes from a password field and there is no `key`, the id holds a secret of the session, so that nobody can guess the password from it. After a restore such a request counts as sent until its result is known.
+- A button works when the surface is `completed`, or at once with `liveAction: true`. A protocol 1 button without `action` sends its own node id as the name.
+
+The id is a short hash, not a signature.
+
+## Changes for a renderer
+
+A listener gets one `SurfaceChange` after each commit, never a partial one.
+
+1. Release each id in `removed`. Descendants are listed too.
+2. For each id in `placed`, in this order, build or reuse the node and put it before `getNextId(id)` in `getParentId(id)`. A new subtree is listed by its root; build the rest from `getChildIds`.
+3. Read `getNode(id)` again for each id in `updated`.
+
+`getNode`, `getChildIds`, `info` and `snapshot` return the same object until their content changes. A container keeps its object when only its descendants change.
+Listeners, `onAction`, `onSnapshotNeeded` and `onTrace` may call the session. Their changes are delivered after the present one. When one of them throws, nothing else is affected.
+
+## Checkpoint, upgrade and rollback
+
+`session.checkpoint()` returns plain JSON with every surface, the user's values and the ledger. `restore(checkpoint)` checks it like an event and restores all of it or nothing. Pending actions become `unknown`.
+Held events are not part of it: after a reconnect the producer sends them again, or a snapshot. `checkpoint({ inputs: false })` leaves out all user values and arguments.
+
+- Save the checkpoint inside `onAction` before you send. The record is already `pending`, so a crash cannot make a second request with a new id.
+- A checkpoint with a larger `version` gives `unsupported_checkpoint` and changes nothing. Keep the stored bytes.
+
+**From protocol 1.** Send a flat `State` as the first event, then `surface.completed` if it was completed, then the drafts:
+
+```js
+session.receive({ type: "surface.started", data: { surfaceId: state.id, revision: state.revision, root: { children: state.items } } })
+if (state.status === "completed") session.receive({ type: "surface.completed", data: { surfaceId: state.id, revision: state.revision } })
+for (const [id, value] of drafts) session.surface(state.id).setInput(id, value)
+```
+
+**Back to protocol 1.** `toFlatState(view)` returns `{ state, omitted }`. `state` has at most 128 items of 4,096 characters and passes `apply`. `omitted` names every visible node that does not fit.
+`view.inputs()` has the drafts. Actions with arguments, nesting and data have no form in protocol 1.
+
+## Limits
+
+`DEFAULT_LIMITS` holds the defaults. Pass `limits` to change them.
+
+| Limit | Default | When it is reached |
+| --- | --- | --- |
+| `maxSurfaces` | 64 | `rejected`, `max_surfaces`. As many unknown surfaces can wait for their start; `close(id)` forgets one. |
+| `maxNodes`, `maxDepth`, `maxOps` | 10,000, 64, 256 | `rejected`. Nodes and depth count during the event. |
+| `maxEventBytes` | 4 MiB | `event_too_large` |
+| JSON levels | `2 * maxDepth + 32` | `invalid_event` |
+| `maxTextLength`, `maxDataBytes` | 262,144 characters, 1 MiB | `max_text`, `max_data` |
+| `maxHeldEvents` in a surface, `maxHeldBytes` in a session | 64, 4 MiB | `max_held` for the new event, and a snapshot is requested |
+| `maxInputs` in a surface | 1,000 | `setInput` returns `false`. A delivered value of a node that is gone makes room. |
+| `maxActions` | 256 | The oldest action with a result is forgotten. Without one, `act` gives `max_actions`. |
+| ended epochs in a surface, closed surfaces | 16, 64 | The oldest is forgotten. |
+
+`gapTimeoutMs` is 1,000 and `actionTimeoutMs` is 60,000. A `message` names the cause and one repair.
+
+## What the host must do
+
+- **Bound the bytes before the parse.** `receive` checks the length of a string, but the string is already in memory. Set a limit in the transport.
+- **Authorize each action in the service.** The names, arguments and ids come from a model. `allowActions` is a filter, not a permission.
+- **Remove duplicates by `action.id` in the service.** The session prevents them as long as its ledger lives. Only the service can do it after the ledger is lost or is on two devices.
+- **Store checkpoints and protect them.** They hold what the user typed, except passwords.
+- **Send `hello`, answer snapshot requests, and send the end of a run again after a reconnect.** A lost last event leaves no gap that a consumer could see.
+
+The trace (`onTrace`) has ids, codes, revisions, counts, and pointers to unknown keys. It never has a property value, user input or an argument.
