@@ -409,8 +409,8 @@ class Overlay {
         const l = this.lists.get(pid)?.list;
         if (!l)
             return e.index;
-        const h = e.index, id = e.node.id, n = l.length;
-        if (h >= 0 && h < n && l[h].id === id)
+        const n = l.length, h = Math.min(e.index, n - 1), id = e.node.id;
+        if (h >= 0 && l[h].id === id)
             return h;
         for (let d = 1; h + d < n || h - d >= 0; d++) {
             if (h + d < n && l[h + d].id === id)
