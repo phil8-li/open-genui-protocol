@@ -1,0 +1,16 @@
+import { type ComponentType, type ReactElement, type ReactNode } from "react";
+import type { SurfaceInfo, SurfaceSession, SurfaceView, ViewNode } from "./surface-types.ts";
+export declare function useSurface(session: SurfaceSession, surfaceId: string): SurfaceInfo | undefined;
+export declare function useSurfaceNode(session: SurfaceSession, surfaceId: string, nodeId: string): ViewNode | undefined;
+export declare function useSurfaceChildren(session: SurfaceSession, surfaceId: string, nodeId: string): readonly string[];
+export type SurfaceComponentProps = {
+    node: ViewNode;
+    view: SurfaceView;
+    children?: ReactNode;
+};
+export declare function Surface(props: {
+    session: SurfaceSession;
+    surfaceId: string;
+    components: Readonly<Record<string, ComponentType<SurfaceComponentProps>>>;
+    fallback?: ComponentType<SurfaceComponentProps>;
+}): ReactElement | null;
