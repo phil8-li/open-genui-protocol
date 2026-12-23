@@ -26,7 +26,10 @@
   },
   "scripts": {
     "build": "tsc",
-    "test": "npm run build && node --test test.mjs",
+    "test": "npm run build && node --test test.mjs tests/tree-events.test.mjs tests/renderer-conflicts.test.mjs",
+    "test:browser": "npm run build && node tests/browser-cdp.mjs",
+    "bench": "node bench.mjs",
+    "bench:extended": "node --expose-gc bench-extended.mjs",
     "prepack": "npm run build",
     "typecheck": "tsc --noEmit"
   },

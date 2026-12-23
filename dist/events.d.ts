@@ -58,13 +58,14 @@ export type ParseSurfaceEventOptions = Readonly<{
     maxDepth?: number;
     wireBytes?: number;
 }>;
+export type EventRejectionCategory = "event_too_large" | "invalid_event";
 export type ParseSurfaceEventResult = Readonly<{
     ok: true;
     event: SurfaceEvent;
     byteLength: number;
 }> | Readonly<{
     ok: false;
-    code: "event_too_large" | "invalid_event";
+    code: EventRejectionCategory;
     message: string;
 }>;
 /** Validate a surface, node, or error identifier shared across event and state APIs. */

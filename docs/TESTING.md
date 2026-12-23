@@ -17,17 +17,20 @@ Validate event size and revision before mutation. Reject duplicate IDs, out-of-r
 
 ## Stress tests and performance
 
-`npm test` includes the original 18 cases plus large/deep trees, rollback and reentry, listener accounting over 100,000 focused mount cycles, 1,000 isolated surfaces, 100,000 bounded-history pushes, selector invalidation, UTF-8/JSON parity and adversarial frame validation. These use the [synthetic DOM](../fixtures/dom.mjs), not a browser. Avoid timing thresholds in unit tests; count changed entries, validator calls and remaining handlers instead.
+`npm test` runs 74 fast Node tests across [test.mjs](../test.mjs) (44 core, boundary, rollback, action-key, and history-dedup tests), [tests/tree-events.test.mjs](../tests/tree-events.test.mjs) (15 tree/events perf, isolation, observability, and proxy/DAG tests), and [tests/renderer-conflicts.test.mjs](../tests/renderer-conflicts.test.mjs) (15 renderer UX, focus-anchored reordering, IME composition, selectable options, delete/recreate, multi-form, conflict policy, and observer tests). Synthetic DOM tests use [fixtures/dom.mjs](../fixtures/dom.mjs). Real browser frame-time, IME, focus/selection, and `replay.html` verification runs separately in headless Chromium via [tests/browser-cdp.mjs](../tests/browser-cdp.mjs) (zero npm dependencies). Avoid timing thresholds in unit tests; count changed entries, rerendered nodes, validator calls, and remaining handlers instead.
 
 ```sh
 npm run build
-node bench.mjs                       # needs Git history containing a27f926
-node --expose-gc bench.mjs            # also stream 50 MiB through a 32-slot ring
+node bench.mjs                                     # needs Git history containing a27f926
+node --expose-gc bench.mjs                         # also stream 50 MiB through a 32-slot ring
+node --expose-gc bench-extended.mjs --rounds 10    # interleaved A/B P50/P95 vs pinned 8dcabf9
+node tests/browser-cdp.mjs --root . --mode candidate  # real Chromium CDP frame-time, IME & reorder check
 # Alternative for a shallow checkout: supply an existing built baseline
 node bench.mjs /path/to/baseline-checkout
+node --expose-gc bench-extended.mjs --baseline /path/to/baseline-checkout --rounds 10
 ```
 
-[bench.mjs](../bench.mjs) compares distribution code, not TypeScript sources. It warms both versions, checks result parity and reports median wall times (three timed runs of each writable tree implementation, five elsewhere). The writable default, opt-in immutable chain and session are measured separately. Tree timings include admission; each uses 200 sequential replacements on 100 groups of 99 leaves. Both the combined and render-only workloads use 128 items, one focused draft and 1,000 price updates; the latter reuses precomputed snapshots. Parsing uses the same updates 50 times. Optional post-GC heap deltas include unrelated V8 collections and are not peak memory or a guaranteed bound.
+[bench.mjs](../bench.mjs) compares distribution code against `a27f926`, while [bench-extended.mjs](../bench-extended.mjs) runs interleaved A/B rounds with a deterministic PRNG seed against pinned `8dcabf9` (materialized into a private temporary directory cleaned up on exit) and records warmup, sample counts, P50/P95/P99, peak RSS/heap, `dist/` sizes, configured upper-limit and over-limit rejection parity, 1,000-instance isolation, and 100,000 mount/unmount listener cleanup. The writable default, opt-in immutable chain, flat immutable mode, and session are measured separately. Optional post-GC heap deltas include unrelated V8 collections and are not peak memory or a guaranteed bound.
 
 ### Per-operation latency
 

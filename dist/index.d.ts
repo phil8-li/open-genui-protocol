@@ -1,8 +1,14 @@
 import { type Transition, type ParseSurfaceEventOptions } from "./events.ts";
 export * from "./events.ts";
-export { createTreeSession, type TreeSession } from "./tree.ts";
+export { createTreeSession, type TreeRejectionCategory, type TreeResyncReason, type TreeSession, type TreeSessionEvent, type TreeSessionOptions, type TreeSessionStats, } from "./tree.ts";
 export declare const GENUI_MAX_ITEMS = 128;
 export declare const GENUI_MAX_TEXT_LENGTH = 4096;
+export declare const GENUI_MAX_OPTIONS = 128;
+export type FieldOption = Readonly<{
+    value: string;
+    label: string;
+    disabled?: boolean;
+}>;
 export type TextItem = {
     transition?: Transition;
     id: string;
@@ -16,6 +22,7 @@ export type FieldItem = {
     label: string;
     value?: string;
     placeholder?: string;
+    options?: readonly FieldOption[];
 };
 export type Item = TextItem | FieldItem;
 export type SurfaceFailure = Readonly<{
@@ -34,7 +41,84 @@ export declare class SurfaceError extends Error {
     readonly code: SurfaceErrorCode;
     constructor(code: SurfaceErrorCode, message: string);
 }
-export type ApplyOptions = ParseSurfaceEventOptions;
+export type ConflictPolicy = "strict" | "drop-stale" | "resync";
+export type ResyncReason = "revision_gap" | "stale_revision" | "terminal_mismatch" | "inactive_surface" | "unknown_node" | "out_of_range" | "duplicate_id" | "replacement_id_mismatch" | "invalid_event" | "event_too_large" | "too_many_items" | "invalid_item" | "invalid_start" | "surface_failed" | "snapshot_reset";
+export type RenderMetrics = Readonly<{
+    surfaceId: string;
+    revision: number;
+    mode: "delta" | "full" | "fallback";
+    changedNodes: number;
+    rerenderedNodes: number;
+    untouchedNodes: number;
+    createdNodes: number;
+    updatedNodes: number;
+    removedNodes: number;
+    movedNodes: number;
+    focusPreserved: boolean;
+    selectionPreserved: boolean;
+    composingPreserved: boolean;
+    activeListeners: number;
+}>;
+export type ApplyDiagnostic = Readonly<{
+    surfaceId: string | null;
+    eventType: string | null;
+    outcome: "applied" | "dropped" | "rejected" | "resync_required" | "resynced";
+    revision: number | null;
+    changedNodes: number;
+    rejectionCategory: SurfaceErrorCode | null;
+    resyncReason: ResyncReason | null;
+    eventIndex?: number;
+}>;
+export type ReplayCheckpoint = Readonly<{
+    resyncRequired: boolean;
+    resyncReason: ResyncReason | null;
+}>;
+export type SurfaceObserverEvent = Readonly<{
+    type: "apply";
+    diagnostic: ApplyDiagnostic;
+}> | Readonly<{
+    type: "render";
+    metrics: RenderMetrics;
+}>;
+export type SurfaceObserverStats = Readonly<{
+    applyCount: number;
+    appliedEvents: number;
+    droppedEvents: number;
+    rejectedEvents: number;
+    resyncRequests: number;
+    resyncCompletions: number;
+    totalChangedNodes: number;
+    lastChangedNodes: number;
+    renderCount: number;
+    deltaRenders: number;
+    fullRenders: number;
+    fallbackRenders: number;
+    totalRerenderedNodes: number;
+    lastRerenderedNodes: number;
+    lastUntouchedNodes: number;
+    lastRejectionCategory: SurfaceErrorCode | null;
+    rejectionsByCategory: Readonly<Partial<Record<SurfaceErrorCode, number>>>;
+    lastResyncReason: ResyncReason | null;
+    lastRenderMetrics: RenderMetrics | null;
+    subscriberCount: number;
+}>;
+export type SurfaceObserver = {
+    stats(): SurfaceObserverStats;
+    recordApply(diag: ApplyDiagnostic): void;
+    recordRender(metrics: RenderMetrics): void;
+    subscribe(listener: (event: SurfaceObserverEvent) => void): () => void;
+    reset(): void;
+};
+export declare function classifyResyncReason(code: SurfaceErrorCode, context?: {
+    baseRevision?: number;
+    currentRevision?: number;
+    terminal?: boolean;
+}): ResyncReason;
+export declare function createSurfaceObserver(): SurfaceObserver;
+export type ApplyOptions = ParseSurfaceEventOptions & {
+    immutable?: boolean;
+    observer?: SurfaceObserver;
+};
 export type DraftScope = {
     forSurface: (surfaceId: string) => Map<string, string>;
     clear: (surfaceId?: string) => void;
@@ -49,6 +133,9 @@ export type RenderKeyedOptions = {
     drafts?: Map<string, string>;
     onDraft?: (id: string, value: string) => void;
     draftKey?: (surfaceId: string, nodeId: string) => string;
+    onComposition?: (id: string, phase: "start" | "update" | "end", data: string) => void;
+    onMetrics?: (metrics: RenderMetrics) => void;
+    observer?: SurfaceObserver;
 };
 export type RenderTextOptions = {
     drafts?: Map<string, string>;
@@ -57,10 +144,14 @@ export type RenderTextOptions = {
 export type ReplayOptions = ApplyOptions & {
     initialState?: State;
     maxSnapshots?: number;
+    conflictPolicy?: ConflictPolicy;
+    checkpoint?: ReplayCheckpoint;
+    onConflict?: (diag: ApplyDiagnostic) => void;
 };
 export type ReplayResult = {
     snapshots: readonly State[];
     final: State;
+    checkpoint?: ReplayCheckpoint;
 };
 /** Apply a complete event atomically. One root list per surface. */
 export declare function apply(previous: State | undefined, raw: unknown, options?: ApplyOptions): State;
@@ -81,7 +172,7 @@ export type HistoryBuffer = {
 export declare function createHistoryBuffer({ maxSnapshots }?: {
     maxSnapshots?: number;
 }): HistoryBuffer;
-/** Replay a sequence of surface events, capturing an immutable snapshot after each event. */
+/** Replay a sequence of surface events, capturing a snapshot after each applied event. */
 export declare function replay(events: Iterable<unknown>, options?: ReplayOptions): ReplayResult;
 /** Render a surface state as plain text without requiring a DOM. */
 export declare function renderText(state: State, options?: RenderTextOptions): string;
@@ -91,7 +182,8 @@ export declare function announce(region: HTMLElement, message: string): void;
 export declare function disposeKeyed(root: HTMLElement): void;
 /**
  * Reconcile surface DOM nodes in-place by `data-node-id` key so existing elements,
- * active focus, and unsaved local field drafts survive unrelated updates.
+ * active focus, selection range, IME composition, and unsaved local field drafts
+ * survive unrelated updates and sibling reordering.
  */
 export declare function renderKeyed(root: HTMLElement, state: State, options?: RenderKeyedOptions): void;
 export declare function render(root: HTMLElement, state: State, onSelect: (id: string) => void): void;

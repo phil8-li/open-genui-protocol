@@ -1114,6 +1114,11 @@ test("a shared action key is claimed before calling a throwing handler across tw
   stale()
   assert.equal(calls, 1)
   assert.equal(actionKeys.size, 1)
+  renderKeyed(roots[0], other, options)
+  assert.equal(roots[0].queryByNodeId("more").disabled, false)
+  stale()
+  assert.equal(calls, 1)
+  assert.equal(actionKeys.size, 1)
 })
 
 test("duplicate streaming snapshots do not evict history or drop a terminal event after undo", () => {
@@ -1140,6 +1145,20 @@ test("duplicate streaming snapshots do not evict history or drop a terminal even
   history.push(edit)
   assert.equal(history.current(), edit)
   assert.equal(history.back(), state)
+  const withOptions = {
+    id: "opts", revision: 0, status: "streaming",
+    items: [{ id: "ship", type: "field", label: "Shipping", options: [{ value: "std", label: "Standard" }] }],
+  }
+  const optHistory = createHistoryBuffer()
+  optHistory.push(withOptions)
+  optHistory.push(structuredClone(withOptions))
+  assert.equal(optHistory.size, 1)
+  const changedOptions = {
+    ...withOptions,
+    items: [{ id: "ship", type: "field", label: "Shipping", options: [{ value: "std", label: "Standard" }, { value: "exp", label: "Express" }] }],
+  }
+  optHistory.push(changedOptions)
+  assert.equal(optHistory.size, 2)
 })
 
 // Indexed tree snapshots and atomic rollback.

@@ -10,60 +10,70 @@ A price changes while a user edits a field. Preserve the local draft and focus. 
 
 ## Latest verification
 
-Compared with `8dcabf9` on Linux, Node.js v24.23.0, npm 11.21.3. No new dependencies or runtime exports. The public limits are unchanged. `npm run typecheck`, `npm test` (44/44), `node example.mjs`, both benchmark commands, static checks, guide generation check, AEO audit (82/82), staging, dry pack and an offline clean install with the [strict TypeScript and ESM consumer](../fixtures/consumer.mts) passed. The package contains nine files.
+- Candidate on `feat/hardening-20261223` (merged with `origin/main` `3c1e6ef`), baseline `8dcabf9` (and historical `a27f926` in `bench.mjs`); Node.js v24.23.0, npm 11.21.3, TypeScript 5.9.3, Chrome/159.0.8154.112, Linux x64. Zero runtime dependencies.
+- `npm run typecheck`, `npm test` (**74/74** passing: 44 core/hardening in `test.mjs` + 15 in `tests/tree-events.test.mjs` + 15 in `tests/renderer-conflicts.test.mjs`), `node example.mjs`, `node tests/browser-cdp.mjs --root . --mode candidate` (**7/7** real Chrome scenarios passing), `CHROME_BIN=/usr/bin/google-chrome node fixtures/browser-ime.mjs`, `node site/check.mjs --only static`, `node site/aeo-gen.mjs --check`, `node site/aeo-audit.mjs` (82/82), `git status --porcelain -- dist` (clean), `npm pack --dry-run` (9 files), offline clean tarball install and strict TypeScript/ESM consumer checks (`fixtures/consumer.mts`) passed.
+- The test suites cover simultaneous price/sort/options updates while editing, multi-form parallel isolation (3 concurrent forms + 1,000 isolated surfaces/sessions), IME composition across Chromium and Firefox/WebKit event orders, field delete & recreate (cross-revision & same-batch), focus + selection preservation (including Shadow DOM), explicit conflict replay policies (`strict` / `drop-stale` / `resync` with `ReplayCheckpoint`), opt-in session-scoped `RenderKeyedOptions.actionKeys` single-fire action gating, `createHistoryBuffer` identical-revision streaming deduplication (preserving terminal transitions and forward history), per-operation capacity enforcement (remove before insert at exact limit), single-index writable validation (`writableCopy`) and empty-slot recycling (`spareSlots`), observability & subscriptions (`TreeSession.stats()`, `TreeSession.subscribe()`, `createSurfaceObserver()`), 100,000-node and 50,000-level trees, 100,000 focused mount/unmount cycles returning all listeners (`input`/`change`/`blur`/`composition*`/`onclick`) to 0, array-proxy/SharedArrayBuffer/DAG hardening, and failed-batch atomic rollback.
 
-- Reuse a host-owned `actionKeys` set with `renderKeyed` to deliver `onSelect` at most once per surface/button pair for that session. Without this option clicks remain repeatable. Authorization, durable service-side idempotency and transport replay protection remain host responsibilities. Duplicate streaming snapshots no longer evict useful history or truncate redo; a same-revision completion or failure still gets a separate slot.
-- Capacity is enforced at **every operation**. Remove before inserting at capacity. Reversing the operations fails atomically even if the final count would fit. Tests cover exact limits and one beyond, stale and duplicate events, bad versions and failed mid-batch updates.
-- Writable `patchTree` detaches every call. Sequential writable calls without a schema hook can recycle empty index slots, never node references or prior validation. With `validateNode`, only one index is built; a final iterative copy isolates frozen hook-visible nodes and their payloads. Immutable updates copy dense arrays and commit single-splice position changes only after acceptance. Wide arrays still cost their width. Prefer a session for sustained streams; keep validators pure and stable.
-- [Headless Chrome](../fixtures/browser-ime.mjs) 159.0.8154.112 passed a native CDP composition test: CJK input and selection survived a replacement and insertion, and repeated clicks plus replay produced one callback. See [testing](TESTING.md) for reproduction.
+### Per-operation Latency (`bench-latency.mjs`, 10k nodes × 10k ops × 5 rounds vs `8dcabf9`)
 
-### Latency and load
+Use [bench-latency.mjs](../bench-latency.mjs) on each built revision, separately for `grouped` and `flat`. Warmup precedes five rounds of 10,000 one-operation replacements per mode on 10,000 nodes (100 per round for the additional validated writable probe). All nine measured modes (six common replacement paths, both writable custom-validator probes, and `parseSurfaceEvent`) met the 8 ms p95 goal on this host. These are observations under shared host load, not worst-case bounds.
 
-Use [bench-latency.mjs](../bench-latency.mjs) on each built revision, separately for `grouped` and `flat`. Warmup precedes five rounds of 10,000 one-operation replacements per mode on 10,000 nodes. Setup and verification are outside the timed path. The additional validated writable probe uses 100 replacements per round. Compare full distributions, not just a mean; CPU contention and garbage collection on shared machines affect the tails.
-
-Measured milliseconds per call (pooled samples; baseline `8dcabf9`). All six common replacement paths met an 8 ms p95 goal. The writable custom-validator probes improved but still missed that threshold. These are observations under varying load, not worst-case bounds.
-
-| Shape / mode | Before p95 | After p50 | After p95 | After p99 | After max |
+| Shape / mode | Before p95 (`8dcabf9`) | After p50 | After p95 | After p99 | After max |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Grouped / writable | 15.63 | 1.415 | 4.089 | 6.431 | 26.46 |
-| Grouped / immutable | 0.02233 | 0.00239 | 0.00619 | 0.01074 | 5.964 |
-| Grouped / session | 0.02371 | 0.00196 | 0.00502 | 0.00854 | 4.756 |
-| Flat / writable | 17.40 | 1.015 | 2.632 | 4.226 | 23.86 |
-| Flat / immutable | 0.8233 | 0.00945 | 0.01626 | 0.05015 | 7.418 |
-| Flat / session | 0.8079 | 0.01028 | 0.01973 | 0.05748 | 10.20 |
-| Grouped / writable + validator | 13.50 | 3.992 | 8.635 | 14.36 | 31.26 |
-| Flat / writable + validator | 14.40 | 3.075 | 10.05 | 16.93 | 28.41 |
-| Event / parseSurfaceEvent | 0.00633 | 0.00360 | 0.00639 | 0.01324 | 6.721 |
+| Grouped / writable | 15.63 | 1.090 | 1.741 | 2.732 | 16.28 |
+| Grouped / immutable | 0.02233 | 0.00271 | 0.00536 | 0.00866 | 1.681 |
+| Grouped / session | 0.02371 | 0.00255 | 0.00522 | 0.00762 | 3.791 |
+| Flat / writable | 17.40 | 1.098 | 1.861 | 2.983 | 14.20 |
+| Flat / immutable | 0.8233 | 0.07243 | 0.1039 | 0.1347 | 5.996 |
+| Flat / session | 0.8079 | 0.07298 | 0.1063 | 0.1378 | 4.180 |
+| Grouped / writable + validator | 13.50 | 2.652 | 5.600 | 8.955 | 14.03 |
+| Flat / writable + validator | 14.40 | 2.551 | 4.915 | 7.016 | 13.39 |
+| Event / parseSurfaceEvent | 0.00633 | 0.00313 | 0.00552 | 0.00796 | 0.8058 |
 
-Across all modes, grouped and flat processes respectively reached 321,864 and 329,132 KiB high-water RSS. Sampled heap peaked at 172,851,160 and 169,438,944 bytes. In a separate session-only test sampling after every update, the peak heaps were 25,932,304 and 45,971,768 bytes, with less than 9 MB retained after GC at 60,000 commits per shape.
+Across all modes, grouped and flat processes reached 324,944 and 310,060 KiB high-water RSS. Replacing all 10,000 flat leaves in one explicitly permitted batch (`maxPatches: 10_000`) took median 822.3 ms vs 8,924 ms before; a front insert/remove probe (`maxNodes: 10_001`) reduced per-operation p95 from 26.28 to 0.577 ms. Neither raises a library default.
 
-For a separate flat session test, replacing all 10,000 leaves in **one** explicitly permitted batch (`maxPatches: 10_000`) took a median 121 ms versus 8,924 ms before (one warmup and five timed runs). A front insert/remove probe (`maxNodes: 10_001`, 20 warmup pairs and 250 timed pairs) reduced per-operation p95 from 26.28 to 0.72 ms. Neither raises a library default. `node --expose-gc bench.mjs` streamed 52,432,284 bytes over 12,250 revisions and retained 32 snapshots. A post-GC heap delta of −1,317,432 bytes is noisy, not a peak bound.
+### Interleaved A/B Timings (vs `8dcabf9`)
 
-## Historical verification
+`node --expose-gc bench-extended.mjs --seed 42 --rounds 5` (Node v24.23.0, Linux x64, 5 interleaved A/B rounds, warmup 2–3 rounds, deterministic PRNG seed 42, private Git-materialized `8dcabf9` baseline). Peak process RSS across the full suite: 336.03 MB (peak `heapUsed`: 171.66 MB). Distribution size (`dist/*.js` + `.d.ts`): 66,385 B → 154,400 B (JS: 57,555 B → 140,561 B).
 
-- Implementation `55d03af`, baseline `a27f926`; Node.js v24.23.0, npm 11.21.3, Linux. No new dependencies.
-- `npm run build`, `npm run typecheck`, `npm test` (35/35, previously 18), `node example.mjs`, `git diff --exit-code dist/`, `npm pack --dry-run` (nine files), offline clean tarball install and strict TypeScript/ESM [consumer](../fixtures/consumer.mts) covering all three entry points passed.
-- The [stress tests](../test.mjs) include 100,000-node and 50,000-level trees, 100,000 handler lifetimes, 1,000 simultaneous surfaces, ring eviction and failed-batch rollback. The writable default detaches mutable data on every call. Opt into `{ immutable: true }` or a session to share frozen JSON branches. Wide child arrays still cost their width. Hosts should not mutate flat states or selector inputs.
+| Workload | Metric | Baseline (`8dcabf9`) | Candidate | Delta | Speedup |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 10k tree `createTreeSession` (single-leaf, N=1,000) | P50 / P95 | 10.70 / 11.92 µs | 2.90 / 3.49 µs | −72.9% / −70.7% | 3.69× / 3.42× |
+| 10k tree `patchTree({ immutable: true })` (single-leaf, N=1,000) | P50 / P95 | 11.19 / 17.57 µs | 3.67 / 4.25 µs | −67.2% / −75.8% | 3.05× / 4.13× |
+| 10k tree writable default `patchTree` (per-op, N=1,000) | P50 / P95 | 2.634 / 5.512 ms | 0.976 / 1.627 ms | −62.9% / −70.5% | 2.70× / 3.39× |
+| 128-item flat `apply({ immutable: true }) + renderKeyed` (per-op, N=5,000) | P50 / P95 | 6.34 / 8.57 µs | 4.69 / 5.64 µs | −26.0% / −34.2% | 1.35× / 1.52× |
+| 128-item flat `apply + renderKeyed` writable default (per-op, N=5,000) | P50 / P95 | 7.15 / 8.17 µs | 6.14 / 6.91 µs | −14.1% / −15.4% | 1.16× / 1.18× |
+| 128-item flat `renderKeyed` alone (per-op, N=5,000) | P50 / P95 | 1.60 / 2.31 µs | 1.38 / 1.80 µs | −13.8% / −22.1% | 1.16× / 1.28× |
+| 50,000 `parseSurfaceEvent` calls (5 rounds) | P50 / P95 | 159.36 / 173.09 ms | 153.21 / 156.37 ms | −3.9% / −9.7% | 1.04× / 1.11× |
 
-### Timings
+### Historical `bench.mjs` Timings (vs `a27f926`)
 
-`node --expose-gc bench.mjs <baseline-checkout>`, medians in milliseconds. See [testing](TESTING.md) for inputs and how to reproduce. These are observations, not guarantees.
+`node --expose-gc bench.mjs`, medians in milliseconds on Node v24.23.0:
 
-| Workload | Before | After | Ratio |
+| Workload | Before (`a27f926`) | After | Ratio |
 | --- | ---: | ---: | ---: |
-| 10k nodes, 200 sequential `patchTree` batches, writable default | 3803.064 | 538.522 | 7.06× |
-| Same baseline vs `patchTree` with `{ immutable: true }` | 3803.064 | 5.151 | 738.37× |
-| Same baseline vs `createTreeSession` including admission | 3803.064 | 5.166 | 736.24× |
-| 1k combined `apply` and keyed render, 128 items | 47.808 | 7.723 | 6.19× |
-| 1k keyed renders alone | 31.679 | 1.324 | 23.93× |
-| 50k `parseSurfaceEvent` calls | 261.893 | 148.519 | 1.76× |
+| 10k nodes, 200 sequential `patchTree` batches, writable default | 4022.748 | 222.432 | 18.09× |
+| Same baseline vs `patchTree` with `{ immutable: true }` | 4022.748 | 3.151 | 1276.67× |
+| Same baseline vs `createTreeSession` including admission | 4022.748 | 3.065 | 1312.28× |
+| 1k combined `apply` and keyed render, 128 items | 40.517 | 6.150 | 6.59× |
+| 1k keyed renders alone | 27.449 | 1.173 | 23.39× |
+| 50k `parseSurfaceEvent` calls | 264.531 | 151.032 | 1.75× |
 
-The compact batch measured 69,788 bytes versus 186,677 for the ordinary JSON array. The optional sustained-load test processed 52,432,284 bytes across 12,250 revisions with 32 snapshots retained. Post-GC heap delta was −1,333,288 bytes; unrelated collections make this noisy, not evidence of negative allocation or a peak memory bound.
+The compact batch measured 69,788 bytes versus 186,677 for the ordinary JSON array (79,707 vs 202,590 bytes in the extended seeded suite, 60.66% smaller). The optional sustained-load test processed 52,432,284 bytes across 12,250 revisions with 32 snapshots retained.
+
+### Real Browser Verification (Chrome 159.0.8154.112 via CDP)
+
+`node tests/browser-cdp.mjs` (COOP/COEP high-resolution timers, 30 warmup + 120 measured `requestAnimationFrame` frames on 128 items):
+- **Frame times**: JS update P50 `0.140 ms`, P95 `0.200 ms` (vs baseline `0.155 / 0.195 ms`); `rAF` frame interval P50 `16.665 ms`, P95 `16.670 ms` (locked 60 FPS, 0 dropped frames); `priceMutations` dropped from `480` → `120` (1 mutation per update, zero redundant attribute writes) with `0` unrelated branch mutations.
+- **Sorting/reordering while editing**: baseline lost focus (`activeElement = BODY`) and selection on `2 -> 0` and `0 -> 3`; candidate preserves `INPUT` focus, DOM identity, draft, and selection `(2, 5)` in both directions.
+- **Real Chrome IME (`Input.imeSetComposition` + commit `"你好"`)**: baseline lost focus mid-composition, leaked `"nihao"` preedit to drafts, and lost `"你好"`; candidate preserves focus & preedit without leaking drafts, then commits `"你好"` cleanly on `compositionend`.
+- **Selectable options (`<select>`)**: baseline rejected `options` with `invalid_item`; candidate preserves `<select>` focus and selected value while updating labels, adding options, and disabling options.
+- **Atomic failed batch rollback, XSS non-execution, and `replay.html`**: all passed with 0 console errors and 0 page exceptions (including `conflict-resync` reconnect from step 2 at event index 4).
 
 ## Unverified cases and remaining limitations
 
-- **Other input methods and engines**: The Chromium check controls composition via CDP, not an OS keyboard. Exercise [replay.html](../replay.html) interactively with target keyboards, including WebKit and Gecko, before major renderer changes.
-- **Assistive-technology announcement**: The failure banner sets `role="alert"`, verified structurally in tests, but screen-reader announcement behavior (VoiceOver/NVDA/JAWS) was not verified on real assistive technology.
+- **Non-Chromium browser engines (WebKit/Safari, Gecko/Firefox) and OS keyboards**: Real-browser CDP verification ran in headless Chromium 159 on Linux (`tests/browser-cdp.mjs` and `fixtures/browser-ime.mjs`, controlling composition via CDP rather than an OS keyboard). Firefox/WebKit IME event ordering (`compositionstart -> compositionend -> input`) is verified in unit tests via synthetic DOM, but live Safari/Firefox and OS keyboard verification in [replay.html](../replay.html) remains manual.
+- **Assistive-technology announcement**: The failure banner sets `role="alert"` and `announce()` sets `aria-live="polite"` / `aria-atomic="true"`, verified structurally in tests, but real screen-reader announcement behavior (VoiceOver/NVDA/JAWS) was not verified on assistive technology hardware.
 - **Transport pre-parse byte cap**: `parseSurfaceEvent` and `apply` accept `wireBytes` and check it before parsing or mutation, but hosts are still responsible for bounding raw transport frames before calling `JSON.parse`.
 
 ## Project site

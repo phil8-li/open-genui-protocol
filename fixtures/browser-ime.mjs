@@ -71,7 +71,8 @@ try {
       field.value, drafts.get('delivery-note'), field.selectionStart, field.selectionEnd, composition]
   })`)
   await send("Input.imeSetComposition", { text: "中文", selectionStart: 1, selectionEnd: 2 }, sessionId)
-  const during = [true, true, "中文", "中文", 1, 2, ["compositionstart"]]
+  // Preedit stays in the input without leaking into host drafts until compositionend.
+  const during = [true, true, "中文", null, 1, 2, ["compositionstart"]]
   assert.deepEqual(await evaluate("check()"), during)
   for (const revision of [1, 2]) assert.deepEqual(await evaluate(`renderAt(${revision}); check()`), during)
   await send("Input.insertText", { text: "中文" }, sessionId)
