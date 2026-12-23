@@ -85,6 +85,7 @@ const server = createServer((req, res) => {
     "Cross-Origin-Embedder-Policy": "require-corp",
     "Cache-Control": "no-store",
   }
+  if (path === "/favicon.ico") { res.writeHead(204, headers); return res.end() } // full Chrome asks for it, the headless shell does not
   if (path === "/__test__") {
     res.writeHead(200, { ...headers, "Content-Type": "text/html; charset=utf-8" })
     return res.end(`<!doctype html>
