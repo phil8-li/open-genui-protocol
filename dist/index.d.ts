@@ -67,6 +67,11 @@ export type ApplyDiagnostic = Readonly<{
     changedNodes: number;
     rejectionCategory: SurfaceErrorCode | null;
     resyncReason: ResyncReason | null;
+    eventIndex?: number;
+}>;
+export type ReplayCheckpoint = Readonly<{
+    resyncRequired: boolean;
+    resyncReason: ResyncReason | null;
 }>;
 export type SurfaceObserverEvent = Readonly<{
     type: "apply";
@@ -137,11 +142,13 @@ export type ReplayOptions = ApplyOptions & {
     initialState?: State;
     maxSnapshots?: number;
     conflictPolicy?: ConflictPolicy;
+    checkpoint?: ReplayCheckpoint;
     onConflict?: (diag: ApplyDiagnostic) => void;
 };
 export type ReplayResult = {
     snapshots: readonly State[];
     final: State;
+    checkpoint?: ReplayCheckpoint;
 };
 /** Apply a complete event atomically. One root list per surface. */
 export declare function apply(previous: State | undefined, raw: unknown, options?: ApplyOptions): State;

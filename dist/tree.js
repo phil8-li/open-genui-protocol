@@ -32,6 +32,18 @@ function validNode(node, rootId) {
         typeof node.type === "string" && !!node.type &&
         (node.children === undefined || Array.isArray(node.children));
 }
+// Both indexing and admission traverse exactly the own slots of a plain array.
+// Never delegate traversal or the node budget to a caller-provided iterator.
+function childCount(children) {
+    if (!Array.isArray(children) || Object.getPrototypeOf(children) !== Array.prototype ||
+        Object.hasOwn(children, Symbol.iterator))
+        return -1;
+    const length = Object.getOwnPropertyDescriptor(children, "length");
+    if (!length || length.configurable || length.enumerable || !Number.isSafeInteger(length.value) ||
+        length.value < 0 || length.value !== children.length)
+        return -1;
+    return length.value;
+}
 export function nodeMap(root, options) {
     try {
         const limits = resolveOptions(options);
@@ -41,15 +53,22 @@ export function nodeMap(root, options) {
         const stack = [{ children: root.children, depth: 1 }];
         while (stack.length) {
             const { children, depth } = stack.pop();
-            if (depth > limits.maxDepth || children.length > limits.maxNodes - nodes.size)
+            const count = childCount(children);
+            if (count < 0 || count > limits.maxNodes - nodes.size || (count && depth > limits.maxDepth))
                 return null;
-            for (const node of children) {
-                if (!validNode(node, root.id) || nodes.has(node.id) ||
-                    (limits.validateNode && !limits.validateNode(node)))
+            for (let i = 0; i < count; i++) {
+                if (!Object.hasOwn(children, i))
                     return null;
-                nodes.set(node.id, node);
-                if (node.children?.length)
-                    stack.push({ children: node.children, depth: depth + 1 });
+                const node = children[i];
+                if (!validNode(node, root.id))
+                    return null;
+                const id = node.id;
+                if (nodes.has(id) || (limits.validateNode && !limits.validateNode(node)))
+                    return null;
+                nodes.set(id, node);
+                const nested = node.children;
+                if (nested !== undefined)
+                    stack.push({ children: nested, depth: depth + 1 });
             }
         }
         return nodes;
@@ -61,21 +80,50 @@ export function nodeMap(root, options) {
 // Detach host data once, including arbitrary payload fields. Never freeze caller
 // objects. Non-JSON structured-clone types (Date, Map, etc.) have mutable internal
 // slots; they remain supported by patchTree but cannot enter the persistent cache.
-function freezePayload(value) {
+function preparePayload(value, immutable) {
+    // Inspect only the clone. Re-reading the original could invoke getters twice.
+    // structuredClone copies ArrayBuffers but retains SharedArrayBuffer storage.
+    const canShare = typeof SharedArrayBuffer !== "undefined";
+    if (!immutable && !canShare)
+        return true;
     const stack = [value];
     const seen = new Set();
+    const visit = (child) => {
+        if (child && typeof child === "object")
+            stack.push(child);
+    };
     while (stack.length) {
         const next = stack.pop();
         if (seen.has(next))
             continue;
         seen.add(next);
-        if (!Array.isArray(next) && Object.getPrototypeOf(next) !== Object.prototype)
+        if (immutable && !Array.isArray(next) && Object.getPrototypeOf(next) !== Object.prototype)
             return false;
-        for (const child of Object.values(next)) {
-            if (child && typeof child === "object")
-                stack.push(child);
+        if (canShare && next instanceof SharedArrayBuffer)
+            return false;
+        if (ArrayBuffer.isView(next) || (typeof WebAssembly !== "undefined" && next instanceof WebAssembly.Memory)) {
+            if (canShare && next.buffer instanceof SharedArrayBuffer)
+                return false;
+            continue; // no need to enumerate individual bytes
         }
-        Object.freeze(next);
+        if (next instanceof Map) {
+            for (const [key, item] of next) {
+                visit(key);
+                visit(item);
+            }
+        }
+        else if (next instanceof Set) {
+            for (const item of next)
+                visit(item);
+        }
+        else {
+            if (next instanceof Error)
+                visit(next.cause); // non-enumerable on the clone
+            for (const child of Object.values(next))
+                visit(child);
+        }
+        if (immutable)
+            Object.freeze(next);
     }
     return true;
 }
@@ -96,7 +144,7 @@ function detach(source, ownership) {
             catch {
                 throw uncloneable;
             }
-            if (ownership.immutable && !freezePayload(value))
+            if (!preparePayload(value, ownership.immutable))
                 throw uncloneable;
         }
         if (key === "__proto__") {
@@ -112,24 +160,26 @@ function detach(source, ownership) {
 function admitChildren(container, depth, rootId, remaining, options, ownership, register) {
     if (!container.children)
         return;
-    const output = [];
-    const stack = [{ children: container.children, count: container.children.length,
-            parent: container.id, depth, output }];
-    container.children = output;
-    if (!Number.isSafeInteger(stack[0].count) || stack[0].count < 0)
+    const count = childCount(container.children);
+    if (count < 0)
         return "invalid_input";
-    remaining -= stack[0].count;
+    remaining -= count;
     if (remaining < 0)
         return "max_nodes";
+    const output = new Array(count);
+    const stack = [{ children: container.children, next: 0, parent: container.id, depth, output }];
+    container.children = output;
     while (stack.length) {
         const frame = stack[stack.length - 1];
-        const index = frame.output.length;
-        if (index === frame.count) {
+        const index = frame.next++;
+        if (index === frame.output.length) {
             stack.pop();
             continue;
         }
         if (frame.depth > options.maxDepth)
             return "max_depth";
+        if (!Object.hasOwn(frame.children, index))
+            return "invalid_input";
         const source = frame.children[index];
         if (!isRecord(source))
             return "invalid_input";
@@ -139,19 +189,19 @@ function admitChildren(container, depth, rootId, remaining, options, ownership, 
         const failure = register({ node, parent: frame.parent, index, depth: frame.depth });
         if (failure)
             return failure;
-        frame.output.push(node);
+        frame.output[index] = node;
         if (node.children) {
             const children = node.children;
-            const count = children.length;
-            if (!Number.isSafeInteger(count) || count < 0)
+            const count = childCount(children);
+            if (count < 0)
                 return "invalid_input";
             remaining -= count;
             if (remaining < 0)
                 return "max_nodes";
-            const output = [];
+            const output = new Array(count);
             node.children = output;
             if (count)
-                stack.push({ children, count, parent: node.id, depth: frame.depth + 1, output });
+                stack.push({ children, next: 0, parent: node.id, depth: frame.depth + 1, output });
         }
     }
 }
@@ -367,7 +417,7 @@ function transact(store, patches, options) {
             if (target) {
                 if (next.id !== target.node.id)
                     return "replacement_id_mismatch";
-                if (count === 1 && !target.node.children?.length && (!next.children || next.children.length === 0)) {
+                if (count === 1 && !target.node.children?.length && (!next.children || childCount(next.children) === 0)) {
                     return replaceLeaf(store, target, next, options);
                 }
             }

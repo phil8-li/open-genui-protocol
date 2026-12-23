@@ -35,9 +35,9 @@ The package ships three ESM entry points with TypeScript declarations:
 
 | Entry point | Purpose | Key exports |
 | --- | --- | --- |
-| `@phil8-li/open-genui-protocol` (`.`) | State reducer, keyed DOM renderer, plain-text fallback, replay | `apply`, `replay`, `render`, `renderKeyed`, `renderText`, `createDraftScope`, `disposeKeyed`, `announce`, `createHistoryBuffer`, `createSelector`, `createTreeSession`, `SurfaceError`, `GENUI_MAX_ITEMS`, plus all `./events` exports |
+| `@phil8-li/open-genui-protocol` (`.`) | State reducer, keyed DOM renderer, plain-text fallback, replay, conflict policy, observability | `apply`, `replay`, `render`, `renderKeyed`, `renderText`, `createDraftScope`, `disposeKeyed`, `announce`, `createHistoryBuffer`, `createSelector`, `createSurfaceObserver`, `classifyResyncReason`, `createTreeSession`, `SurfaceError`, `GENUI_MAX_ITEMS`, `GENUI_MAX_OPTIONS`, plus all `./events` exports |
 | `@phil8-li/open-genui-protocol/events` | Pure envelope, size, depth, ID, and JSON validation (no DOM) | `parseSurfaceEvent`, `parseSurfaceEventResult`, `isSurfaceEventType`, `isNodeId`, `isJsonValue`, `encodeSurfaceEventBatch`, `decodeSurfaceEventBatch`, `GENUI_STREAM_MAX_EVENT_BYTES`, `GENUI_STREAM_MAX_PATCHES`, `GENUI_STREAM_MAX_DEPTH` |
-| `@phil8-li/open-genui-protocol/tree` | Immutable nested tree indexing and atomic patching | `nodeMap`, `patchTree`, `createTreeSession`, `GENUI_TREE_MAX_DEPTH`, `GENUI_TREE_MAX_NODES` |
+| `@phil8-li/open-genui-protocol/tree` | Immutable nested tree indexing, atomic patching, subscriptions, and session stats | `nodeMap`, `patchTree`, `createTreeSession`, `GENUI_TREE_MAX_DEPTH`, `GENUI_TREE_MAX_NODES` |
 
 ## Inputs and outputs
 
@@ -83,11 +83,15 @@ for (const state of snapshots) {
 console.log(renderText(final, { drafts: draftScopes.forSurface(final.id) }))
 ```
 
-- **Supported item types**: `heading`, `text`, `button`, and `field` (`{ id, type: "field", label, value?, placeholder? }`), up to `GENUI_MAX_ITEMS` (128) items per surface and 4096 characters per text/field string.
-- **Keyed DOM reconciliation**: `renderKeyed(root, state, options)` (and `render(root, state, onSelect)` on standard DOM nodes) matches children by `(data-surface-id, data-node-id, data-node-type)` in place without calling `replaceChildren`. Unrelated updates (such as a live price replacement or inserted sibling) do not remount or move focused `<input>` elements, preserving both `document.activeElement` focus and local drafts.
+- **Supported item types**: `heading`, `text`, `button`, and `field` (`{ id, type: "field", label, value?, placeholder?, options? }`), up to `GENUI_MAX_ITEMS` (128) items per surface, `GENUI_MAX_OPTIONS` (128) selectable options per field, and 4096 characters per text/field string. When `options` (`readonly { value, label, disabled? }[]`) is supplied on a `field`, `renderKeyed` reconciles a keyed `<select>` and `<option>` list in place and `renderText` uses the same selection resolver.
+- **Keyed DOM reconciliation, focus-anchored sorting & IME protection**: `renderKeyed(root, state, options)` (and `render(root, state, onSelect)` on standard DOM nodes) matches children by `(data-surface-id, data-node-id, data-node-type)` in place without calling `replaceChildren`. Reordering siblings anchors the focused or IME-composing element (including Shadow DOM via `getRootNode().activeElement`) so it is never passed to `insertBefore`, preserving `activeElement`, `selectionStart`/`selectionEnd`/`selectionDirection`, and active CJK/accented IME composition (`compositionstart`/`compositionupdate`/`compositionend`) across both Chromium and Firefox/WebKit event orders. Unedited focused fields synchronize deferred server values cleanly on `blur`. Unchanged DOM nodes receive zero attribute or text mutations.
 - **Action gating & failure display**: Action buttons stay `disabled` with `onclick = null` while `status === "streaming"` and after `status === "failed"`. On `surface.failed`, `State.error` retains `{ code, message }` and `renderKeyed` renders an accessible `<div role="alert">`.
 - **Plain-text & unknown-node fallback**: `renderText(state, options?)` renders a complete text representation without a DOM. Unknown item types passed to `renderKeyed`, `render`, or `renderText` degrade to plain text via `textContent` (never `innerHTML`) instead of throwing.
-- **Replay & reconnect**: `replay(events, { initialState?, maxBytes?, maxDepth?, wireBytes? })` returns `{ snapshots, final }`. Reconnecting from any snapshot `k` and replaying `events.slice(k + 1)` with `{ initialState: snapshots[k] }` yields a `deepEqual` final state.
+- **Replay, reconnect & conflict policies**: `replay(events, { initialState?, maxSnapshots?, conflictPolicy?, checkpoint?, onConflict?, observer?, immutable?, maxBytes?, maxDepth?, wireBytes? })` returns `{ snapshots, final, checkpoint? }`. Reconnecting from any snapshot `k` and replaying `events.slice(k + 1)` with `{ initialState: snapshots[k] }` yields a `deepEqual` final state.
+  - `conflictPolicy: "strict"` (default): throws `SurfaceError` on any stale revision, forward gap, or invalid batch.
+  - `conflictPolicy: "drop-stale"`: silently drops already-applied past revisions/duplicate terminals while still throwing on forward gaps (`baseRevision > state.revision`).
+  - `conflictPolicy: "resync"`: drops stale duplicates, holds the last valid snapshot across forward gaps or rejected batches (recording `checkpoint: { resyncRequired, resyncReason }`), and recovers seamlessly when a fresh `surface.started` snapshot arrives. Pass `checkpoint` when reconnecting mid-gap to preserve the resync barrier.
+- **Observability & immutable flat mode**: Pass `observer: createSurfaceObserver()` (or `onMetrics` on `renderKeyed`) to observe `changedNodes`, `rerenderedNodes`, `untouchedNodes`, `rejectionCategory`, `resyncReason`, `eventIndex`, focus/selection/IME preservation, and active listener counts, with `observer.subscribe(fn)` returning an `unsubscribe()` cleanup handle. Opt into `{ immutable: true }` on `apply`/`replay` to freeze snapshots and enable O(1) delta verification.
 
 #### Streaming, transitions and bounded history
 
@@ -131,7 +135,25 @@ if (!next) console.assert(session.snapshot() === prior) // atomic rollback
 console.log(session.getNode("price"), session.size, session.stats())
 ```
 
-Admission is iterative O(N) for fixed-size node data. Lookup and snapshot retrieval are O(1). Per operation the index work is proportional to changed path depth, added/removed nodes and shifted sibling positions. Copying each ancestor's child array also costs its width; a single extremely broad list is not a constant-time update. `stats()` reports size, commits, rejected batches and changed index entries in the last commit. The session retains no undo history.
+Admission is iterative O(N) for fixed-size node data, using indexed traversal on dense plain arrays and rejecting shared-memory payloads (`SharedArrayBuffer` and views). Lookup and snapshot retrieval are O(1). Single-leaf replacements use an allocation-lean path copy and preserve the immutable index cache across rejected batches. `stats()` reports `size`, `commits`, `rejected`, `lastChangedEntries`, `lastChangedNodes`, `totalChangedNodes`, `lastRejectionCategory`, `rejectionsByCategory`, `lastResyncReason`, and `subscriberCount`. Call `session.subscribe(listener)` to receive commit/rejection events and invoke the returned `unsubscribe()` function to detach cleanly. The session retains no undo history.
+
+```js
+import { createSurfaceObserver, replay } from "@phil8-li/open-genui-protocol"
+import { checkoutConflictEvents } from "./fixtures/checkout-replay.mjs"
+
+const observer = createSurfaceObserver()
+const unsubscribe = observer.subscribe((entry) => {
+  if (entry.kind === "apply" && entry.data.resyncReason) {
+    console.log("resync:", entry.data.outcome, entry.data.resyncReason, "at event", entry.data.eventIndex)
+  }
+})
+const { final, checkpoint } = replay(checkoutConflictEvents, {
+  conflictPolicy: "resync",
+  observer,
+})
+unsubscribe()
+console.log(final.status, checkpoint, observer.stats())
+```
 
 See [testing](docs/TESTING.md) for the reproducible 10,000-node comparison and [handoff](docs/HANDOFF.md) for measured results and limitations.
 
@@ -167,7 +189,9 @@ Most existing callers continue working unchanged. Two stricter contracts are wor
    const labels = state.items.map((item) => (item.type === "field" ? item.label : item.text))
    ```
 
-2. **Strict extra keys on envelopes, `root`, and items**: `parseSurfaceEvent` now rejects unknown top-level keys outside `{ type, data }` (and rejects getters/non-enumerable properties), and `apply` rejects unknown keys on `surface.started` `root` (allowed: `children`, optional `id` matching `surfaceId`) and on flat items (allowed: `id`, `type`, `text` for heading/text/button; `id`, `type`, `label`, `value?`, `placeholder?` for field, and optional `transition` on either). Move transport metadata (such as SSE sequence numbers or trace IDs) outside the `SurfaceEvent` object before passing it to `parseSurfaceEvent` / `apply`, or use `@phil8-li/open-genui-protocol/tree` with custom `SurfaceNode` subtypes and `validateNode`.
+2. **Strict extra keys on envelopes, `root`, and items**: `parseSurfaceEvent` now rejects unknown top-level keys outside `{ type, data }` (and rejects getters/non-enumerable properties), and `apply` rejects unknown keys on `surface.started` `root` (allowed: `children`, optional `id` matching `surfaceId`) and on flat items (allowed: `id`, `type`, `text` for heading/text/button; `id`, `type`, `label`, `value?`, `placeholder?`, `options?` for field, and optional `transition` on either). Move transport metadata (such as SSE sequence numbers or trace IDs) outside the `SurfaceEvent` object before passing it to `parseSurfaceEvent` / `apply`, or use `@phil8-li/open-genui-protocol/tree` with custom `SurfaceNode` subtypes and `validateNode`.
+
+3. **Opt-in rollback & migration**: All new features (`FieldItem.options`, `conflictPolicy`, `ReplayCheckpoint`, `ApplyOptions.immutable`, `createSurfaceObserver`, `RenderMetrics`, `TreeSession.subscribe`, and extended `TreeSession.stats()` fields) are strictly additive and default-off/backward compatible. Existing `Item` narrowing (`item.type === "field" ? item.label : item.text`), legacy event fixtures, and `fixtures/consumer.mts` work unchanged on both the prior release (`8dcabf9`) and current `main`. To roll back a caller using new options, omit `conflictPolicy`, `observer`, `immutable`, and `options` on fields and pin the previous commit SHA.
 
 ## Security boundary
 

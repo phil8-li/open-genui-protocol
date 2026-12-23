@@ -486,7 +486,8 @@ function applyParsedEvent(previous, event, freeze, trackChanged) {
         throw new SurfaceError("stale_revision", "Stale patch");
     }
     const prior = currentLayout(id, previous.items);
-    const items = freeze && !prior.frozen
+    const upgradedFromWritable = freeze && !prior.frozen;
+    const items = upgradedFromWritable
         ? previous.items.map((item) => cloneItem(item, true))
         : copyItems(previous.items, prior.frozen);
     const patch = event.data.patch;
@@ -502,7 +503,8 @@ function applyParsedEvent(previous, event, freeze, trackChanged) {
             throw new SurfaceError("replacement_id_mismatch", `Replacement node id "${nextItem.id}" does not match target "${op.nodeId}"`);
         }
         const prevItem = items[i];
-        const sameKind = prevItem.type === nextItem.type &&
+        const sameKind = !upgradedFromWritable &&
+            prevItem.type === nextItem.type &&
             (prevItem.type !== "field" ||
                 nextItem.type !== "field" ||
                 (prevItem.options !== undefined) === (nextItem.options !== undefined));
@@ -514,7 +516,7 @@ function applyParsedEvent(previous, event, freeze, trackChanged) {
             surfaceId: prior.surfaceId,
             ids: prior.ids,
             positions: prior.positions,
-            base: prior.token,
+            base: upgradedFromWritable ? 0 : prior.token,
             frozen: freeze,
             dirtyIndex: sameKind ? i : -3,
             dirty: undefined,
@@ -534,9 +536,9 @@ function applyParsedEvent(previous, event, freeze, trackChanged) {
         surfaceId: prior.surfaceId,
         ids: prior.ids,
         positions: prior.positions,
-        base: prior.token,
+        base: upgradedFromWritable ? 0 : prior.token,
         frozen: freeze,
-        dirtyIndex: -1,
+        dirtyIndex: upgradedFromWritable ? -3 : -1,
         dirty: undefined,
     };
     const changedIds = trackChanged && patchLen > 1 ? new Set() : undefined;
@@ -667,18 +669,9 @@ export function apply(previous, raw, options) {
     if (!observer) {
         return applyParsedEvent(previous, event, freeze, false);
     }
+    let next;
     try {
-        const next = applyParsedEvent(previous, event, freeze, true);
-        observer.recordApply({
-            surfaceId: next.id,
-            eventType: event.type,
-            outcome: "applied",
-            revision: next.revision,
-            changedNodes: lastApplyChangedNodes,
-            rejectionCategory: null,
-            resyncReason: event.type === "surface.failed" ? "surface_failed" : null,
-        });
-        return next;
+        next = applyParsedEvent(previous, event, freeze, true);
     }
     catch (err) {
         if (err instanceof SurfaceError) {
@@ -695,6 +688,16 @@ export function apply(previous, raw, options) {
         }
         throw err;
     }
+    observer.recordApply({
+        surfaceId: next.id,
+        eventType: event.type,
+        outcome: "applied",
+        revision: next.revision,
+        changedNodes: lastApplyChangedNodes,
+        rejectionCategory: null,
+        resyncReason: event.type === "surface.failed" ? "surface_failed" : null,
+    });
+    return next;
 }
 /** Pure state selector. Supply the complete set of item dependencies for
  * cross-revision reuse; otherwise only repeated reads of one state are cached. */
@@ -780,44 +783,74 @@ function isStaleForState(state, event) {
 }
 /** Replay a sequence of surface events, capturing a snapshot after each applied event. */
 export function replay(events, options) {
+    const maxSnapshots = options?.maxSnapshots;
+    if (maxSnapshots !== undefined && (!Number.isSafeInteger(maxSnapshots) || maxSnapshots < 1)) {
+        throw new RangeError("Invalid maxSnapshots");
+    }
     const policy = options?.conflictPolicy ?? "strict";
     const observer = options?.observer;
     const onConflict = options?.onConflict;
     const freeze = options?.immutable === true;
     const trackChanged = observer !== undefined || onConflict !== undefined;
     let state = options?.initialState;
-    let history = options?.maxSnapshots === undefined ? undefined : createHistoryBuffer(options);
+    const ring = maxSnapshots === undefined ? undefined : [];
+    let ringHead = 0;
+    let ringCount = 0;
     const snapshots = [];
-    let resyncRequired = false;
+    let resyncRequired = policy === "resync" && options?.checkpoint?.resyncRequired === true;
+    let pendingResyncReason = resyncRequired
+        ? (options?.checkpoint?.resyncReason ?? null)
+        : null;
     let resyncSurfaceId = state?.id ?? null;
     function recordSnapshot(next) {
-        if (history) {
-            const cur = history.current();
-            if (cur && (cur.id !== next.id || cur.revision > next.revision)) {
-                history = createHistoryBuffer(options);
+        if (ring !== undefined && maxSnapshots !== undefined) {
+            if (ringCount < maxSnapshots) {
+                ring.push(next);
+                ringCount += 1;
             }
-            history.push(next);
+            else {
+                ring[ringHead] = next;
+                ringHead = (ringHead + 1) % maxSnapshots;
+            }
         }
         else {
             snapshots.push(next);
         }
     }
+    function readSnapshots() {
+        if (ring === undefined || maxSnapshots === undefined)
+            return snapshots;
+        if (ringCount < maxSnapshots || ringHead === 0)
+            return ring.slice();
+        const out = [];
+        for (let i = 0; i < ringCount; i += 1) {
+            out.push(ring[(ringHead + i) % maxSnapshots]);
+        }
+        return out;
+    }
+    let eventIndex = -1;
     for (const raw of events) {
+        eventIndex += 1;
         const parsed = parseSurfaceEventResult(raw, options);
         if (!parsed.ok) {
             const err = new SurfaceError(parsed.code, parsed.message);
             const reason = classifyResyncReason(err.code);
             if (policy === "resync") {
+                const alreadyResync = resyncRequired;
+                resyncRequired = true;
+                if (!alreadyResync || pendingResyncReason === null) {
+                    pendingResyncReason = reason;
+                }
                 const diag = {
                     surfaceId: state?.id ?? resyncSurfaceId,
                     eventType: null,
-                    outcome: resyncRequired ? "dropped" : "resync_required",
+                    outcome: alreadyResync ? "dropped" : "resync_required",
                     revision: state?.revision ?? null,
                     changedNodes: 0,
                     rejectionCategory: err.code,
                     resyncReason: reason,
+                    eventIndex,
                 };
-                resyncRequired = true;
                 observer?.recordApply(diag);
                 onConflict?.(diag);
                 continue;
@@ -830,6 +863,7 @@ export function replay(events, options) {
                 changedNodes: 0,
                 rejectionCategory: err.code,
                 resyncReason: reason,
+                eventIndex,
             };
             observer?.recordApply(diag);
             onConflict?.(diag);
@@ -839,10 +873,38 @@ export function replay(events, options) {
         if (policy === "resync" && resyncRequired) {
             if (event.type === "surface.started" &&
                 (resyncSurfaceId === null || event.data.surfaceId === resyncSurfaceId)) {
+                let next;
+                let startErr;
                 try {
-                    const next = applyParsedEvent(undefined, event, freeze, trackChanged);
+                    next = applyParsedEvent(undefined, event, freeze, trackChanged);
+                }
+                catch (err) {
+                    if (err instanceof SurfaceError)
+                        startErr = err;
+                    else
+                        throw err;
+                }
+                if (startErr !== undefined) {
+                    const ctx = eventContextForError(state, event);
+                    const reason = classifyResyncReason(startErr.code, ctx);
+                    pendingResyncReason = reason;
+                    const diag = {
+                        surfaceId: ctx.surfaceId,
+                        eventType: ctx.eventType,
+                        outcome: "resync_required",
+                        revision: state?.revision ?? null,
+                        changedNodes: 0,
+                        rejectionCategory: startErr.code,
+                        resyncReason: reason,
+                        eventIndex,
+                    };
+                    observer?.recordApply(diag);
+                    onConflict?.(diag);
+                }
+                else {
                     state = next;
                     resyncRequired = false;
+                    pendingResyncReason = null;
                     resyncSurfaceId = next.id;
                     recordSnapshot(next);
                     if (trackChanged) {
@@ -854,28 +916,10 @@ export function replay(events, options) {
                             changedNodes: lastApplyChangedNodes,
                             rejectionCategory: null,
                             resyncReason: "snapshot_reset",
+                            eventIndex,
                         };
                         observer?.recordApply(diag);
                         onConflict?.(diag);
-                    }
-                }
-                catch (err) {
-                    if (err instanceof SurfaceError) {
-                        const ctx = eventContextForError(state, event);
-                        const diag = {
-                            surfaceId: ctx.surfaceId,
-                            eventType: ctx.eventType,
-                            outcome: "resync_required",
-                            revision: state?.revision ?? null,
-                            changedNodes: 0,
-                            rejectionCategory: err.code,
-                            resyncReason: classifyResyncReason(err.code, ctx),
-                        };
-                        observer?.recordApply(diag);
-                        onConflict?.(diag);
-                    }
-                    else {
-                        throw err;
                     }
                 }
             }
@@ -888,6 +932,7 @@ export function replay(events, options) {
                     changedNodes: 0,
                     rejectionCategory: null,
                     resyncReason: null,
+                    eventIndex,
                 };
                 observer?.recordApply(diag);
                 onConflict?.(diag);
@@ -900,9 +945,38 @@ export function replay(events, options) {
                 event.type === "surface.started" &&
                 event.data.surfaceId === state.id &&
                 (state.status === "failed" || event.data.revision > state.revision)) {
+                let next;
+                let startErr;
                 try {
-                    const next = applyParsedEvent(undefined, event, freeze, trackChanged);
+                    next = applyParsedEvent(undefined, event, freeze, trackChanged);
+                }
+                catch (err) {
+                    if (err instanceof SurfaceError)
+                        startErr = err;
+                    else
+                        throw err;
+                }
+                if (startErr !== undefined) {
+                    resyncRequired = true;
+                    const ctx = eventContextForError(state, event);
+                    const reason = classifyResyncReason(startErr.code, ctx);
+                    pendingResyncReason = reason;
+                    const diag = {
+                        surfaceId: ctx.surfaceId,
+                        eventType: ctx.eventType,
+                        outcome: "resync_required",
+                        revision: state.revision,
+                        changedNodes: 0,
+                        rejectionCategory: startErr.code,
+                        resyncReason: reason,
+                        eventIndex,
+                    };
+                    observer?.recordApply(diag);
+                    onConflict?.(diag);
+                }
+                else {
                     state = next;
+                    pendingResyncReason = null;
                     resyncSurfaceId = next.id;
                     recordSnapshot(next);
                     if (trackChanged) {
@@ -914,29 +988,10 @@ export function replay(events, options) {
                             changedNodes: lastApplyChangedNodes,
                             rejectionCategory: null,
                             resyncReason: "snapshot_reset",
+                            eventIndex,
                         };
                         observer?.recordApply(diag);
                         onConflict?.(diag);
-                    }
-                }
-                catch (err) {
-                    if (err instanceof SurfaceError) {
-                        resyncRequired = true;
-                        const ctx = eventContextForError(state, event);
-                        const diag = {
-                            surfaceId: ctx.surfaceId,
-                            eventType: ctx.eventType,
-                            outcome: "resync_required",
-                            revision: state.revision,
-                            changedNodes: 0,
-                            rejectionCategory: err.code,
-                            resyncReason: classifyResyncReason(err.code, ctx),
-                        };
-                        observer?.recordApply(diag);
-                        onConflict?.(diag);
-                    }
-                    else {
-                        throw err;
                     }
                 }
                 continue;
@@ -950,69 +1005,91 @@ export function replay(events, options) {
                     changedNodes: 0,
                     rejectionCategory: "stale_revision",
                     resyncReason: "stale_revision",
+                    eventIndex,
                 };
                 observer?.recordApply(diag);
                 onConflict?.(diag);
                 continue;
             }
         }
+        let next;
+        let applyErr;
         try {
-            const next = applyParsedEvent(state, event, freeze, trackChanged);
-            state = next;
-            resyncSurfaceId = next.id;
-            recordSnapshot(next);
-            if (observer) {
-                observer.recordApply({
-                    surfaceId: next.id,
-                    eventType: event.type,
-                    outcome: "applied",
-                    revision: next.revision,
-                    changedNodes: lastApplyChangedNodes,
-                    rejectionCategory: null,
-                    resyncReason: event.type === "surface.failed" ? "surface_failed" : null,
-                });
-            }
+            next = applyParsedEvent(state, event, freeze, trackChanged);
         }
         catch (err) {
-            if (err instanceof SurfaceError) {
-                const ctx = eventContextForError(state, event);
-                const reason = classifyResyncReason(err.code, ctx);
-                if (policy === "resync") {
-                    resyncRequired = true;
-                    if (resyncSurfaceId === null)
-                        resyncSurfaceId = event.data.surfaceId;
-                    const diag = {
-                        surfaceId: ctx.surfaceId,
-                        eventType: ctx.eventType,
-                        outcome: "resync_required",
-                        revision: state?.revision ?? null,
-                        changedNodes: 0,
-                        rejectionCategory: err.code,
-                        resyncReason: reason,
-                    };
-                    observer?.recordApply(diag);
-                    onConflict?.(diag);
-                    continue;
-                }
+            if (err instanceof SurfaceError)
+                applyErr = err;
+            else
+                throw err;
+        }
+        if (applyErr !== undefined) {
+            const ctx = eventContextForError(state, event);
+            const reason = classifyResyncReason(applyErr.code, ctx);
+            if (policy === "resync") {
+                resyncRequired = true;
+                pendingResyncReason = reason;
+                if (resyncSurfaceId === null)
+                    resyncSurfaceId = event.data.surfaceId;
                 const diag = {
                     surfaceId: ctx.surfaceId,
                     eventType: ctx.eventType,
-                    outcome: "rejected",
-                    revision: ctx.revision,
+                    outcome: "resync_required",
+                    revision: state?.revision ?? null,
                     changedNodes: 0,
-                    rejectionCategory: err.code,
+                    rejectionCategory: applyErr.code,
                     resyncReason: reason,
+                    eventIndex,
                 };
                 observer?.recordApply(diag);
                 onConflict?.(diag);
+                continue;
             }
-            throw err;
+            const diag = {
+                surfaceId: ctx.surfaceId,
+                eventType: ctx.eventType,
+                outcome: "rejected",
+                revision: ctx.revision,
+                changedNodes: 0,
+                rejectionCategory: applyErr.code,
+                resyncReason: reason,
+                eventIndex,
+            };
+            observer?.recordApply(diag);
+            onConflict?.(diag);
+            throw applyErr;
+        }
+        state = next;
+        resyncSurfaceId = next.id;
+        recordSnapshot(next);
+        if (observer) {
+            observer.recordApply({
+                surfaceId: next.id,
+                eventType: event.type,
+                outcome: "applied",
+                revision: next.revision,
+                changedNodes: lastApplyChangedNodes,
+                rejectionCategory: null,
+                resyncReason: event.type === "surface.failed" ? "surface_failed" : null,
+                eventIndex,
+            });
         }
     }
     if (!state) {
         throw new SurfaceError("invalid_start", "Cannot replay empty event sequence without initialState");
     }
-    return { snapshots: history?.snapshots() ?? snapshots, final: state };
+    const finalSnapshots = readSnapshots();
+    if (policy === "resync") {
+        return {
+            snapshots: finalSnapshots,
+            final: state,
+            checkpoint: {
+                resyncRequired,
+                resyncReason: resyncRequired ? pendingResyncReason : null,
+            },
+        };
+    }
+    return { snapshots: finalSnapshots, final: state };
 }
 function extractSafeOptions(raw) {
     if (!Array.isArray(raw))
@@ -1046,6 +1123,40 @@ function failureAlertText(state) {
     return state.error ? `${state.error.message} (${state.error.code})` : "Surface failed.";
 }
 const defaultDraftKey = (_surfaceId, nodeId) => nodeId;
+function resolveSelectValue(options, serverValue, draftValue) {
+    const enabledValues = new Set();
+    let firstEnabled = undefined;
+    let firstEnabledLabel = undefined;
+    let serverValid = false;
+    let serverLabel = undefined;
+    let draftValid = false;
+    let draftLabel = undefined;
+    for (let i = 0; i < options.length; i += 1) {
+        const opt = options[i];
+        if (opt.disabled === true)
+            continue;
+        enabledValues.add(opt.value);
+        if (firstEnabled === undefined) {
+            firstEnabled = opt.value;
+            firstEnabledLabel = opt.label;
+        }
+        if (serverValue !== undefined && opt.value === serverValue) {
+            serverValid = true;
+            serverLabel = opt.label;
+        }
+        if (draftValue !== undefined && opt.value === draftValue) {
+            draftValid = true;
+            draftLabel = opt.label;
+        }
+    }
+    if (draftValid) {
+        return { value: draftValue, label: draftLabel, draftValid: true, enabledValues, firstEnabled };
+    }
+    if (serverValid) {
+        return { value: serverValue, label: serverLabel, draftValid: false, enabledValues, firstEnabled };
+    }
+    return { value: firstEnabled, label: firstEnabledLabel, draftValid: false, enabledValues, firstEnabled };
+}
 /** Render a surface state as plain text without requiring a DOM. */
 export function renderText(state, options) {
     const draftKey = options?.draftKey ?? defaultDraftKey;
@@ -1063,23 +1174,21 @@ export function renderText(state, options) {
         }
         else if (rawNode.type === "field" && typeof rawNode.label === "string") {
             const key = draftKey(state.id, id);
-            const value = options?.drafts?.has(key)
-                ? options.drafts.get(key)
-                : typeof rawNode.value === "string"
-                    ? rawNode.value
-                    : "";
+            const hasDraft = options?.drafts?.has(key) ?? false;
+            const draftValue = hasDraft ? options.drafts.get(key) : undefined;
+            const rawServerValue = typeof rawNode.value === "string" ? rawNode.value : undefined;
             if (Array.isArray(rawNode.options)) {
                 const opts = extractSafeOptions(rawNode.options);
                 const optLabels = [];
-                let displayValue = value;
-                for (let i = 0; i < opts.length; i += 1) {
+                for (let i = 0; i < opts.length; i += 1)
                     optLabels.push(opts[i].label);
-                    if (opts[i].value === value)
-                        displayValue = opts[i].label;
-                }
+                const resolved = resolveSelectValue(opts, rawServerValue, draftValue);
                 const suffix = optLabels.length > 0 ? ` [${optLabels.join(", ")}]` : "";
-                if (displayValue.length > 0) {
-                    lines.push(`${rawNode.label}: ${displayValue}${suffix}`);
+                if (resolved.label !== undefined && resolved.label.length > 0) {
+                    lines.push(`${rawNode.label}: ${resolved.label}${suffix}`);
+                }
+                else if (resolved.value !== undefined && resolved.value.length > 0) {
+                    lines.push(`${rawNode.label}: ${resolved.value}${suffix}`);
                 }
                 else if (typeof rawNode.placeholder === "string" && rawNode.placeholder.length > 0) {
                     lines.push(`${rawNode.label}: (${rawNode.placeholder})${suffix}`);
@@ -1088,14 +1197,17 @@ export function renderText(state, options) {
                     lines.push(`${rawNode.label}:${suffix}`);
                 }
             }
-            else if (value.length > 0) {
-                lines.push(`${rawNode.label}: ${value}`);
-            }
-            else if (typeof rawNode.placeholder === "string" && rawNode.placeholder.length > 0) {
-                lines.push(`${rawNode.label}: (${rawNode.placeholder})`);
-            }
             else {
-                lines.push(`${rawNode.label}:`);
+                const value = hasDraft ? draftValue : (rawServerValue ?? "");
+                if (value.length > 0) {
+                    lines.push(`${rawNode.label}: ${value}`);
+                }
+                else if (typeof rawNode.placeholder === "string" && rawNode.placeholder.length > 0) {
+                    lines.push(`${rawNode.label}: (${rawNode.placeholder})`);
+                }
+                else {
+                    lines.push(`${rawNode.label}:`);
+                }
             }
         }
         else {
@@ -1119,6 +1231,14 @@ function setAttr(el, name, value) {
 }
 function getAttr(el, name) {
     return typeof el.getAttribute === "function" ? el.getAttribute(name) : null;
+}
+function getActiveElement(root, doc) {
+    if (typeof root.getRootNode === "function") {
+        const rootNode = root.getRootNode();
+        if (rootNode && rootNode.activeElement != null)
+            return rootNode.activeElement;
+    }
+    return doc.activeElement;
 }
 function isDescendantOrSelf(ancestor, node) {
     if (!node || typeof node !== "object")
@@ -1173,22 +1293,42 @@ function compositionData(ev) {
     }
     return "";
 }
+function getCurrentSelectValue(selectEl) {
+    if (typeof selectEl.selectedIndex === "number") {
+        return selectEl.selectedIndex < 0 ? undefined : selectEl.value;
+    }
+    return selectEl.value;
+}
+function applySelectTarget(selectEl, targetValue) {
+    if (targetValue === undefined) {
+        if (typeof selectEl.selectedIndex === "number") {
+            if (selectEl.selectedIndex !== -1) {
+                selectEl.selectedIndex = -1;
+                return true;
+            }
+            return false;
+        }
+        if (selectEl.value !== "") {
+            selectEl.value = "";
+            return true;
+        }
+        return false;
+    }
+    if (getCurrentSelectValue(selectEl) !== targetValue) {
+        selectEl.value = targetValue;
+        return true;
+    }
+    return false;
+}
 function reconcileSelectOptions(doc, selectEl, binding, opts) {
     let mutated = false;
     const prevMap = binding.optionMap ?? new Map();
     const nextMap = new Map();
     const desiredOpts = new Array(opts.length);
     const desiredSet = new Set();
-    const enabledValues = new Set();
-    let firstEnabled = "";
     for (let i = 0; i < opts.length; i += 1) {
         const opt = opts[i];
         const disabled = opt.disabled === true;
-        if (!disabled) {
-            enabledValues.add(opt.value);
-            if (firstEnabled === "" && enabledValues.size === 1)
-                firstEnabled = opt.value;
-        }
         let optEl = prevMap.get(opt.value);
         if (!optEl || optEl.parentNode !== selectEl) {
             optEl = doc.createElement("option");
@@ -1245,25 +1385,21 @@ function reconcileSelectOptions(doc, selectEl, binding, opts) {
         }
     }
     binding.optionMap = nextMap;
-    return { mutated, enabledValues, firstEnabled };
+    return mutated;
 }
-function syncSelectValue(selectEl, binding, isFocused, hasDraft, draftValue, serverValue, drafts, key, enabledValues, firstEnabled, prevSelected, isInitial) {
-    const fallback = enabledValues.has(serverValue) ? serverValue : firstEnabled;
+function syncSelectValue(selectEl, binding, isFocused, hasDraft, draftValue, serverValue, drafts, key, opts, prevSelected, isInitial) {
+    const resolved = resolveSelectValue(opts, serverValue, hasDraft ? draftValue : undefined);
+    const fallback = resolveSelectValue(opts, serverValue, undefined).value;
     let targetValue;
     if (isInitial) {
-        if (hasDraft && draftValue !== undefined && enabledValues.has(draftValue)) {
-            targetValue = draftValue;
+        if (hasDraft && draftValue !== undefined && !resolved.draftValid) {
+            drafts?.delete(key);
         }
-        else {
-            if (hasDraft && draftValue !== undefined && !enabledValues.has(draftValue)) {
-                drafts?.delete(key);
-            }
-            targetValue = fallback;
-        }
+        targetValue = resolved.value;
     }
     else if (hasDraft && draftValue !== undefined) {
-        if (enabledValues.has(draftValue)) {
-            targetValue = draftValue;
+        if (resolved.draftValid) {
+            targetValue = resolved.value;
         }
         else {
             // Previously selected option was removed or disabled; reconcile cleanly.
@@ -1277,7 +1413,7 @@ function syncSelectValue(selectEl, binding, isFocused, hasDraft, draftValue, ser
             binding.dirty = false;
             targetValue = fallback;
         }
-        else if (enabledValues.has(prevSelected)) {
+        else if (prevSelected !== undefined && resolved.enabledValues.has(prevSelected)) {
             targetValue = prevSelected;
         }
         else {
@@ -1288,7 +1424,7 @@ function syncSelectValue(selectEl, binding, isFocused, hasDraft, draftValue, ser
     else if (!isFocused && !binding.dirty) {
         targetValue = fallback;
     }
-    else if (enabledValues.has(prevSelected)) {
+    else if (prevSelected !== undefined && resolved.enabledValues.has(prevSelected)) {
         targetValue = prevSelected;
     }
     else {
@@ -1296,16 +1432,12 @@ function syncSelectValue(selectEl, binding, isFocused, hasDraft, draftValue, ser
         targetValue = fallback;
     }
     binding.selectedValue = targetValue;
-    if (selectEl.value !== targetValue) {
-        selectEl.value = targetValue;
-        return true;
-    }
-    return false;
+    return applySelectTarget(selectEl, targetValue);
 }
 let lastNodeMutated = false;
-function buildOrUpdateNode(doc, existing, rawNode, state, options) {
+function buildOrUpdateNode(root, doc, existing, rawNode, state, options) {
     lastNodeMutated = existing === undefined;
-    const element = reconcileNode(doc, existing, rawNode, state, options);
+    const element = reconcileNode(root, doc, existing, rawNode, state, options);
     if (isTransition(rawNode.transition)) {
         if (setAttr(element, "data-transition", rawNode.transition))
             lastNodeMutated = true;
@@ -1316,7 +1448,7 @@ function buildOrUpdateNode(doc, existing, rawNode, state, options) {
     }
     return element;
 }
-function reconcileNode(doc, existing, rawNode, state, options) {
+function reconcileNode(root, doc, existing, rawNode, state, options) {
     const nodeId = typeof rawNode.id === "string" ? rawNode.id : "";
     const kind = nodeRenderType(rawNode);
     const draftKey = options.draftKey ?? defaultDraftKey;
@@ -1370,7 +1502,8 @@ function reconcileNode(doc, existing, rawNode, state, options) {
     }
     if (kind === "field") {
         const labelText = typeof rawNode.label === "string" ? rawNode.label : "";
-        const serverValue = typeof rawNode.value === "string" ? rawNode.value : "";
+        const rawServerValue = typeof rawNode.value === "string" ? rawNode.value : undefined;
+        const serverValue = rawServerValue ?? "";
         const placeholder = typeof rawNode.placeholder === "string" ? rawNode.placeholder : "";
         const isSelect = Array.isArray(rawNode.options);
         const desiredControl = isSelect ? "select" : "input";
@@ -1403,6 +1536,8 @@ function reconcileNode(doc, existing, rawNode, state, options) {
                     container.appendChild(selectEl);
                 }
                 const opts = extractSafeOptions(rawNode.options);
+                const canAddListener = typeof selectEl.addEventListener === "function" &&
+                    typeof selectEl.removeEventListener === "function";
                 const createdBinding = {
                     controlKind: "select",
                     surfaceId: state.id,
@@ -1415,31 +1550,54 @@ function reconcileNode(doc, existing, rawNode, state, options) {
                     composing: false,
                     justEndedComposition: false,
                     lastEmittedValue: undefined,
-                    selectedValue: "",
+                    selectedValue: undefined,
+                    serverValue: rawServerValue,
+                    selectOptions: opts,
                     labelEl,
                     inputEl: selectEl,
                     optionMap: new Map(),
-                    listenerCount: 1,
+                    listenerCount: canAddListener ? 2 : 1,
                 };
                 const onChange = () => {
                     createdBinding.dirty = true;
-                    const val = selectEl.value;
+                    const val = getCurrentSelectValue(selectEl);
                     createdBinding.selectedValue = val;
                     const currentKey = createdBinding.draftKey(createdBinding.surfaceId, createdBinding.nodeId);
-                    createdBinding.drafts?.set(currentKey, val);
-                    createdBinding.onDraft?.(createdBinding.nodeId, val);
-                    createdBinding.lastEmittedValue = val;
+                    if (val !== undefined) {
+                        createdBinding.drafts?.set(currentKey, val);
+                        createdBinding.onDraft?.(createdBinding.nodeId, val);
+                        createdBinding.lastEmittedValue = val;
+                    }
+                    else {
+                        createdBinding.drafts?.delete(currentKey);
+                    }
+                };
+                const onBlur = () => {
+                    if (createdBinding.composing)
+                        return;
+                    const currentKey = createdBinding.draftKey(createdBinding.surfaceId, createdBinding.nodeId);
+                    const stillHasDraft = createdBinding.drafts?.has(currentKey) ?? false;
+                    if (stillHasDraft)
+                        return;
+                    if (createdBinding.dirty && createdBinding.drafts === undefined)
+                        return;
+                    createdBinding.dirty = false;
+                    const resolved = resolveSelectValue(createdBinding.selectOptions ?? [], createdBinding.serverValue, undefined);
+                    createdBinding.selectedValue = resolved.value;
+                    applySelectTarget(selectEl, resolved.value);
                 };
                 createdBinding.onChange = onChange;
-                if (typeof selectEl.addEventListener === "function" &&
-                    typeof selectEl.removeEventListener === "function") {
+                createdBinding.onBlur = onBlur;
+                if (canAddListener) {
                     selectEl.addEventListener("change", onChange);
+                    selectEl.addEventListener("blur", onBlur);
                 }
                 else {
                     selectEl.onchange = onChange;
+                    selectEl.onblur = onBlur;
                 }
-                const { enabledValues, firstEnabled } = reconcileSelectOptions(doc, selectEl, createdBinding, opts);
-                syncSelectValue(selectEl, createdBinding, false, hasDraft, draftValue, serverValue, options.drafts, key, enabledValues, firstEnabled, "", true);
+                reconcileSelectOptions(doc, selectEl, createdBinding, opts);
+                syncSelectValue(selectEl, createdBinding, false, hasDraft, draftValue, rawServerValue, options.drafts, key, opts, undefined, true);
                 fieldBindings.set(container, createdBinding);
                 return container;
             }
@@ -1467,10 +1625,11 @@ function reconcileNode(doc, existing, rawNode, state, options) {
                 composing: false,
                 justEndedComposition: false,
                 lastEmittedValue: undefined,
-                selectedValue: "",
+                selectedValue: undefined,
+                serverValue: rawServerValue,
                 labelEl,
                 inputEl,
-                listenerCount: canAddListener ? 4 : 1,
+                listenerCount: canAddListener ? 5 : 1,
             };
             const onInput = () => {
                 createdBinding.dirty = true;
@@ -1508,18 +1667,35 @@ function reconcileNode(doc, existing, rawNode, state, options) {
                 createdBinding.lastEmittedValue = finalVal;
                 createdBinding.justEndedComposition = true;
             };
+            const onBlur = () => {
+                if (createdBinding.composing)
+                    return;
+                const currentKey = createdBinding.draftKey(createdBinding.surfaceId, createdBinding.nodeId);
+                const stillHasDraft = createdBinding.drafts?.has(currentKey) ?? false;
+                if (stillHasDraft)
+                    return;
+                if (createdBinding.dirty && createdBinding.drafts === undefined)
+                    return;
+                createdBinding.dirty = false;
+                const target = createdBinding.serverValue ?? "";
+                if (inputEl.value !== target)
+                    inputEl.value = target;
+            };
             createdBinding.onInput = onInput;
             createdBinding.onCompositionStart = onCompositionStart;
             createdBinding.onCompositionUpdate = onCompositionUpdate;
             createdBinding.onCompositionEnd = onCompositionEnd;
+            createdBinding.onBlur = onBlur;
             if (canAddListener) {
                 inputEl.addEventListener("input", onInput);
                 inputEl.addEventListener("compositionstart", onCompositionStart);
                 inputEl.addEventListener("compositionupdate", onCompositionUpdate);
                 inputEl.addEventListener("compositionend", onCompositionEnd);
+                inputEl.addEventListener("blur", onBlur);
             }
             else {
                 inputEl.oninput = onInput;
+                inputEl.onblur = onBlur;
             }
             fieldBindings.set(container, createdBinding);
             return container;
@@ -1530,6 +1706,7 @@ function reconcileNode(doc, existing, rawNode, state, options) {
         binding.onDraft = options.onDraft;
         binding.onComposition = options.onComposition;
         binding.draftKey = draftKey;
+        binding.serverValue = rawServerValue;
         if (binding.labelEl.textContent !== labelText) {
             binding.labelEl.textContent = labelText;
             lastNodeMutated = true;
@@ -1538,13 +1715,14 @@ function reconcileNode(doc, existing, rawNode, state, options) {
             lastNodeMutated = true;
         if (binding.controlKind === "select") {
             const selectEl = binding.inputEl;
-            const prevSelected = selectEl.value;
+            const prevSelected = getCurrentSelectValue(selectEl);
             const opts = extractSafeOptions(rawNode.options);
-            const { mutated: optsMutated, enabledValues, firstEnabled } = reconcileSelectOptions(doc, selectEl, binding, opts);
+            binding.selectOptions = opts;
+            const optsMutated = reconcileSelectOptions(doc, selectEl, binding, opts);
             if (optsMutated)
                 lastNodeMutated = true;
-            const isFocused = doc.activeElement === selectEl;
-            const valMutated = syncSelectValue(selectEl, binding, isFocused, hasDraft, draftValue, serverValue, options.drafts, key, enabledValues, firstEnabled, prevSelected, false);
+            const isFocused = getActiveElement(root, doc) === selectEl;
+            const valMutated = syncSelectValue(selectEl, binding, isFocused, hasDraft, draftValue, rawServerValue, options.drafts, key, opts, prevSelected, false);
             if (valMutated)
                 lastNodeMutated = true;
             return container;
@@ -1557,7 +1735,7 @@ function reconcileNode(doc, existing, rawNode, state, options) {
         if (binding.composing) {
             return container;
         }
-        const isFocused = doc.activeElement === inputEl;
+        const isFocused = getActiveElement(root, doc) === inputEl;
         if (hasDraft) {
             if (!isFocused && inputEl.value !== draftValue) {
                 inputEl.value = draftValue;
@@ -1654,6 +1832,12 @@ function release(element) {
                 inputEl.onchange = null;
             }
         }
+        if (binding.onBlur) {
+            inputEl.removeEventListener?.("blur", binding.onBlur);
+            if (inputEl.onblur === binding.onBlur) {
+                inputEl.onblur = null;
+            }
+        }
         fieldBindings.delete(element);
     }
     if (element.onclick)
@@ -1714,7 +1898,7 @@ function remember(root, state, options, elements) {
     return activeListeners;
 }
 function captureFocusSnapshot(doc, root) {
-    const active = doc.activeElement;
+    const active = getActiveElement(root, doc);
     const hadFocus = active != null && isDescendantOrSelf(root, active);
     let selStart;
     let selEnd;
@@ -1750,7 +1934,7 @@ function captureFocusSnapshot(doc, root) {
     };
 }
 function evaluateFocusPreservation(doc, root, snap) {
-    const curActive = doc.activeElement;
+    const curActive = getActiveElement(root, doc);
     const focusPreserved = !snap.hadFocus || curActive === snap.activeEl;
     let selectionPreserved = focusPreserved;
     if (focusPreserved && snap.hadFocus && snap.activeEl && snap.selStart !== undefined) {
@@ -1842,7 +2026,7 @@ function verifyWritableMultiDirty(children, elements, rendered, items, len, dirt
     }
     return true;
 }
-function applyDeltaNode(doc, mount, layout, state, options, i) {
+function applyDeltaNode(root, doc, mount, layout, state, options, i) {
     const item = state.items[i];
     const old = mount.rendered[i];
     const el = mount.elements[i];
@@ -1862,17 +2046,14 @@ function applyDeltaNode(doc, mount, layout, state, options, i) {
         if (layout.frozen) {
             mount.rendered[i] = item;
         }
-        else if (!mount.frozen) {
+        else {
             ;
             old.text = item.text;
             old.transition = item.transition;
         }
-        else {
-            mount.rendered[i] = cloneItem(item);
-        }
         return mutated;
     }
-    buildOrUpdateNode(doc, el, item, state, options);
+    buildOrUpdateNode(root, doc, el, item, state, options);
     mount.rendered[i] = layout.frozen ? item : cloneItem(item);
     return lastNodeMutated;
 }
@@ -1880,8 +2061,13 @@ function applyDeltaNode(doc, mount, layout, state, options, i) {
 // against a skipped revision or a different branch with the same revision.
 function renderDelta(root, mount, state, options, trackMetrics) {
     const layout = layouts.get(state.items);
-    if (!layout || layout.dirtyIndex === -3 || layout.base === 0 || layout.base !== mount.token)
+    if (!layout ||
+        layout.dirtyIndex === -3 ||
+        layout.base === 0 ||
+        layout.base !== mount.token ||
+        mount.frozen !== layout.frozen) {
         return -1;
+    }
     const prior = mount.options;
     const items = state.items;
     const elements = mount.elements;
@@ -1914,7 +2100,7 @@ function renderDelta(root, mount, state, options, trackMetrics) {
     }
     let updatedNodes = 0;
     const doc = root.ownerDocument;
-    const activeEl = doc.activeElement;
+    const activeEl = getActiveElement(root, doc);
     const mountFields = mount.fields;
     for (let k = 0; k < mountFields.length; k += 1) {
         const i = mountFields[k];
@@ -1937,21 +2123,15 @@ function renderDelta(root, mount, state, options, trackMetrics) {
         if (binding.controlKind === "select") {
             const selectEl = binding.inputEl;
             const opts = item.options ?? [];
-            const enabledValues = new Set();
-            let firstEnabled = "";
-            for (let o = 0; o < opts.length; o += 1) {
-                if (!opts[o].disabled) {
-                    enabledValues.add(opts[o].value);
-                    if (firstEnabled === "" && enabledValues.size === 1)
-                        firstEnabled = opts[o].value;
-                }
-            }
-            const mutated = syncSelectValue(selectEl, binding, false, hasDraft, draft, item.value ?? "", options.drafts, key, enabledValues, firstEnabled, selectEl.value, false);
+            binding.serverValue = item.value;
+            binding.selectOptions = opts;
+            const mutated = syncSelectValue(selectEl, binding, false, hasDraft, draft, item.value, options.drafts, key, opts, getCurrentSelectValue(selectEl), false);
             if (mutated && trackMetrics)
                 updatedNodes += 1;
         }
         else {
             const inputEl = binding.inputEl;
+            binding.serverValue = item.value;
             if (draft === undefined && options.drafts)
                 binding.dirty = false;
             if (draft === undefined && binding.dirty)
@@ -1965,19 +2145,18 @@ function renderDelta(root, mount, state, options, trackMetrics) {
         }
     }
     if (dirtyIdx >= 0) {
-        if (applyDeltaNode(doc, mount, layout, state, options, dirtyIdx) && trackMetrics) {
+        if (applyDeltaNode(root, doc, mount, layout, state, options, dirtyIdx) && trackMetrics) {
             updatedNodes += 1;
         }
     }
     else if (dirtyList !== undefined) {
         for (let k = 0; k < dirtyList.length; k += 1) {
-            if (applyDeltaNode(doc, mount, layout, state, options, dirtyList[k]) && trackMetrics) {
+            if (applyDeltaNode(root, doc, mount, layout, state, options, dirtyList[k]) && trackMetrics) {
                 updatedNodes += 1;
             }
         }
     }
     mount.token = layout.token;
-    mount.frozen = layout.frozen;
     return updatedNodes;
 }
 /**
@@ -1992,7 +2171,7 @@ export function renderKeyed(root, state, options = {}) {
     if (!canReconcileInPlace(root)) {
         const prevCount = mounts.get(root)?.elements.length ?? 0;
         disposeKeyed(root);
-        const built = state.items.map((node) => buildOrUpdateNode(doc, undefined, node, state, options));
+        const built = state.items.map((node) => buildOrUpdateNode(root, doc, undefined, node, state, options));
         if (state.status === "failed") {
             built.push(buildOrUpdateAlert(doc, undefined, state));
         }
@@ -2084,7 +2263,7 @@ export function renderKeyed(root, state, options = {}) {
             : undefined;
         if (reusable && nodeId)
             existingById.delete(nodeId);
-        const el = buildOrUpdateNode(doc, reusable, rawNode, state, options);
+        const el = buildOrUpdateNode(root, doc, reusable, rawNode, state, options);
         if (trackMetrics) {
             if (!reusable) {
                 createdNodes += 1;
@@ -2122,8 +2301,8 @@ export function renderKeyed(root, state, options = {}) {
         }
     }
     // Focus-anchored minimal-move DOM reordering: never move or detach an element
-    // containing doc.activeElement or an active IME composition session.
-    const activeEl = doc.activeElement;
+    // containing activeElement (including Shadow DOM) or an active IME composition session.
+    const activeEl = getActiveElement(root, doc);
     let anchorIdx = -1;
     for (let i = 0; i < desired.length; i += 1) {
         const el = desired[i];

@@ -176,6 +176,10 @@ function checkJsonValue(value, maxDepth, maxVisits, out) {
                     copy[key] = child;
             }
         }
+        // Primitive-only containers don't get an exit frame. Their validation is
+        // complete here; parsing still expands every alias into its own snapshot.
+        if (!entered)
+            checked?.set(source, depth);
     }
     if (out)
         out.bytes = bytes;

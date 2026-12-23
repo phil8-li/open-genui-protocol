@@ -1,5 +1,11 @@
 # Roadmap
 
+## Interactive resilience, observability, and real-browser verification
+
+- [Tree & events engine](../src/tree.ts): fast indexed array copies avoiding V8 frozen-array `.slice()` slow paths, allocation-lean single-leaf `replace` fast path (cutting 10k immutable & session single-leaf P95 by >65%), rollback cache retention in immutable mode, dense indexed `nodeMap` traversal, `SharedArrayBuffer` payload isolation, primitive-only DAG memoization in `isJsonValue`, extended `TreeSession.stats()` (`lastChangedNodes`, `totalChangedNodes`, `lastRejectionCategory`, `rejectionsByCategory`, `lastResyncReason`, `subscriberCount`), and `TreeSession.subscribe()` / unsubscribe lifecycle.
+- [Renderer, conflict replay & observability](../src/index.ts): focus-anchored minimal-move sibling reordering (preserving focus, selection, and Shadow DOM active elements across any sort/permutation), IME composition protection across Chromium and Firefox/WebKit event orders, deferred server value sync on `blur`, selectable `FieldItem.options` (`<select>` + keyed `<option>` with shared DOM/text resolver), opt-in `ApplyOptions.immutable`, explicit `replay` conflict policies (`strict` / `drop-stale` / `resync`) with resumable `ReplayCheckpoint` and 0-based `eventIndex`, and `createSurfaceObserver()` / `RenderMetrics`.
+- [Benchmarks & real-Chrome verification](../bench-extended.mjs): interleaved A/B single-leaf P50/P95 suite with upper/over-limit matrix, plus zero-dependency real Chromium CDP verification ([tests/browser-cdp.mjs](../tests/browser-cdp.mjs)) covering 128-item `rAF` frame times, reordering while editing, live IME composition, selectable options, atomic rollback, XSS non-execution, and [replay.html](../replay.html). Remaining manual checks: Safari/Firefox live browsers and real screen readers.
+
 ## Indexed streaming and scale
 
 - [Tree engine](../src/tree.ts): writable default outputs, indexed sessions, opt-in immutable snapshots, transactional ancestor copying and iterative validation. [Stress tests](../test.mjs) cover 100,000 nodes, a 50,000-deep path, reentrancy, alias isolation and rollback. Wide child arrays still cost their width to copy.
