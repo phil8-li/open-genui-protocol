@@ -248,6 +248,8 @@ export type InputView = Readonly<{
         revision: number;
     }>;
     problem?: InputProblem["code"];
+    /** Never show the value as readable text: it is in a password field, or the user typed it into one before the producer changed the kind. */
+    secret?: true;
 }>;
 export type ActionView = Readonly<{
     name: string;

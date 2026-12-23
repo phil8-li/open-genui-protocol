@@ -1,7 +1,7 @@
 // The headless session: events in any order become surfaces, user values and an action ledger. No DOM, no network, no storage.
 import { actionId, intentOf, isSecretId, isSettled, Ledger, randomBits, readOutcome, resolveArguments, sameArguments, type Intent, type LedgerEntry } from "./actions.ts"
 import { coreCatalog } from "./catalog.ts"
-import { accepts, holds, inputArgument, ownedValue, problemOf, readCatalog, resolve, show, type Component, type Shown } from "./components.ts"
+import { accepts, holds, inputArgument, isOffered, ownedValue, problemOf, readCatalog, resolve, show, type Component, type Shown } from "./components.ts"
 import { isNodeId, isTransition } from "./events.ts"
 import type { State } from "./index.ts"
 import { isBinding, LiveTree, type Commit, type Entry, type StoreRules } from "./live-tree.ts"
@@ -43,6 +43,8 @@ type Surface = {
   readonly id: string
   readonly tree: LiveTree
   readonly inputs: Map<string, Owned>
+  /** Tables whose view shows a selected row. When rows come or go, the row can be gone. */
+  readonly pickers: Set<Entry>
   readonly view: SurfaceView
   readonly slot: Slot
   epoch: string | null
@@ -180,13 +182,15 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
     return owned && holds(component!, owned.value) ? owned : undefined
   }
 
-  function inputOf(s: Surface, entry: Entry, { component, props }: Shown): InputView | undefined {
-    const { owns } = component.definition
+  const hasRow = (s: Surface, table: Entry, id: string): boolean => s.tree.get(id)?.parent === table
+
+  function inputOf(s: Surface, entry: Entry, look: Shown): InputView | undefined {
+    const { component, props } = look, { owns } = component.definition
     if (owns === undefined) return undefined
     const owned = userValue(s, entry.id, component), server = ownedValue(component, props), value = owned ? owned.value : server
-    const problem = problemOf(props, value)
+    const problem = problemOf(props, value) ?? (isOffered(look, value, (id) => hasRow(s, entry, id)) ? undefined : "not_an_option")
     return Object.freeze({ value, source: owned ? "user" : server === null ? "none" : "server",
-      ...(owned?.conflict ? { conflict: owned.conflict } : {}), ...(problem ? { problem } : {}) })
+      ...(owned?.conflict ? { conflict: owned.conflict } : {}), ...(problem ? { problem } : {}), ...(owned?.secret || props.kind === "password" ? { secret: true } : {}) })
   }
 
   function intent(entry: Entry, { component, props }: Shown): Intent | undefined {
@@ -256,6 +260,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
 
   function build(s: Surface, entry: Entry): ViewNode {
     const look = shown(s, entry), offered = offers(s, look), input = offered ? inputOf(s, entry, look) : undefined, action = offered ? actionOf(s, entry, look) : undefined
+    if (look.type === "table" && input?.value) s.pickers.add(entry)
     return Object.freeze({ id: entry.id, type: look.type, props: look.props,
       ...(look.degraded ? { degraded: look.degraded } : {}), ...(input ? { input } : {}), ...(action ? { action } : {}) })
   }
@@ -320,6 +325,11 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
       }
     }
     review(s, updated.length ? commit.updated.filter((entry) => !updated.includes(entry.id)) : commit.updated, updated, true)
+    if (s.pickers.size && (commit.placed.length || commit.removed.length)) for (const table of s.pickers) {
+      const input = table.view?.input
+      if (s.tree.get(table.id) !== table || !input?.value) s.pickers.delete(table)
+      else if (hasRow(s, table, String(input.value)) === (input.problem === "not_an_option")) review(s, [table], updated, false)
+    }
     // What an action sends decides whether it was sent before.
     if (s.tree.senders.size) for (const id of [...updated, ...commit.removed, ...commit.fresh.map((entry) => entry.id)]) review(s, s.tree.senders.get(id) ?? NONE, updated, false)
     return updated
@@ -381,7 +391,10 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
     if (!entry) return refuse(s, nodeId, "unknown_node", `The surface has no node "${nodeId}". Read the ids again with getChildIds.`)
     const look = shown(s, entry), wanted = offers(s, look) ? intent(entry, look) : undefined
     if (!wanted) return refuse(s, nodeId, "no_action", `Node "${nodeId}" offers no action. Only a node whose view has "action" can act.`)
-    const prepared = prepare(s, entry, wanted), old = wanted.repeat ? undefined : sentBefore(s, entry, wanted, prepared)
+    const prepared = prepare(s, entry, wanted), last = sentBefore(s, entry, wanted, prepared)
+    // A repeated intent is a new request, except after a failure: the service may have done the first one, and the answer got lost.
+    // After `rejected` nothing was done, and a service that remembers its answers would refuse the old id for ever.
+    const old = !wanted.repeat || (last?.record.status === "failed" && last.record.args && sameArguments(last.record.args, prepared.args)) ? last : undefined
     if (old?.record.args && !sameArguments(old.record.args, prepared.args)) {
       return refuse(s, nodeId, "key_conflict", `The key of "${wanted.name}" was already used with other arguments. Send a new key for a new action.`)
     }
@@ -783,7 +796,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
   function createSurface(slot: Slot): Surface {
     const { id } = slot, tree = new LiveTree(id, limits, rules)
     const s: Surface = {
-      id, tree, slot, inputs: new Map(), epoch: null, revision: 0, status: "streaming", error: undefined, requires: undefined, missing: NONE, fallback: undefined,
+      id, tree, slot, inputs: new Map(), pickers: new Set(), epoch: null, revision: 0, status: "streaming", error: undefined, requires: undefined, missing: NONE, fallback: undefined,
       retired: [], info: undefined, wire: undefined, closed: false,
       view: Object.freeze<SurfaceView>({
         id,

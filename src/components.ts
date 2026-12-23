@@ -184,6 +184,16 @@ export function problemOf(props: JsonObject, value: InputValue | null): InputPro
   return undefined
 }
 
+/** A table offers its rows and a chart its points. A choice that is gone is not what the user sees, so it must not be sent. */
+export function isOffered({ type, component: { definition }, props }: Shown, value: InputValue | null, isRow: (id: string) => boolean): boolean {
+  if (definition.owns !== "selected" || typeof value !== "string" || !value) return true
+  if (type === "table" && definition.children) return isRow(value)
+  const { points, series } = props
+  if (type !== "chart" || !Array.isArray(series)) return true
+  const holdsPoint = (list: unknown) => Array.isArray(list) && list.length > Number(value)
+  return /^(0|[1-9]\d*)$/.test(value) && (holdsPoint(points) || series.some((one) => isRecord(one) && holdsPoint(one.values)))
+}
+
 /** What an action sends for a control: what the user sees, as a number when the field is a number. */
 export function inputArgument(value: InputValue | null, asNumber: boolean, asBoolean: boolean): Json {
   if (asBoolean) return value ?? false

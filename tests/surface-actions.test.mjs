@@ -282,3 +282,29 @@ test("a button follows the fields that it sends, also when they come and go", ()
   view.setInput("plan", "b")
   assert.deepEqual([state(view), changes.at(-1).updated], ["ready", ["plan", "pay"]])
 })
+
+test("a repeated action that failed goes out again under its id, any other press is a new request", async () => {
+  const answers = [() => Promise.reject(new Error("timeout")), () => ({ status: "failed" }), () => ({ status: "succeeded" }), () => ({ status: "rejected" }), () => ({ status: "failed" }), () => ({ status: "succeeded" })]
+  const { view, calls } = open([{ id: "add", type: "button", text: "Add", liveAction: true, action: { name: "add", args: { what: { $input: "f" } }, repeat: true } }, { id: "f", type: "field", label: "What", value: "a" }], { onAction: () => answers.shift()() })
+  const click = async () => { assert.equal(code(view.act("add")), "ok"); await null; await null }
+  await click()
+  assert.equal(state(view, "add"), "failed")
+  for (let i = 0; i < 4; i++) await click()
+  const [first, , , second, third] = calls
+  // The service answered `rejected`, so nothing was done, and the next press is a new request.
+  assert.deepEqual(calls.map(({ id, attempt }) => [id, attempt]), [[first.id, 1], [first.id, 2], [first.id, 3], [second.id, 1], [third.id, 1]])
+  assert.equal(new Set([first.id, second.id, third.id]).size, 3)
+  // Another value is another intent, also after a failure.
+  view.setInput("f", "b")
+  await click()
+  assert.deepEqual([calls[5].attempt, calls[5].args, new Set(calls.map(({ id }) => id)).size], [1, { what: "b" }, 4])
+})
+
+test("a field with an action sends the same value again under its id after a failure", () => {
+  const answers = ["failed", "succeeded", "succeeded"]
+  const { view, session, calls } = open([{ id: "plan", type: "field", label: "Plan", action: { name: "pick", args: { plan: { $input: "plan" } } } }], { onAction: () => ({ status: answers.shift() }) })
+  session.receive(s.complete(0))
+  view.setInput("plan", "a")
+  for (let i = 0; i < 3; i++) assert.equal(code(view.act("plan")), "ok")
+  assert.deepEqual([calls.map(({ attempt }) => attempt), calls[0].id === calls[1].id, calls[1].id === calls[2].id], [[1, 2, 1], true, false])
+})

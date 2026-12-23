@@ -165,6 +165,17 @@ export function problemOf(props, value) {
         return "bad_format";
     return undefined;
 }
+export function isOffered({ type, component: { definition }, props }, value, isRow) {
+    if (definition.owns !== "selected" || typeof value !== "string" || !value)
+        return true;
+    if (type === "table" && definition.children)
+        return isRow(value);
+    const { points, series } = props;
+    if (type !== "chart" || !Array.isArray(series))
+        return true;
+    const holdsPoint = (list) => Array.isArray(list) && list.length > Number(value);
+    return /^(0|[1-9]\d*)$/.test(value) && (holdsPoint(points) || series.some((one) => isRecord(one) && holdsPoint(one.values)));
+}
 export function inputArgument(value, asNumber, asBoolean) {
     if (asBoolean)
         return value ?? false;

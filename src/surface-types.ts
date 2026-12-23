@@ -177,6 +177,8 @@ export type InputView = Readonly<{
   /** The producer changed the value while the user's own value was in place. */
   conflict?: Readonly<{ value: InputValue | null; revision: number }>
   problem?: InputProblem["code"]
+  /** Never show the value as readable text: it is in a password field, or the user typed it into one before the producer changed the kind. */
+  secret?: true
 }>
 
 export type ActionView = Readonly<{

@@ -264,3 +264,57 @@ test("a component that owns the same property with another type does not see the
   send({ op: "replace", nodeId: "f", node: field() })
   assert.equal(view.getNode("f").input.value, "mine")
 })
+
+test("a chosen row or point that is gone is a problem, and an action does not send it", () => {
+  const row = (id) => ({ id, type: "row", cells: { n: id } }), columns = [{ key: "n", label: "No." }], chart = (points, values) => ({ points, series: [{ name: "x", values }] })
+  const { view, send, calls, changes } = open([
+    { id: "t", type: "table", label: "Invoices", selectable: true, columns, children: [row("r1"), row("r2"), row("r3")] }, { id: "other", type: "table", label: "Other", columns, selected: "x1", children: [row("x1")] },
+    { id: "c", type: "chart", label: "Months", ...chart(["a", "b"], [1, 2, 3]) }, { id: "pay", type: "button", text: "Pay", liveAction: true, action: { name: "pay", args: { row: { $input: "t" }, point: { $input: "c" } }, repeat: true } },
+  ], { onAction: () => ({ status: "succeeded" }) })
+  const problems = () => ["t", "other", "c"].map((id) => view.getNode(id).input.problem)
+  assert.deepEqual([problems(), view.setInput("t", "r2"), view.setInput("c", "2"), problems()], [[undefined, undefined, undefined], true, true, [undefined, undefined, undefined]])
+
+  // Other rows come and go: the table stays the same object.
+  const before = view.getNode("t")
+  send({ op: "remove", nodeId: "r1" }, { op: "insert", parentId: "t", index: 0, node: row("r0") }, { op: "move", nodeId: "r3", parentId: "t", index: 0 })
+  assert.equal(view.getNode("t"), before)
+
+  // Removed, moved to another table, or away with a new list: each one shows, and it goes when the row is back.
+  for (const [away, back] of [
+    [{ op: "remove", nodeId: "r2" }, { op: "insert", parentId: "t", node: row("r2") }],
+    [{ op: "move", nodeId: "r2", parentId: "other" }, { op: "move", nodeId: "r2", parentId: "t" }],
+    [{ op: "replace", nodeId: "t", node: { id: "t", type: "table", label: "Invoices", selectable: true, columns, children: [row("r3")] } }, { op: "insert", parentId: "t", node: row("r2") }],
+  ]) {
+    send(away)
+    assert.deepEqual([view.getNode("t").input, changes.at(-1).updated], [{ value: "r2", source: "user", problem: "not_an_option" }, ["t"]], away.op)
+    const refused = view.act("pay")
+    assert.deepEqual([refused.code, refused.problems, calls.length], ["invalid_input", [{ nodeId: "t", code: "not_an_option" }], 0], away.op)
+    send(back)
+    assert.deepEqual([problems()[0], changes.at(-1).updated], [undefined, ["t"]], away.op)
+  }
+
+  // The producer's own choice has the same check, and a chart counts its longest list.
+  send({ op: "remove", nodeId: "x1" }, { op: "set", nodeId: "c", props: chart(["a", "b"], [1]) })
+  assert.deepEqual([problems(), [...changes.at(-1).updated].sort()], [[undefined, "not_an_option", "not_an_option"], ["c", "other"]])
+  for (const [value, problem] of [["1", undefined], ["", undefined], ["2", "not_an_option"], ["01", "not_an_option"], ["-1", "not_an_option"], ["1.0", "not_an_option"], ["a", "not_an_option"]]) {
+    view.setInput("c", value)
+    assert.equal(view.getNode("c").input.problem, problem, value)
+  }
+  view.setInput("c", "1")
+  view.setInput("t", "nope")
+  assert.equal(problems()[0], "not_an_option")
+  view.setInput("t", "r3")
+  assert.deepEqual([view.act("pay").ok, calls[0].args], [true, { row: "r3", point: "1" }])
+})
+
+test("a snapshot and a restore check the chosen row too", () => {
+  const row = (id) => ({ id, type: "row", cells: { n: id } }), table = (...ids) => ({ id: "t", type: "table", label: "T", selectable: true, columns: [{ key: "n", label: "N" }], children: ids.map(row) })
+  const { session, view, changes } = open([table("a", "b")])
+  view.setInput("t", "b")
+  assert.equal(view.getNode("t").input.problem, undefined)
+  session.receive(s.start([table("a")], {}, 1))
+  assert.deepEqual([view.getNode("t").input.problem, changes.at(-1).updated], ["not_an_option", ["t"]])
+  const later = createSurfaceSession()
+  assert.equal(later.restore(session.checkpoint()).ok, true)
+  assert.equal(later.surface("s").getNode("t").input.problem, "not_an_option")
+})

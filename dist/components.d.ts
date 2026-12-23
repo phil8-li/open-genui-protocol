@@ -30,5 +30,7 @@ export declare function show(type: string, raw: JsonObject, hasChildren: boolean
 export declare function ownedValue(component: Component, props: JsonObject): InputValue | null;
 export declare const holds: (component: Component, value: unknown) => value is InputValue;
 export declare function problemOf(props: JsonObject, value: InputValue | null): InputProblem["code"] | undefined;
+/** A table offers its rows and a chart its points. A choice that is gone is not what the user sees, so it must not be sent. */
+export declare function isOffered({ type, component: { definition }, props }: Shown, value: InputValue | null, isRow: (id: string) => boolean): boolean;
 /** What an action sends for a control: what the user sees, as a number when the field is a number. */
 export declare function inputArgument(value: InputValue | null, asNumber: boolean, asBoolean: boolean): Json;

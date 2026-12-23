@@ -116,7 +116,7 @@ An unknown or unusable node is shown as something known, with `degraded: { type,
 | `missing_property` | A required property is absent or malformed, also when it is bound to data of the wrong kind. A binding that waits for data is not missing. |
 
 It becomes the node in `fallback`, or a text with the `fallback` string, or a `group` when it has children, or a text from `text`, `label`, `title` or `summary`, or `[type]`.
-A node that does not meet `requires` and names a `fallback` hides its children. A degraded node never offers an input or an action.
+A node that does not meet `requires` and names a `fallback` hides its children. A degraded node never offers an input or an action: its view has no `input` and no `action`, and a renderer draws such a control disabled.
 
 A malformed optional property is left out. In a `set` the last good value stays. The trace names the node with `invalid_property`. Unknown properties stay in `props`.
 
@@ -175,13 +175,16 @@ A component can own one property, for example `value` of a field, `checked`, `op
 | delivered: an action sent exactly this value and succeeded | shown; the user's value is released | the user changes it, or the producer writes |
 
 For a delivered value, a `set`, an `append`, or a `data` operation at the bound path or above it counts as a write even when the value is the same. So `set` with an empty value clears a form after it was sent.
+A `replace`, an `insert` and a snapshot carry every property of a node, also the ones that nobody meant to change. So they count only when they bring another value. To clear a form whose value was already empty, send `set`.
 
 While a node is degraded, its value is kept but hidden, and `setInput`, `clearInput` and `resolveConflict` return `false`.
 
 Removal, replacement, another component, a snapshot and a new epoch keep the user's value. It returns when a component that owns the same property returns under the same id. An action can send
 it while the control is away, so earlier steps of a workflow stay part of the request. A value that was typed into a password field never enters a checkpoint, the trace or a stored action.
+Its `input` has `secret: true`, also after the producer changed the `kind`. Never draw such a value as readable text.
 
-`input.problem` is one of `required`, `too_long`, `bad_number`, `too_small`, `too_large`, `bad_format`, `not_an_option`. These checks help the user. The service must check again.
+`input.problem` is one of `required`, `too_long`, `bad_number`, `too_small`, `too_large`, `bad_format`, `not_an_option`. The last one means that the value is no option of the field, no child of the table, or no point of the chart, for example because the chosen row is gone.
+An action whose arguments name a control with a problem is refused with `invalid_input`. These checks help the user. The service must check again.
 
 ## Actions
 
@@ -192,14 +195,15 @@ not an event, not a restore, not a new subscriber.
 | --- | --- | --- |
 | `pending` | a result, or `unknown` after `actionTimeoutMs` or a restore | refused, `pending` |
 | `succeeded` | final | refused, `already_done` |
-| `failed`, `rejected` | `pending`, with the same id and `attempt + 1`; a late success | sends again |
+| `failed`, `rejected` | `pending`; a late success | sends again, with the same id and `attempt + 1`. For `repeat` see below |
 | `unknown` | any result, also a late one | refused, `outcome_unknown`; with `resend: "same-id"` it sends again |
 
 - A result comes from the return value of `onAction`, from `settleAction`, or from a `surface.action` event. When `onAction` throws or rejects, the action is `failed`.
 - `retryAction(id)` sends a failed, rejected or unknown action again with its first arguments. The `signal` of the earlier attempt aborts then, and also on `close` and `dispose`.
 - The id is made from the surface, epoch, node, name and arguments, or from `action.key` instead of the arguments. The same intent has the same id after a double click, a reconnect, a reload and even a lost ledger.
   Another argument is another intent. A key with other arguments gives `key_conflict`.
-- `repeat: true` lets a button send the same intent more than once. A control that sends its `action` on change repeats by default.
+- `repeat: true` lets a button send the same intent more than once. A control that sends its `action` on change repeats by default. Each press is a new request with a new id, also while an earlier one is `pending` or `unknown`.
+  There is one exception: when the last request `failed`, the same arguments go out again under its id with `attempt + 1`, because the service can have done it and its answer got lost. Other arguments, and a press after `rejected`, get a new id.
 - When an argument comes from a password field and there is no `key`, the id holds a secret of the session, so that nobody can guess the password from it. After a restore such a request counts as sent until its result is known.
 - A checkpoint without the arguments of an action (a password, or `inputs: false`) cannot send them again by itself. After the user typed the values again, `retryAction` sends them when the id
   proves that they are the same. Two cases have no such proof. With a password and no `key`, the present values go out under the first id, and never with an empty password. With a `key`, nothing goes out:
