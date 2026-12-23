@@ -247,7 +247,12 @@ export type SurfaceCheckpoint = Readonly<{
     error?: Readonly<{ code: string; message: string }>
     root: WireRoot
     retired: readonly string[]
-    inputs: readonly Readonly<{ nodeId: string; owns: string; value: InputValue; accepted?: true; conflict?: InputView["conflict"] }>[]
+    inputs: readonly Readonly<{
+      nodeId: string; owns: string; value: InputValue; accepted?: true; conflict?: InputView["conflict"]
+      /** Only while the node is away, for example a step of a workflow: the producer's last value, and that the field held a number. */
+      server?: InputValue | null
+      number?: true
+    }>[]
   }>[]
   actions: readonly ActionRecord[]
 }>
