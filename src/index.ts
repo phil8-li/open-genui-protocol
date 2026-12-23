@@ -127,6 +127,12 @@ export type ApplyDiagnostic = Readonly<{
   changedNodes: number
   rejectionCategory: SurfaceErrorCode | null
   resyncReason: ResyncReason | null
+  eventIndex?: number
+}>
+
+export type ReplayCheckpoint = Readonly<{
+  resyncRequired: boolean
+  resyncReason: ResyncReason | null
 }>
 
 export type SurfaceObserverEvent =
@@ -361,12 +367,14 @@ export type ReplayOptions = ApplyOptions & {
   initialState?: State
   maxSnapshots?: number
   conflictPolicy?: ConflictPolicy
+  checkpoint?: ReplayCheckpoint
   onConflict?: (diag: ApplyDiagnostic) => void
 }
 
 export type ReplayResult = {
   snapshots: readonly State[]
   final: State
+  checkpoint?: ReplayCheckpoint
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -704,10 +712,10 @@ function applyParsedEvent(
   }
 
   const prior = currentLayout(id, previous.items)
-  const items =
-    freeze && !prior.frozen
-      ? previous.items.map((item) => cloneItem(item, true))
-      : copyItems(previous.items, prior.frozen)
+  const upgradedFromWritable = freeze && !prior.frozen
+  const items = upgradedFromWritable
+    ? previous.items.map((item) => cloneItem(item, true))
+    : copyItems(previous.items, prior.frozen)
 
   const patch = event.data.patch
   const patchLen = patch.length
@@ -727,6 +735,7 @@ function applyParsedEvent(
     }
     const prevItem = items[i]
     const sameKind =
+      !upgradedFromWritable &&
       prevItem.type === nextItem.type &&
       (prevItem.type !== "field" ||
         nextItem.type !== "field" ||
@@ -738,7 +747,7 @@ function applyParsedEvent(
       surfaceId: prior.surfaceId,
       ids: prior.ids,
       positions: prior.positions,
-      base: prior.token,
+      base: upgradedFromWritable ? 0 : prior.token,
       frozen: freeze,
       dirtyIndex: sameKind ? i : -3,
       dirty: undefined,
@@ -758,9 +767,9 @@ function applyParsedEvent(
     surfaceId: prior.surfaceId,
     ids: prior.ids,
     positions: prior.positions,
-    base: prior.token,
+    base: upgradedFromWritable ? 0 : prior.token,
     frozen: freeze,
-    dirtyIndex: -1,
+    dirtyIndex: upgradedFromWritable ? -3 : -1,
     dirty: undefined,
   }
 
@@ -907,18 +916,9 @@ export function apply(
     return applyParsedEvent(previous, event, freeze, false)
   }
 
+  let next: State
   try {
-    const next = applyParsedEvent(previous, event, freeze, true)
-    observer.recordApply({
-      surfaceId: next.id,
-      eventType: event.type,
-      outcome: "applied",
-      revision: next.revision,
-      changedNodes: lastApplyChangedNodes,
-      rejectionCategory: null,
-      resyncReason: event.type === "surface.failed" ? "surface_failed" : null,
-    })
-    return next
+    next = applyParsedEvent(previous, event, freeze, true)
   } catch (err) {
     if (err instanceof SurfaceError) {
       const ctx = eventContextForError(previous, event)
@@ -934,6 +934,16 @@ export function apply(
     }
     throw err
   }
+  observer.recordApply({
+    surfaceId: next.id,
+    eventType: event.type,
+    outcome: "applied",
+    revision: next.revision,
+    changedNodes: lastApplyChangedNodes,
+    rejectionCategory: null,
+    resyncReason: event.type === "surface.failed" ? "surface_failed" : null,
+  })
+  return next
 }
 
 /** Pure state selector. Supply the complete set of item dependencies for
@@ -1027,45 +1037,73 @@ function isStaleForState(state: State, event: SurfaceEvent): boolean {
 
 /** Replay a sequence of surface events, capturing a snapshot after each applied event. */
 export function replay(events: Iterable<unknown>, options?: ReplayOptions): ReplayResult {
+  const maxSnapshots = options?.maxSnapshots
+  if (maxSnapshots !== undefined && (!Number.isSafeInteger(maxSnapshots) || maxSnapshots < 1)) {
+    throw new RangeError("Invalid maxSnapshots")
+  }
   const policy: ConflictPolicy = options?.conflictPolicy ?? "strict"
   const observer = options?.observer
   const onConflict = options?.onConflict
   const freeze = options?.immutable === true
   const trackChanged = observer !== undefined || onConflict !== undefined
   let state: State | undefined = options?.initialState
-  let history = options?.maxSnapshots === undefined ? undefined : createHistoryBuffer(options)
+  const ring: State[] | undefined = maxSnapshots === undefined ? undefined : []
+  let ringHead = 0
+  let ringCount = 0
   const snapshots: State[] = []
-  let resyncRequired = false
+  let resyncRequired = policy === "resync" && options?.checkpoint?.resyncRequired === true
+  let pendingResyncReason: ResyncReason | null = resyncRequired
+    ? (options?.checkpoint?.resyncReason ?? null)
+    : null
   let resyncSurfaceId: string | null = state?.id ?? null
 
   function recordSnapshot(next: State): void {
-    if (history) {
-      const cur = history.current()
-      if (cur && (cur.id !== next.id || cur.revision > next.revision)) {
-        history = createHistoryBuffer(options)
+    if (ring !== undefined && maxSnapshots !== undefined) {
+      if (ringCount < maxSnapshots) {
+        ring.push(next)
+        ringCount += 1
+      } else {
+        ring[ringHead] = next
+        ringHead = (ringHead + 1) % maxSnapshots
       }
-      history.push(next)
     } else {
       snapshots.push(next)
     }
   }
 
+  function readSnapshots(): State[] {
+    if (ring === undefined || maxSnapshots === undefined) return snapshots
+    if (ringCount < maxSnapshots || ringHead === 0) return ring.slice()
+    const out: State[] = []
+    for (let i = 0; i < ringCount; i += 1) {
+      out.push(ring[(ringHead + i) % maxSnapshots])
+    }
+    return out
+  }
+
+  let eventIndex = -1
   for (const raw of events) {
+    eventIndex += 1
     const parsed = parseSurfaceEventResult(raw, options)
     if (!parsed.ok) {
       const err = new SurfaceError(parsed.code, parsed.message)
       const reason = classifyResyncReason(err.code)
       if (policy === "resync") {
+        const alreadyResync = resyncRequired
+        resyncRequired = true
+        if (!alreadyResync || pendingResyncReason === null) {
+          pendingResyncReason = reason
+        }
         const diag: ApplyDiagnostic = {
           surfaceId: state?.id ?? resyncSurfaceId,
           eventType: null,
-          outcome: resyncRequired ? "dropped" : "resync_required",
+          outcome: alreadyResync ? "dropped" : "resync_required",
           revision: state?.revision ?? null,
           changedNodes: 0,
           rejectionCategory: err.code,
           resyncReason: reason,
+          eventIndex,
         }
-        resyncRequired = true
         observer?.recordApply(diag)
         onConflict?.(diag)
         continue
@@ -1078,6 +1116,7 @@ export function replay(events: Iterable<unknown>, options?: ReplayOptions): Repl
         changedNodes: 0,
         rejectionCategory: err.code,
         resyncReason: reason,
+        eventIndex,
       }
       observer?.recordApply(diag)
       onConflict?.(diag)
@@ -1091,41 +1130,49 @@ export function replay(events: Iterable<unknown>, options?: ReplayOptions): Repl
         event.type === "surface.started" &&
         (resyncSurfaceId === null || event.data.surfaceId === resyncSurfaceId)
       ) {
+        let next: State | undefined
+        let startErr: SurfaceError | undefined
         try {
-          const next = applyParsedEvent(undefined, event, freeze, trackChanged)
-          state = next
+          next = applyParsedEvent(undefined, event, freeze, trackChanged)
+        } catch (err) {
+          if (err instanceof SurfaceError) startErr = err
+          else throw err
+        }
+        if (startErr !== undefined) {
+          const ctx = eventContextForError(state, event)
+          const reason = classifyResyncReason(startErr.code, ctx)
+          pendingResyncReason = reason
+          const diag: ApplyDiagnostic = {
+            surfaceId: ctx.surfaceId,
+            eventType: ctx.eventType,
+            outcome: "resync_required",
+            revision: state?.revision ?? null,
+            changedNodes: 0,
+            rejectionCategory: startErr.code,
+            resyncReason: reason,
+            eventIndex,
+          }
+          observer?.recordApply(diag)
+          onConflict?.(diag)
+        } else {
+          state = next!
           resyncRequired = false
-          resyncSurfaceId = next.id
-          recordSnapshot(next)
+          pendingResyncReason = null
+          resyncSurfaceId = next!.id
+          recordSnapshot(next!)
           if (trackChanged) {
             const diag: ApplyDiagnostic = {
-              surfaceId: next.id,
+              surfaceId: next!.id,
               eventType: "surface.started",
               outcome: "resynced",
-              revision: next.revision,
+              revision: next!.revision,
               changedNodes: lastApplyChangedNodes,
               rejectionCategory: null,
               resyncReason: "snapshot_reset",
+              eventIndex,
             }
             observer?.recordApply(diag)
             onConflict?.(diag)
-          }
-        } catch (err) {
-          if (err instanceof SurfaceError) {
-            const ctx = eventContextForError(state, event)
-            const diag: ApplyDiagnostic = {
-              surfaceId: ctx.surfaceId,
-              eventType: ctx.eventType,
-              outcome: "resync_required",
-              revision: state?.revision ?? null,
-              changedNodes: 0,
-              rejectionCategory: err.code,
-              resyncReason: classifyResyncReason(err.code, ctx),
-            }
-            observer?.recordApply(diag)
-            onConflict?.(diag)
-          } else {
-            throw err
           }
         }
       } else {
@@ -1137,6 +1184,7 @@ export function replay(events: Iterable<unknown>, options?: ReplayOptions): Repl
           changedNodes: 0,
           rejectionCategory: null,
           resyncReason: null,
+          eventIndex,
         }
         observer?.recordApply(diag)
         onConflict?.(diag)
@@ -1152,41 +1200,49 @@ export function replay(events: Iterable<unknown>, options?: ReplayOptions): Repl
         event.data.surfaceId === state.id &&
         (state.status === "failed" || event.data.revision > state.revision)
       ) {
+        let next: State | undefined
+        let startErr: SurfaceError | undefined
         try {
-          const next = applyParsedEvent(undefined, event, freeze, trackChanged)
-          state = next
-          resyncSurfaceId = next.id
-          recordSnapshot(next)
+          next = applyParsedEvent(undefined, event, freeze, trackChanged)
+        } catch (err) {
+          if (err instanceof SurfaceError) startErr = err
+          else throw err
+        }
+        if (startErr !== undefined) {
+          resyncRequired = true
+          const ctx = eventContextForError(state, event)
+          const reason = classifyResyncReason(startErr.code, ctx)
+          pendingResyncReason = reason
+          const diag: ApplyDiagnostic = {
+            surfaceId: ctx.surfaceId,
+            eventType: ctx.eventType,
+            outcome: "resync_required",
+            revision: state.revision,
+            changedNodes: 0,
+            rejectionCategory: startErr.code,
+            resyncReason: reason,
+            eventIndex,
+          }
+          observer?.recordApply(diag)
+          onConflict?.(diag)
+        } else {
+          state = next!
+          pendingResyncReason = null
+          resyncSurfaceId = next!.id
+          recordSnapshot(next!)
           if (trackChanged) {
             const diag: ApplyDiagnostic = {
-              surfaceId: next.id,
+              surfaceId: next!.id,
               eventType: "surface.started",
               outcome: "resynced",
-              revision: next.revision,
+              revision: next!.revision,
               changedNodes: lastApplyChangedNodes,
               rejectionCategory: null,
               resyncReason: "snapshot_reset",
+              eventIndex,
             }
             observer?.recordApply(diag)
             onConflict?.(diag)
-          }
-        } catch (err) {
-          if (err instanceof SurfaceError) {
-            resyncRequired = true
-            const ctx = eventContextForError(state, event)
-            const diag: ApplyDiagnostic = {
-              surfaceId: ctx.surfaceId,
-              eventType: ctx.eventType,
-              outcome: "resync_required",
-              revision: state.revision,
-              changedNodes: 0,
-              rejectionCategory: err.code,
-              resyncReason: classifyResyncReason(err.code, ctx),
-            }
-            observer?.recordApply(diag)
-            onConflict?.(diag)
-          } else {
-            throw err
           }
         }
         continue
@@ -1201,6 +1257,7 @@ export function replay(events: Iterable<unknown>, options?: ReplayOptions): Repl
           changedNodes: 0,
           rejectionCategory: "stale_revision",
           resyncReason: "stale_revision",
+          eventIndex,
         }
         observer?.recordApply(diag)
         onConflict?.(diag)
@@ -1208,62 +1265,82 @@ export function replay(events: Iterable<unknown>, options?: ReplayOptions): Repl
       }
     }
 
+    let next: State | undefined
+    let applyErr: SurfaceError | undefined
     try {
-      const next = applyParsedEvent(state, event, freeze, trackChanged)
-      state = next
-      resyncSurfaceId = next.id
-      recordSnapshot(next)
-      if (observer) {
-        observer.recordApply({
-          surfaceId: next.id,
-          eventType: event.type,
-          outcome: "applied",
-          revision: next.revision,
-          changedNodes: lastApplyChangedNodes,
-          rejectionCategory: null,
-          resyncReason: event.type === "surface.failed" ? "surface_failed" : null,
-        })
-      }
+      next = applyParsedEvent(state, event, freeze, trackChanged)
     } catch (err) {
-      if (err instanceof SurfaceError) {
-        const ctx = eventContextForError(state, event)
-        const reason = classifyResyncReason(err.code, ctx)
-        if (policy === "resync") {
-          resyncRequired = true
-          if (resyncSurfaceId === null) resyncSurfaceId = event.data.surfaceId
-          const diag: ApplyDiagnostic = {
-            surfaceId: ctx.surfaceId,
-            eventType: ctx.eventType,
-            outcome: "resync_required",
-            revision: state?.revision ?? null,
-            changedNodes: 0,
-            rejectionCategory: err.code,
-            resyncReason: reason,
-          }
-          observer?.recordApply(diag)
-          onConflict?.(diag)
-          continue
-        }
+      if (err instanceof SurfaceError) applyErr = err
+      else throw err
+    }
+    if (applyErr !== undefined) {
+      const ctx = eventContextForError(state, event)
+      const reason = classifyResyncReason(applyErr.code, ctx)
+      if (policy === "resync") {
+        resyncRequired = true
+        pendingResyncReason = reason
+        if (resyncSurfaceId === null) resyncSurfaceId = event.data.surfaceId
         const diag: ApplyDiagnostic = {
           surfaceId: ctx.surfaceId,
           eventType: ctx.eventType,
-          outcome: "rejected",
-          revision: ctx.revision,
+          outcome: "resync_required",
+          revision: state?.revision ?? null,
           changedNodes: 0,
-          rejectionCategory: err.code,
+          rejectionCategory: applyErr.code,
           resyncReason: reason,
+          eventIndex,
         }
         observer?.recordApply(diag)
         onConflict?.(diag)
+        continue
       }
-      throw err
+      const diag: ApplyDiagnostic = {
+        surfaceId: ctx.surfaceId,
+        eventType: ctx.eventType,
+        outcome: "rejected",
+        revision: ctx.revision,
+        changedNodes: 0,
+        rejectionCategory: applyErr.code,
+        resyncReason: reason,
+        eventIndex,
+      }
+      observer?.recordApply(diag)
+      onConflict?.(diag)
+      throw applyErr
+    }
+
+    state = next!
+    resyncSurfaceId = next!.id
+    recordSnapshot(next!)
+    if (observer) {
+      observer.recordApply({
+        surfaceId: next!.id,
+        eventType: event.type,
+        outcome: "applied",
+        revision: next!.revision,
+        changedNodes: lastApplyChangedNodes,
+        rejectionCategory: null,
+        resyncReason: event.type === "surface.failed" ? "surface_failed" : null,
+        eventIndex,
+      })
     }
   }
 
   if (!state) {
     throw new SurfaceError("invalid_start", "Cannot replay empty event sequence without initialState")
   }
-  return { snapshots: history?.snapshots() ?? snapshots, final: state }
+  const finalSnapshots = readSnapshots()
+  if (policy === "resync") {
+    return {
+      snapshots: finalSnapshots,
+      final: state,
+      checkpoint: {
+        resyncRequired,
+        resyncReason: resyncRequired ? pendingResyncReason : null,
+      },
+    }
+  }
+  return { snapshots: finalSnapshots, final: state }
 }
 
 type UnknownItemLike = {
@@ -1315,6 +1392,54 @@ function failureAlertText(state: State): string {
 
 const defaultDraftKey = (_surfaceId: string, nodeId: string): string => nodeId
 
+type ResolvedSelect = {
+  value: string | undefined
+  label: string | undefined
+  draftValid: boolean
+  enabledValues: Set<string>
+  firstEnabled: string | undefined
+}
+
+function resolveSelectValue(
+  options: readonly FieldOption[],
+  serverValue: string | undefined,
+  draftValue: string | undefined,
+): ResolvedSelect {
+  const enabledValues = new Set<string>()
+  let firstEnabled: string | undefined = undefined
+  let firstEnabledLabel: string | undefined = undefined
+  let serverValid = false
+  let serverLabel: string | undefined = undefined
+  let draftValid = false
+  let draftLabel: string | undefined = undefined
+
+  for (let i = 0; i < options.length; i += 1) {
+    const opt = options[i]
+    if (opt.disabled === true) continue
+    enabledValues.add(opt.value)
+    if (firstEnabled === undefined) {
+      firstEnabled = opt.value
+      firstEnabledLabel = opt.label
+    }
+    if (serverValue !== undefined && opt.value === serverValue) {
+      serverValid = true
+      serverLabel = opt.label
+    }
+    if (draftValue !== undefined && opt.value === draftValue) {
+      draftValid = true
+      draftLabel = opt.label
+    }
+  }
+
+  if (draftValid) {
+    return { value: draftValue, label: draftLabel, draftValid: true, enabledValues, firstEnabled }
+  }
+  if (serverValid) {
+    return { value: serverValue, label: serverLabel, draftValid: false, enabledValues, firstEnabled }
+  }
+  return { value: firstEnabled, label: firstEnabledLabel, draftValid: false, enabledValues, firstEnabled }
+}
+
 /** Render a surface state as plain text without requiring a DOM. */
 export function renderText(state: State, options?: RenderTextOptions): string {
   const draftKey = options?.draftKey ?? defaultDraftKey
@@ -1329,33 +1454,33 @@ export function renderText(state: State, options?: RenderTextOptions): string {
       lines.push(state.status === "completed" ? `[${rawNode.text}]` : `[${rawNode.text}] (disabled)`)
     } else if (rawNode.type === "field" && typeof rawNode.label === "string") {
       const key = draftKey(state.id, id)
-      const value = options?.drafts?.has(key)
-        ? options.drafts.get(key)!
-        : typeof rawNode.value === "string"
-          ? rawNode.value
-          : ""
+      const hasDraft = options?.drafts?.has(key) ?? false
+      const draftValue = hasDraft ? options!.drafts!.get(key) : undefined
+      const rawServerValue = typeof rawNode.value === "string" ? rawNode.value : undefined
       if (Array.isArray(rawNode.options)) {
         const opts = extractSafeOptions(rawNode.options)
         const optLabels: string[] = []
-        let displayValue = value
-        for (let i = 0; i < opts.length; i += 1) {
-          optLabels.push(opts[i].label)
-          if (opts[i].value === value) displayValue = opts[i].label
-        }
+        for (let i = 0; i < opts.length; i += 1) optLabels.push(opts[i].label)
+        const resolved = resolveSelectValue(opts, rawServerValue, draftValue)
         const suffix = optLabels.length > 0 ? ` [${optLabels.join(", ")}]` : ""
-        if (displayValue.length > 0) {
-          lines.push(`${rawNode.label}: ${displayValue}${suffix}`)
+        if (resolved.label !== undefined && resolved.label.length > 0) {
+          lines.push(`${rawNode.label}: ${resolved.label}${suffix}`)
+        } else if (resolved.value !== undefined && resolved.value.length > 0) {
+          lines.push(`${rawNode.label}: ${resolved.value}${suffix}`)
         } else if (typeof rawNode.placeholder === "string" && rawNode.placeholder.length > 0) {
           lines.push(`${rawNode.label}: (${rawNode.placeholder})${suffix}`)
         } else {
           lines.push(`${rawNode.label}:${suffix}`)
         }
-      } else if (value.length > 0) {
-        lines.push(`${rawNode.label}: ${value}`)
-      } else if (typeof rawNode.placeholder === "string" && rawNode.placeholder.length > 0) {
-        lines.push(`${rawNode.label}: (${rawNode.placeholder})`)
       } else {
-        lines.push(`${rawNode.label}:`)
+        const value = hasDraft ? draftValue! : (rawServerValue ?? "")
+        if (value.length > 0) {
+          lines.push(`${rawNode.label}: ${value}`)
+        } else if (typeof rawNode.placeholder === "string" && rawNode.placeholder.length > 0) {
+          lines.push(`${rawNode.label}: (${rawNode.placeholder})`)
+        } else {
+          lines.push(`${rawNode.label}:`)
+        }
       }
     } else {
       lines.push(itemFallbackText(rawNode))
@@ -1379,7 +1504,9 @@ type FieldBinding = {
   composing: boolean
   justEndedComposition: boolean
   lastEmittedValue: string | undefined
-  selectedValue: string
+  selectedValue: string | undefined
+  serverValue: string | undefined
+  selectOptions?: readonly FieldOption[]
   labelEl: HTMLElement
   inputEl: HTMLInputElement | HTMLSelectElement
   optionMap?: Map<string, HTMLOptionElement>
@@ -1389,6 +1516,7 @@ type FieldBinding = {
   onCompositionUpdate?: (ev?: unknown) => void
   onCompositionEnd?: (ev?: unknown) => void
   onChange?: () => void
+  onBlur?: () => void
 }
 
 type ButtonBinding = {
@@ -1409,6 +1537,14 @@ function setAttr(el: HTMLElement, name: string, value: string): boolean {
 
 function getAttr(el: HTMLElement, name: string): string | null {
   return typeof el.getAttribute === "function" ? el.getAttribute(name) : null
+}
+
+function getActiveElement(root: HTMLElement, doc: Document): unknown {
+  if (typeof root.getRootNode === "function") {
+    const rootNode = root.getRootNode() as { activeElement?: unknown } | null | undefined
+    if (rootNode && rootNode.activeElement != null) return rootNode.activeElement
+  }
+  return (doc as { activeElement?: unknown }).activeElement
 }
 
 function isDescendantOrSelf(ancestor: HTMLElement, node: unknown): boolean {
@@ -1477,27 +1613,50 @@ function compositionData(ev: unknown): string {
   return ""
 }
 
+function getCurrentSelectValue(selectEl: HTMLSelectElement): string | undefined {
+  if (typeof selectEl.selectedIndex === "number") {
+    return selectEl.selectedIndex < 0 ? undefined : selectEl.value
+  }
+  return selectEl.value
+}
+
+function applySelectTarget(selectEl: HTMLSelectElement, targetValue: string | undefined): boolean {
+  if (targetValue === undefined) {
+    if (typeof selectEl.selectedIndex === "number") {
+      if (selectEl.selectedIndex !== -1) {
+        selectEl.selectedIndex = -1
+        return true
+      }
+      return false
+    }
+    if (selectEl.value !== "") {
+      selectEl.value = ""
+      return true
+    }
+    return false
+  }
+  if (getCurrentSelectValue(selectEl) !== targetValue) {
+    selectEl.value = targetValue
+    return true
+  }
+  return false
+}
+
 function reconcileSelectOptions(
   doc: Document,
   selectEl: HTMLSelectElement,
   binding: FieldBinding,
   opts: readonly FieldOption[],
-): { mutated: boolean; enabledValues: Set<string>; firstEnabled: string } {
+): boolean {
   let mutated = false
   const prevMap = binding.optionMap ?? new Map<string, HTMLOptionElement>()
   const nextMap = new Map<string, HTMLOptionElement>()
   const desiredOpts = new Array<HTMLOptionElement>(opts.length)
   const desiredSet = new Set<HTMLElement>()
-  const enabledValues = new Set<string>()
-  let firstEnabled = ""
 
   for (let i = 0; i < opts.length; i += 1) {
     const opt = opts[i]
     const disabled = opt.disabled === true
-    if (!disabled) {
-      enabledValues.add(opt.value)
-      if (firstEnabled === "" && enabledValues.size === 1) firstEnabled = opt.value
-    }
     let optEl = prevMap.get(opt.value)
     if (!optEl || optEl.parentNode !== selectEl) {
       optEl = doc.createElement("option") as HTMLOptionElement
@@ -1553,7 +1712,7 @@ function reconcileSelectOptions(
   }
 
   binding.optionMap = nextMap
-  return { mutated, enabledValues, firstEnabled }
+  return mutated
 }
 
 function syncSelectValue(
@@ -1562,29 +1721,25 @@ function syncSelectValue(
   isFocused: boolean,
   hasDraft: boolean,
   draftValue: string | undefined,
-  serverValue: string,
+  serverValue: string | undefined,
   drafts: Map<string, string> | undefined,
   key: string,
-  enabledValues: Set<string>,
-  firstEnabled: string,
-  prevSelected: string,
+  opts: readonly FieldOption[],
+  prevSelected: string | undefined,
   isInitial: boolean,
 ): boolean {
-  const fallback = enabledValues.has(serverValue) ? serverValue : firstEnabled
+  const resolved = resolveSelectValue(opts, serverValue, hasDraft ? draftValue : undefined)
+  const fallback = resolveSelectValue(opts, serverValue, undefined).value
   let targetValue: string | undefined
 
   if (isInitial) {
-    if (hasDraft && draftValue !== undefined && enabledValues.has(draftValue)) {
-      targetValue = draftValue
-    } else {
-      if (hasDraft && draftValue !== undefined && !enabledValues.has(draftValue)) {
-        drafts?.delete(key)
-      }
-      targetValue = fallback
+    if (hasDraft && draftValue !== undefined && !resolved.draftValid) {
+      drafts?.delete(key)
     }
+    targetValue = resolved.value
   } else if (hasDraft && draftValue !== undefined) {
-    if (enabledValues.has(draftValue)) {
-      targetValue = draftValue
+    if (resolved.draftValid) {
+      targetValue = resolved.value
     } else {
       // Previously selected option was removed or disabled; reconcile cleanly.
       drafts?.delete(key)
@@ -1595,7 +1750,7 @@ function syncSelectValue(
     if (!isFocused) {
       binding.dirty = false
       targetValue = fallback
-    } else if (enabledValues.has(prevSelected)) {
+    } else if (prevSelected !== undefined && resolved.enabledValues.has(prevSelected)) {
       targetValue = prevSelected
     } else {
       binding.dirty = false
@@ -1603,7 +1758,7 @@ function syncSelectValue(
     }
   } else if (!isFocused && !binding.dirty) {
     targetValue = fallback
-  } else if (enabledValues.has(prevSelected)) {
+  } else if (prevSelected !== undefined && resolved.enabledValues.has(prevSelected)) {
     targetValue = prevSelected
   } else {
     binding.dirty = false
@@ -1611,16 +1766,13 @@ function syncSelectValue(
   }
 
   binding.selectedValue = targetValue
-  if (selectEl.value !== targetValue) {
-    selectEl.value = targetValue
-    return true
-  }
-  return false
+  return applySelectTarget(selectEl, targetValue)
 }
 
 let lastNodeMutated = false
 
 function buildOrUpdateNode(
+  root: HTMLElement,
   doc: Document,
   existing: HTMLElement | undefined,
   rawNode: UnknownItemLike,
@@ -1628,7 +1780,7 @@ function buildOrUpdateNode(
   options: RenderKeyedOptions,
 ): HTMLElement {
   lastNodeMutated = existing === undefined
-  const element = reconcileNode(doc, existing, rawNode, state, options)
+  const element = reconcileNode(root, doc, existing, rawNode, state, options)
   if (isTransition(rawNode.transition)) {
     if (setAttr(element, "data-transition", rawNode.transition)) lastNodeMutated = true
   } else if (existing && getAttr(element, "data-transition") !== null) {
@@ -1639,6 +1791,7 @@ function buildOrUpdateNode(
 }
 
 function reconcileNode(
+  root: HTMLElement,
   doc: Document,
   existing: HTMLElement | undefined,
   rawNode: UnknownItemLike,
@@ -1695,7 +1848,8 @@ function reconcileNode(
 
   if (kind === "field") {
     const labelText = typeof rawNode.label === "string" ? rawNode.label : ""
-    const serverValue = typeof rawNode.value === "string" ? rawNode.value : ""
+    const rawServerValue = typeof rawNode.value === "string" ? rawNode.value : undefined
+    const serverValue = rawServerValue ?? ""
     const placeholder = typeof rawNode.placeholder === "string" ? rawNode.placeholder : ""
     const isSelect = Array.isArray(rawNode.options)
     const desiredControl: "input" | "select" = isSelect ? "select" : "input"
@@ -1733,6 +1887,9 @@ function reconcileNode(
         }
 
         const opts = extractSafeOptions(rawNode.options)
+        const canAddListener =
+          typeof selectEl.addEventListener === "function" &&
+          typeof selectEl.removeEventListener === "function"
         const createdBinding: FieldBinding = {
           controlKind: "select",
           surfaceId: state.id,
@@ -1745,46 +1902,66 @@ function reconcileNode(
           composing: false,
           justEndedComposition: false,
           lastEmittedValue: undefined,
-          selectedValue: "",
+          selectedValue: undefined,
+          serverValue: rawServerValue,
+          selectOptions: opts,
           labelEl,
           inputEl: selectEl,
           optionMap: new Map(),
-          listenerCount: 1,
+          listenerCount: canAddListener ? 2 : 1,
         }
 
         const onChange = () => {
           createdBinding.dirty = true
-          const val = selectEl.value
+          const val = getCurrentSelectValue(selectEl)
           createdBinding.selectedValue = val
           const currentKey = createdBinding.draftKey(createdBinding.surfaceId, createdBinding.nodeId)
-          createdBinding.drafts?.set(currentKey, val)
-          createdBinding.onDraft?.(createdBinding.nodeId, val)
-          createdBinding.lastEmittedValue = val
+          if (val !== undefined) {
+            createdBinding.drafts?.set(currentKey, val)
+            createdBinding.onDraft?.(createdBinding.nodeId, val)
+            createdBinding.lastEmittedValue = val
+          } else {
+            createdBinding.drafts?.delete(currentKey)
+          }
+        }
+        const onBlur = () => {
+          if (createdBinding.composing) return
+          const currentKey = createdBinding.draftKey(createdBinding.surfaceId, createdBinding.nodeId)
+          const stillHasDraft = createdBinding.drafts?.has(currentKey) ?? false
+          if (stillHasDraft) return
+          if (createdBinding.dirty && createdBinding.drafts === undefined) return
+          createdBinding.dirty = false
+          const resolved = resolveSelectValue(
+            createdBinding.selectOptions ?? [],
+            createdBinding.serverValue,
+            undefined,
+          )
+          createdBinding.selectedValue = resolved.value
+          applySelectTarget(selectEl, resolved.value)
         }
         createdBinding.onChange = onChange
+        createdBinding.onBlur = onBlur
 
-        if (
-          typeof selectEl.addEventListener === "function" &&
-          typeof selectEl.removeEventListener === "function"
-        ) {
+        if (canAddListener) {
           selectEl.addEventListener("change", onChange)
+          selectEl.addEventListener("blur", onBlur)
         } else {
           selectEl.onchange = onChange
+          selectEl.onblur = onBlur
         }
 
-        const { enabledValues, firstEnabled } = reconcileSelectOptions(doc, selectEl, createdBinding, opts)
+        reconcileSelectOptions(doc, selectEl, createdBinding, opts)
         syncSelectValue(
           selectEl,
           createdBinding,
           false,
           hasDraft,
           draftValue,
-          serverValue,
+          rawServerValue,
           options.drafts,
           key,
-          enabledValues,
-          firstEnabled,
-          "",
+          opts,
+          undefined,
           true,
         )
 
@@ -1820,10 +1997,11 @@ function reconcileNode(
         composing: false,
         justEndedComposition: false,
         lastEmittedValue: undefined,
-        selectedValue: "",
+        selectedValue: undefined,
+        serverValue: rawServerValue,
         labelEl,
         inputEl,
-        listenerCount: canAddListener ? 4 : 1,
+        listenerCount: canAddListener ? 5 : 1,
       }
 
       const onInput = () => {
@@ -1865,18 +2043,32 @@ function reconcileNode(
         createdBinding.justEndedComposition = true
       }
 
+      const onBlur = () => {
+        if (createdBinding.composing) return
+        const currentKey = createdBinding.draftKey(createdBinding.surfaceId, createdBinding.nodeId)
+        const stillHasDraft = createdBinding.drafts?.has(currentKey) ?? false
+        if (stillHasDraft) return
+        if (createdBinding.dirty && createdBinding.drafts === undefined) return
+        createdBinding.dirty = false
+        const target = createdBinding.serverValue ?? ""
+        if (inputEl.value !== target) inputEl.value = target
+      }
+
       createdBinding.onInput = onInput
       createdBinding.onCompositionStart = onCompositionStart
       createdBinding.onCompositionUpdate = onCompositionUpdate
       createdBinding.onCompositionEnd = onCompositionEnd
+      createdBinding.onBlur = onBlur
 
       if (canAddListener) {
         inputEl.addEventListener("input", onInput)
         inputEl.addEventListener("compositionstart", onCompositionStart)
         inputEl.addEventListener("compositionupdate", onCompositionUpdate)
         inputEl.addEventListener("compositionend", onCompositionEnd)
+        inputEl.addEventListener("blur", onBlur)
       } else {
         inputEl.oninput = onInput
+        inputEl.onblur = onBlur
       }
 
       fieldBindings.set(container, createdBinding)
@@ -1889,6 +2081,7 @@ function reconcileNode(
     binding.onDraft = options.onDraft
     binding.onComposition = options.onComposition
     binding.draftKey = draftKey
+    binding.serverValue = rawServerValue
 
     if (binding.labelEl.textContent !== labelText) {
       binding.labelEl.textContent = labelText
@@ -1898,27 +2091,22 @@ function reconcileNode(
 
     if (binding.controlKind === "select") {
       const selectEl = binding.inputEl as HTMLSelectElement
-      const prevSelected = selectEl.value
+      const prevSelected = getCurrentSelectValue(selectEl)
       const opts = extractSafeOptions(rawNode.options)
-      const { mutated: optsMutated, enabledValues, firstEnabled } = reconcileSelectOptions(
-        doc,
-        selectEl,
-        binding,
-        opts,
-      )
+      binding.selectOptions = opts
+      const optsMutated = reconcileSelectOptions(doc, selectEl, binding, opts)
       if (optsMutated) lastNodeMutated = true
-      const isFocused = (doc as { activeElement?: unknown }).activeElement === selectEl
+      const isFocused = getActiveElement(root, doc) === selectEl
       const valMutated = syncSelectValue(
         selectEl,
         binding,
         isFocused,
         hasDraft,
         draftValue,
-        serverValue,
+        rawServerValue,
         options.drafts,
         key,
-        enabledValues,
-        firstEnabled,
+        opts,
         prevSelected,
         false,
       )
@@ -1936,7 +2124,7 @@ function reconcileNode(
       return container
     }
 
-    const isFocused = (doc as { activeElement?: unknown }).activeElement === inputEl
+    const isFocused = getActiveElement(root, doc) === inputEl
     if (hasDraft) {
       if (!isFocused && inputEl.value !== draftValue!) {
         inputEl.value = draftValue!
@@ -2044,6 +2232,12 @@ function release(element: HTMLElement): void {
         (inputEl as HTMLSelectElement).onchange = null
       }
     }
+    if (binding.onBlur) {
+      inputEl.removeEventListener?.("blur", binding.onBlur)
+      if (inputEl.onblur === binding.onBlur) {
+        inputEl.onblur = null
+      }
+    }
     fieldBindings.delete(element)
   }
   if (element.onclick) element.onclick = null
@@ -2115,7 +2309,7 @@ type FocusSnapshot = {
 }
 
 function captureFocusSnapshot(doc: Document, root: HTMLElement): FocusSnapshot {
-  const active = (doc as { activeElement?: unknown }).activeElement as HTMLElement | null | undefined
+  const active = getActiveElement(root, doc) as HTMLElement | null | undefined
   const hadFocus = active != null && isDescendantOrSelf(root, active)
   let selStart: number | undefined
   let selEnd: number | undefined
@@ -2156,7 +2350,7 @@ function evaluateFocusPreservation(
   root: HTMLElement,
   snap: FocusSnapshot,
 ): { focusPreserved: boolean; selectionPreserved: boolean; composingPreserved: boolean } {
-  const curActive = (doc as { activeElement?: unknown }).activeElement as HTMLElement | null | undefined
+  const curActive = getActiveElement(root, doc) as HTMLElement | null | undefined
   const focusPreserved = !snap.hadFocus || curActive === snap.activeEl
   let selectionPreserved = focusPreserved
   if (focusPreserved && snap.hadFocus && snap.activeEl && snap.selStart !== undefined) {
@@ -2270,6 +2464,7 @@ function verifyWritableMultiDirty(
 }
 
 function applyDeltaNode(
+  root: HTMLElement,
   doc: Document,
   mount: Mount,
   layout: Layout,
@@ -2293,15 +2488,13 @@ function applyDeltaNode(
     }
     if (layout.frozen) {
       mount.rendered[i] = item
-    } else if (!mount.frozen) {
+    } else {
       ;(old as TextItem).text = item.text
       old.transition = item.transition
-    } else {
-      mount.rendered[i] = cloneItem(item)
     }
     return mutated
   }
-  buildOrUpdateNode(doc, el, item, state, options)
+  buildOrUpdateNode(root, doc, el, item, state, options)
   mount.rendered[i] = layout.frozen ? item : cloneItem(item)
   return lastNodeMutated
 }
@@ -2316,7 +2509,15 @@ function renderDelta(
   trackMetrics: boolean,
 ): number {
   const layout = layouts.get(state.items)
-  if (!layout || layout.dirtyIndex === -3 || layout.base === 0 || layout.base !== mount.token) return -1
+  if (
+    !layout ||
+    layout.dirtyIndex === -3 ||
+    layout.base === 0 ||
+    layout.base !== mount.token ||
+    mount.frozen !== layout.frozen
+  ) {
+    return -1
+  }
   const prior = mount.options
   const items = state.items
   const elements = mount.elements
@@ -2351,7 +2552,7 @@ function renderDelta(
 
   let updatedNodes = 0
   const doc = root.ownerDocument
-  const activeEl = (doc as { activeElement?: unknown }).activeElement
+  const activeEl = getActiveElement(root, doc)
   const mountFields = mount.fields
 
   for (let k = 0; k < mountFields.length; k += 1) {
@@ -2371,31 +2572,25 @@ function renderDelta(
     if (binding.controlKind === "select") {
       const selectEl = binding.inputEl as HTMLSelectElement
       const opts = item.options ?? []
-      const enabledValues = new Set<string>()
-      let firstEnabled = ""
-      for (let o = 0; o < opts.length; o += 1) {
-        if (!opts[o].disabled) {
-          enabledValues.add(opts[o].value)
-          if (firstEnabled === "" && enabledValues.size === 1) firstEnabled = opts[o].value
-        }
-      }
+      binding.serverValue = item.value
+      binding.selectOptions = opts
       const mutated = syncSelectValue(
         selectEl,
         binding,
         false,
         hasDraft,
         draft,
-        item.value ?? "",
+        item.value,
         options.drafts,
         key,
-        enabledValues,
-        firstEnabled,
-        selectEl.value,
+        opts,
+        getCurrentSelectValue(selectEl),
         false,
       )
       if (mutated && trackMetrics) updatedNodes += 1
     } else {
       const inputEl = binding.inputEl as HTMLInputElement
+      binding.serverValue = item.value
       if (draft === undefined && options.drafts) binding.dirty = false
       if (draft === undefined && binding.dirty) continue
       const value = draft ?? item.value ?? ""
@@ -2407,19 +2602,18 @@ function renderDelta(
   }
 
   if (dirtyIdx >= 0) {
-    if (applyDeltaNode(doc, mount, layout, state, options, dirtyIdx) && trackMetrics) {
+    if (applyDeltaNode(root, doc, mount, layout, state, options, dirtyIdx) && trackMetrics) {
       updatedNodes += 1
     }
   } else if (dirtyList !== undefined) {
     for (let k = 0; k < dirtyList.length; k += 1) {
-      if (applyDeltaNode(doc, mount, layout, state, options, dirtyList[k]) && trackMetrics) {
+      if (applyDeltaNode(root, doc, mount, layout, state, options, dirtyList[k]) && trackMetrics) {
         updatedNodes += 1
       }
     }
   }
 
   mount.token = layout.token
-  mount.frozen = layout.frozen
   return updatedNodes
 }
 
@@ -2441,7 +2635,7 @@ export function renderKeyed(
     const prevCount = mounts.get(root)?.elements.length ?? 0
     disposeKeyed(root)
     const built = (state.items as readonly UnknownItemLike[]).map((node) =>
-      buildOrUpdateNode(doc, undefined, node, state, options),
+      buildOrUpdateNode(root, doc, undefined, node, state, options),
     )
     if (state.status === "failed") {
       built.push(buildOrUpdateAlert(doc, undefined, state))
@@ -2538,7 +2732,7 @@ export function renderKeyed(
         ? candidate
         : undefined
     if (reusable && nodeId) existingById.delete(nodeId)
-    const el = buildOrUpdateNode(doc, reusable, rawNode, state, options)
+    const el = buildOrUpdateNode(root, doc, reusable, rawNode, state, options)
     if (trackMetrics) {
       if (!reusable) {
         createdNodes += 1
@@ -2577,8 +2771,8 @@ export function renderKeyed(
   }
 
   // Focus-anchored minimal-move DOM reordering: never move or detach an element
-  // containing doc.activeElement or an active IME composition session.
-  const activeEl = (doc as { activeElement?: unknown }).activeElement
+  // containing activeElement (including Shadow DOM) or an active IME composition session.
+  const activeEl = getActiveElement(root, doc)
   let anchorIdx = -1
   for (let i = 0; i < desired.length; i += 1) {
     const el = desired[i]

@@ -9,6 +9,7 @@ import {
   apply,
   classifyResyncReason,
   createDraftScope,
+  createHistoryBuffer,
   createSurfaceObserver,
   disposeKeyed,
   renderKeyed,
@@ -287,7 +288,8 @@ test("FieldItem selectable options validate strictly and render cleanly in DOM a
   assert.equal(selectEl.tagName, "SELECT")
   assert.equal(selectEl.value, "standard")
   assert.equal(selectEl.listenerCount("change"), 1)
-  assert.equal(selectEl.totalListenerCount(), 1)
+  assert.equal(selectEl.listenerCount("blur"), 1)
+  assert.equal(selectEl.totalListenerCount(), 2)
 
   // User focuses <select> and picks "express"
   selectEl.focus()
@@ -413,7 +415,7 @@ test("FieldItem selectable options validate strictly and render cleanly in DOM a
   assert.equal(newWrapper.getAttribute("data-field-control"), "input")
   assert.equal(newWrapper.children[1].tagName, "INPUT")
   assert.equal(newWrapper.children[1].value, "DHL")
-  assert.equal(newWrapper.children[1].totalListenerCount(), 4)
+  assert.equal(newWrapper.children[1].totalListenerCount(), 5)
 
   disposeKeyed(root)
   assert.equal(newWrapper.children[1].totalListenerCount(), 0)
@@ -580,7 +582,8 @@ test("IME composition protects preedit across mid-composition updates, reorders,
     assert.equal(input.listenerCount("compositionstart"), 1)
     assert.equal(input.listenerCount("compositionupdate"), 1)
     assert.equal(input.listenerCount("compositionend"), 1)
-    assert.equal(input.totalListenerCount(), 4)
+    assert.equal(input.listenerCount("blur"), 1)
+    assert.equal(input.totalListenerCount(), 5)
 
     input.focus()
     resetStats(container)
@@ -733,7 +736,7 @@ test("field delete & recreate handles cross-revision removal/re-insertion and sa
   renderKeyed(root, state, opts)
   const newInput = root.queryByNodeId("note").children[1]
   assert.notEqual(newInput, oldInput)
-  assert.equal(newInput.totalListenerCount(), 4)
+  assert.equal(newInput.totalListenerCount(), 5)
   assert.equal(newInput.value, "saved-draft")
 
   // Clear drafts, remove & re-insert -> server value used
@@ -808,7 +811,7 @@ test("field delete & recreate handles cross-revision removal/re-insertion and sa
   const selectEl = root.children[0].children[1]
   assert.equal(selectEl.tagName, "SELECT")
   assert.equal(selectEl.value, "gate")
-  assert.equal(selectEl.totalListenerCount(), 1)
+  assert.equal(selectEl.totalListenerCount(), 2)
 
   // Same-batch type change: field (select) -> text
   state = apply(
@@ -834,7 +837,7 @@ test("field delete & recreate handles cross-revision removal/re-insertion and sa
   renderKeyed(root, state, opts)
   assert.equal(root.children[0].getAttribute("data-node-type"), "field")
   assert.equal(root.children[0].children[1].tagName, "INPUT")
-  assert.equal(root.children[0].children[1].totalListenerCount(), 4)
+  assert.equal(root.children[0].children[1].totalListenerCount(), 5)
   disposeKeyed(root)
   assert.equal(root.children[0].children[1].totalListenerCount(), 0)
 })
@@ -1070,7 +1073,7 @@ test("SurfaceObserver tracks exact 128-item delta metrics (1 rerendered / 127 un
     assert.equal(deltaMetrics.focusPreserved, true)
     assert.equal(deltaMetrics.selectionPreserved, true)
     assert.equal(deltaMetrics.composingPreserved, true)
-    assert.equal(deltaMetrics.activeListeners, 4)
+    assert.equal(deltaMetrics.activeListeners, 5)
 
     // Verify 0 DOM writes on all 127 untouched nodes
     for (let i = 0; i < 127; i += 1) {
@@ -1254,8 +1257,10 @@ test("100,000 mount/unmount cycles with text fields, select fields, IME listener
     renderKeyed(root, s0, opts)
     const input = root.children[1].children[1]
     const select = root.children[2].children[1]
-    assert.equal(input.totalListenerCount(), 4)
-    assert.equal(select.totalListenerCount(), 1)
+    assert.equal(input.listenerCount("blur"), 1)
+    assert.equal(select.listenerCount("blur"), 1)
+    assert.equal(input.totalListenerCount(), 5)
+    assert.equal(select.totalListenerCount(), 2)
 
     input.focus()
     input.dispatchEvent("compositionstart", { data: "" })
@@ -1272,8 +1277,522 @@ test("100,000 mount/unmount cycles with text fields, select fields, IME listener
     if (i % 2 === 0) disposeKeyed(root)
     renderKeyed(root, empty, opts)
 
+    assert.equal(input.listenerCount("blur"), 0)
+    assert.equal(select.listenerCount("blur"), 0)
     assert.equal(input.totalListenerCount(), 0)
     assert.equal(select.totalListenerCount(), 0)
     assert.equal(btn.onclick, null)
   }
+})
+
+// ---------------------------------------------------------------------------
+// 10. Regression tests for external core review findings (1 through 9)
+// ---------------------------------------------------------------------------
+
+test("review #1 & #2: immutability-mode transitions never crash and writable-to-immutable never leaves stale DOM", () => {
+  // (a) Immutable -> writable transition must fall back to full reconcile (no TypeError on frozen mount.rendered)
+  {
+    const { root } = createSyntheticDom()
+    const modes = []
+    const s0 = apply(
+      undefined,
+      startEvent("imm-switch", [
+        { id: "a", type: "text", text: "alpha" },
+        { id: "b", type: "text", text: "beta" },
+      ]),
+      { immutable: true },
+    )
+    renderKeyed(root, s0, { onMetrics: (m) => modes.push(m.mode) })
+    const s1 = apply(
+      s0,
+      updateEvent("imm-switch", 0, [{ op: "replace", nodeId: "b", node: { id: "b", type: "text", text: "beta-writable" } }]),
+    )
+    assert.equal(Object.isFrozen(s1), false)
+    renderKeyed(root, s1, { onMetrics: (m) => modes.push(m.mode) })
+    assert.equal(root.queryByNodeId("b").textContent, "beta-writable")
+    assert.deepEqual(modes, ["full", "full"])
+
+    // Subsequent writable update uses delta normally
+    const s2 = apply(
+      s1,
+      updateEvent("imm-switch", 1, [{ op: "replace", nodeId: "b", node: { id: "b", type: "text", text: "beta-delta" } }]),
+    )
+    renderKeyed(root, s2, { onMetrics: (m) => modes.push(m.mode) })
+    assert.equal(root.queryByNodeId("b").textContent, "beta-delta")
+    assert.deepEqual(modes, ["full", "full", "delta"])
+  }
+
+  // (b) Writable -> immutable after in-place mutation of an untouched item must NOT leave stale DOM
+  {
+    const { root } = createSyntheticDom()
+    const modes = []
+    const s0 = apply(
+      undefined,
+      startEvent("writ-to-imm", [
+        { id: "a", type: "text", text: "initial-a" },
+        { id: "b", type: "text", text: "initial-b" },
+      ]),
+    )
+    renderKeyed(root, s0, { onMetrics: (m) => modes.push(m.mode) })
+    assert.equal(root.queryByNodeId("a").textContent, "initial-a")
+
+    // Legacy caller mutates untouched item `a` in-place on writable state before switching to immutable
+    s0.items[0].text = "mutated-a"
+
+    const s1 = apply(
+      s0,
+      updateEvent("writ-to-imm", 0, [{ op: "replace", nodeId: "b", node: { id: "b", type: "text", text: "next-b" } }]),
+      { immutable: true },
+    )
+    // s1 is frozen while s0 remains writable
+    assert.equal(Object.isFrozen(s1), true)
+    assert.equal(Object.isFrozen(s1.items), true)
+    assert.equal(Object.isFrozen(s1.items[0]), true)
+    assert.equal(Object.isFrozen(s0), false)
+    assert.equal(Object.isFrozen(s0.items[0]), false)
+
+    renderKeyed(root, s1, { onMetrics: (m) => modes.push(m.mode) })
+    assert.equal(root.queryByNodeId("a").textContent, "mutated-a")
+    assert.equal(root.queryByNodeId("b").textContent, "next-b")
+    assert.deepEqual(modes, ["full", "full"])
+
+    // Next immutable -> immutable update takes delta fast path
+    const s2 = apply(
+      s1,
+      updateEvent("writ-to-imm", 1, [{ op: "replace", nodeId: "b", node: { id: "b", type: "text", text: "next-b-2" } }]),
+      { immutable: true },
+    )
+    renderKeyed(root, s2, { onMetrics: (m) => modes.push(m.mode) })
+    assert.equal(root.queryByNodeId("b").textContent, "next-b-2")
+    assert.deepEqual(modes, ["full", "full", "delta"])
+  }
+})
+
+test("review #3 & #4: replay persists resync checkpoint across reconnects, emits exact eventIndex, and retains bounded snapshots across reset", () => {
+  const ev0 = startEvent("rec", [{ id: "p", type: "text", text: "e1-r0" }], 0)
+  const ev1 = updateEvent("rec", 0, [{ op: "replace", nodeId: "p", node: { id: "p", type: "text", text: "e1-r1" } }])
+  const ev2StaleBranch = updateEvent("rec", 1, [{ op: "replace", nodeId: "p", node: { id: "p", type: "text", text: "stale-branch-r2" } }])
+  const evGap = updateEvent("rec", 4, [{ op: "replace", nodeId: "p", node: { id: "p", type: "text", text: "gap-r5" } }])
+  const evReset = startEvent("rec", [{ id: "p", type: "text", text: "e2-r0" }], 0)
+  const evReset1 = updateEvent("rec", 0, [{ op: "replace", nodeId: "p", node: { id: "p", type: "text", text: "e2-r1" } }])
+
+  // Part 1 hits revision gap and returns pending resync checkpoint + exact 0-based eventIndex
+  const diags1 = []
+  const obs1 = createSurfaceObserver()
+  obs1.subscribe((e) => {
+    if (e.type === "apply") diags1.push(e.diagnostic)
+  })
+  const part1 = replay([ev0, ev1, evGap], { conflictPolicy: "resync", observer: obs1 })
+  assert.equal(part1.final.revision, 1)
+  assert.deepEqual(part1.checkpoint, { resyncRequired: true, resyncReason: "revision_gap" })
+  assert.deepEqual(
+    diags1.map((d) => [d.eventIndex, d.outcome, d.resyncReason]),
+    [
+      [0, "applied", null],
+      [1, "applied", null],
+      [2, "resync_required", "revision_gap"],
+    ],
+  )
+
+  // Part 2 reconnects WITH checkpoint: stray patch matching initialState.revision (1->2) MUST be dropped until fresh start!
+  const diags2 = []
+  const obs2 = createSurfaceObserver()
+  obs2.subscribe((e) => {
+    if (e.type === "apply") diags2.push(e.diagnostic)
+  })
+  const part2 = replay([ev2StaleBranch, evReset, evReset1], {
+    initialState: part1.final,
+    conflictPolicy: "resync",
+    checkpoint: part1.checkpoint,
+    observer: obs2,
+  })
+  assert.equal(part2.final.revision, 1)
+  assert.equal(part2.final.items[0].text, "e2-r1")
+  assert.deepEqual(part2.checkpoint, { resyncRequired: false, resyncReason: null })
+  assert.deepEqual(
+    diags2.map((d) => [d.eventIndex, d.outcome, d.resyncReason]),
+    [
+      [0, "dropped", null],
+      [1, "resynced", "snapshot_reset"],
+      [2, "applied", null],
+    ],
+  )
+
+  // Non-resync replay omits checkpoint while still populating eventIndex
+  const strictDiags = []
+  const obsStrict = createSurfaceObserver()
+  obsStrict.subscribe((e) => {
+    if (e.type === "apply") strictDiags.push(e.diagnostic)
+  })
+  const strictRes = replay([ev0, ev1], { observer: obsStrict })
+  assert.equal("checkpoint" in strictRes, false)
+  assert.deepEqual(strictDiags.map((d) => d.eventIndex), [0, 1])
+
+  // #4: Bounded maxSnapshots retains pre-reset snapshots in chronological order across lower-revision resync reset
+  const ev2 = updateEvent("rec", 1, [{ op: "replace", nodeId: "p", node: { id: "p", type: "text", text: "e1-r2" } }])
+  const bounded = replay([ev0, ev1, ev2, evGap, evReset, evReset1], {
+    conflictPolicy: "resync",
+    maxSnapshots: 4,
+  })
+  assert.equal(bounded.snapshots.length, 4)
+  assert.deepEqual(
+    bounded.snapshots.map((s) => `${s.revision}:${s.items[0].text}`),
+    ["1:e1-r1", "2:e1-r2", "0:e2-r0", "1:e2-r1"],
+  )
+
+  // createHistoryBuffer itself remains strictly monotonic
+  const hist = createHistoryBuffer({ maxSnapshots: 4 })
+  hist.push(bounded.snapshots[1]) // rev 2
+  assert.throws(() => hist.push(bounded.snapshots[2]), RangeError) // rev 0 < rev 2
+})
+
+test("review #5: narrow try/catch lets host observer and onConflict exceptions propagate instead of misattributing them", () => {
+  const ev0 = startEvent("cb", [{ id: "p", type: "text", text: "v0" }], 0)
+  const ev1 = updateEvent("cb", 0, [{ op: "replace", nodeId: "p", node: { id: "p", type: "text", text: "v1" } }])
+  const evGap = updateEvent("cb", 5, [{ op: "replace", nodeId: "p", node: { id: "p", type: "text", text: "v6" } }])
+  const evReset = startEvent("cb", [{ id: "p", type: "text", text: "reset" }], 0)
+
+  // Custom observer throwing SurfaceError on recordApply must propagate from apply() and replay()
+  const badObserver = {
+    stats: () => createSurfaceObserver().stats(),
+    recordRender() {},
+    subscribe: () => () => {},
+    reset() {},
+    recordApply() {
+      throw new SurfaceError("invalid_event", "host observer crash")
+    },
+  }
+  assert.throws(() => apply(undefined, ev0, { observer: badObserver }), /host observer crash/)
+  assert.throws(
+    () => replay([ev0, ev1], { conflictPolicy: "resync", observer: badObserver }),
+    /host observer crash/,
+  )
+
+  // onConflict throwing SurfaceError on resynced recovery must propagate (NOT re-enter resync_required!)
+  assert.throws(
+    () =>
+      replay([ev0, evGap, evReset], {
+        conflictPolicy: "resync",
+        onConflict(diag) {
+          if (diag.outcome === "resynced") {
+            throw new SurfaceError("invalid_start", "host onConflict boom")
+          }
+        },
+      }),
+    /host onConflict boom/,
+  )
+
+  // onConflict throwing Error on resync_required must propagate
+  assert.throws(
+    () =>
+      replay([ev0, evGap], {
+        conflictPolicy: "resync",
+        onConflict() {
+          throw new Error("conflict callback failed")
+        },
+      }),
+    /conflict callback failed/,
+  )
+})
+
+test("review #6: deferred server value syncs immediately on blur for unedited text and select fields without clobbering edits or IME", () => {
+  // (a) Unedited text input (with and without drafts Map)
+  for (const useDrafts of [true, false]) {
+    const { root } = createSyntheticDom()
+    const opts = useDrafts ? { drafts: new Map() } : {}
+    let state = apply(
+      undefined,
+      startEvent("blur-inp", [{ id: "qty", type: "field", label: "Qty", value: "1" }]),
+    )
+    renderKeyed(root, state, opts)
+    const input = root.queryByNodeId("qty").children[1]
+    assert.equal(input.value, "1")
+
+    // Focus without editing
+    input.focus()
+    state = apply(
+      state,
+      updateEvent("blur-inp", 0, [
+        { op: "replace", nodeId: "qty", node: { id: "qty", type: "field", label: "Qty", value: "4" } },
+      ]),
+    )
+    renderKeyed(root, state, opts)
+    assert.equal(input.value, "1") // Deferred while focused!
+
+    // Blurring syncs immediately WITHOUT needing another renderKeyed call!
+    input.blur()
+    assert.equal(input.value, "4")
+
+    // Now edit while focused -> blur must NOT overwrite the user's edit!
+    input.focus()
+    input.value = "99"
+    input.dispatchEvent("input")
+    state = apply(
+      state,
+      updateEvent("blur-inp", 1, [
+        { op: "replace", nodeId: "qty", node: { id: "qty", type: "field", label: "Qty", value: "5" } },
+      ]),
+    )
+    renderKeyed(root, state, opts)
+    input.blur()
+    assert.equal(input.value, "99")
+
+    // If host clears drafts while focused, blur syncs latest server value immediately
+    if (useDrafts) {
+      input.focus()
+      opts.drafts.clear()
+      input.blur()
+      assert.equal(input.value, "5")
+    }
+
+    // Blur while actively composing IME must NOT clobber preedit
+    input.focus()
+    input.dispatchEvent("compositionstart", { data: "" })
+    input.value = "preedit-text"
+    input.dispatchEvent("input")
+    input.blur()
+    assert.equal(input.value, "preedit-text")
+
+    disposeKeyed(root)
+    assert.equal(input.listenerCount("blur"), 0)
+    assert.equal(input.totalListenerCount(), 0)
+  }
+
+  // (b) Unedited <select> syncs latest server value/options on blur
+  {
+    const { root } = createSyntheticDom()
+    const drafts = new Map()
+    let state = apply(
+      undefined,
+      startEvent("blur-sel", [
+        {
+          id: "ship",
+          type: "field",
+          label: "Ship",
+          value: "std",
+          options: [
+            { value: "std", label: "Standard" },
+            { value: "exp", label: "Express" },
+          ],
+        },
+      ]),
+    )
+    renderKeyed(root, state, { drafts })
+    const select = root.queryByNodeId("ship").children[1]
+    assert.equal(select.value, "std")
+
+    // Focus without changing selection
+    select.focus()
+    state = apply(
+      state,
+      updateEvent("blur-sel", 0, [
+        {
+          op: "replace",
+          nodeId: "ship",
+          node: {
+            id: "ship",
+            type: "field",
+            label: "Ship",
+            value: "exp",
+            options: [
+              { value: "std", label: "Standard" },
+              { value: "exp", label: "Express" },
+            ],
+          },
+        },
+      ]),
+    )
+    renderKeyed(root, state, { drafts })
+    assert.equal(select.value, "std") // Deferred while focused!
+
+    // Blurring syncs immediately to server value!
+    select.blur()
+    assert.equal(select.value, "exp")
+
+    disposeKeyed(root)
+    assert.equal(select.listenerCount("blur"), 0)
+    assert.equal(select.totalListenerCount(), 0)
+  }
+})
+
+test("review #7 & #8: shared resolveSelectValue keeps renderText and renderKeyed in lockstep and handles empty-string option values cleanly", () => {
+  const { root } = createSyntheticDom()
+  const drafts = new Map()
+
+  // Empty-string "" option value as explicit server value
+  let state = apply(
+    undefined,
+    startEvent("empty-opt", [
+      {
+        id: "choice",
+        type: "field",
+        label: "Choice",
+        value: "",
+        options: [
+          { value: "", label: "None" },
+          { value: "alpha", label: "Alpha" },
+        ],
+      },
+    ]),
+  )
+  renderKeyed(root, state, { drafts })
+  const select = root.queryByNodeId("choice").children[1]
+  assert.equal(select.selectedIndex, 0)
+  assert.equal(select.value, "")
+  assert.equal(renderText(state, { drafts }), "Choice: None [None, Alpha]")
+
+  // Unset server value (`value: undefined`) picks FIRST enabled ("alpha"), NOT empty-string option "" at index 1!
+  state = apply(
+    state,
+    updateEvent("empty-opt", 0, [
+      {
+        op: "replace",
+        nodeId: "choice",
+        node: {
+          id: "choice",
+          type: "field",
+          label: "Choice",
+          options: [
+            { value: "alpha", label: "Alpha" },
+            { value: "", label: "None" },
+          ],
+        },
+      },
+    ]),
+  )
+  renderKeyed(root, state, { drafts })
+  assert.equal(select.selectedIndex, 0)
+  assert.equal(select.value, "alpha")
+  assert.equal(renderText(state, { drafts }), "Choice: Alpha [Alpha, None]")
+
+  // User explicitly selects empty-string "" option -> draft "" preserved in BOTH DOM and renderText!
+  select.focus()
+  select.value = ""
+  select.dispatchEvent("change")
+  assert.equal(drafts.get("choice"), "")
+  assert.equal(select.selectedIndex, 1)
+  assert.equal(renderText(state, { drafts }), "Choice: None [Alpha, None]")
+
+  // Transition to all options disabled -> clears selection to selectedIndex === -1 (and renderText agrees!)
+  state = apply(
+    state,
+    updateEvent("empty-opt", 1, [
+      {
+        op: "replace",
+        nodeId: "choice",
+        node: {
+          id: "choice",
+          type: "field",
+          label: "Choice",
+          placeholder: "Unavailable",
+          options: [
+            { value: "alpha", label: "Alpha", disabled: true },
+            { value: "", label: "None", disabled: true },
+          ],
+        },
+      },
+    ]),
+  )
+  // Check parity BEFORE renderKeyed mutates drafts (disabled draft "" must NOT show "None" in renderText!)
+  assert.equal(renderText(state, { drafts }), "Choice: (Unavailable) [Alpha, None]")
+  renderKeyed(root, state, { drafts })
+  assert.equal(select.selectedIndex, -1)
+  assert.equal(drafts.has("choice"), false)
+
+  // Transition FROM selectedIndex === -1 back to enabled { value: "", label: "None" } -> MUST select index 0!
+  state = apply(
+    state,
+    updateEvent("empty-opt", 2, [
+      {
+        op: "replace",
+        nodeId: "choice",
+        node: {
+          id: "choice",
+          type: "field",
+          label: "Choice",
+          value: "",
+          options: [
+            { value: "", label: "None" },
+            { value: "alpha", label: "Alpha" },
+          ],
+        },
+      },
+    ]),
+  )
+  renderKeyed(root, state, { drafts })
+  assert.equal(select.selectedIndex, 0)
+  assert.equal(select.value, "")
+  assert.equal(renderText(state, { drafts }), "Choice: None [None, Alpha]")
+
+  // Invalid/removed draft in renderText falls back to enabled serverValue identically to renderKeyed
+  const staleDrafts = new Map([["choice", "nonexistent"]])
+  assert.equal(renderText(state, { drafts: staleDrafts }), "Choice: None [None, Alpha]")
+  disposeKeyed(root)
+})
+
+test("review #9: Shadow DOM focus detection uses root.getRootNode().activeElement across delta, full reconcile, reordering, and metrics", () => {
+  const { doc, root } = createSyntheticDom()
+  const shadowHost = doc.createElement("div")
+  const shadowRoot = { activeElement: null }
+  root.getRootNode = () => shadowRoot
+  const drafts = new Map()
+
+  const items = [
+    { id: "price", type: "text", text: "$100" },
+    { id: "note", type: "field", label: "Note", value: "server-val" },
+    { id: "extra", type: "text", text: "Info" },
+  ]
+  let state = apply(undefined, startEvent("shadow-surf", items))
+  renderKeyed(root, state, { drafts })
+
+  const noteContainer = root.queryByNodeId("note")
+  const input = noteContainer.children[1]
+
+  // Simulate real Shadow DOM: document.activeElement points to the shadow host,
+  // while shadowRoot.activeElement points to the focused <input> inside the shadow tree!
+  doc.activeElement = shadowHost
+  shadowRoot.activeElement = input
+  input.value = "shadow-draft"
+  input.dispatchEvent("input")
+  input.setSelectionRange(2, 6, "forward")
+  resetStats(noteContainer)
+
+  // Clear drafts while focused inside ShadowRoot -> delta render must NOT overwrite input.value!
+  drafts.clear()
+  state = apply(
+    state,
+    updateEvent("shadow-surf", 0, [
+      { op: "replace", nodeId: "price", node: { id: "price", type: "text", text: "$90" } },
+    ]),
+  )
+  let deltaMetrics = null
+  renderKeyed(root, state, { drafts, onMetrics: (m) => (deltaMetrics = m) })
+  assert.equal(deltaMetrics.mode, "delta")
+  assert.equal(deltaMetrics.focusPreserved, true)
+  assert.equal(deltaMetrics.selectionPreserved, true)
+  assert.equal(input.value, "shadow-draft")
+  assert.equal(input.selectionStart, 2)
+  assert.equal(input.selectionEnd, 6)
+
+  // Full reconcile with sibling reorder -> shadow-focused container is anchored (0 moves) & value/selection preserved!
+  state = apply(
+    state,
+    updateEvent("shadow-surf", 1, [
+      { op: "remove", nodeId: "note" },
+      { op: "insert", parentId: "shadow-surf", index: 0, node: { id: "note", type: "field", label: "Note", value: "overwrite-attempt" } },
+    ]),
+  )
+  let fullMetrics = null
+  renderKeyed(root, state, { drafts, onMetrics: (m) => (fullMetrics = m) })
+  assert.equal(fullMetrics.mode, "full")
+  assert.equal(fullMetrics.focusPreserved, true)
+  assert.equal(fullMetrics.selectionPreserved, true)
+  assert.equal(root.children[0], noteContainer)
+  assert.equal(noteContainer.mutationStats.moves, 0)
+  assert.equal(input.value, "shadow-draft")
+  assert.equal(input.selectionStart, 2)
+  assert.equal(input.selectionEnd, 6)
+  assert.equal(input.selectionDirection, "forward")
+
+  disposeKeyed(root)
 })

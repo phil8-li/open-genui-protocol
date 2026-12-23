@@ -62,6 +62,7 @@ class SyntheticElement {
     this.onclick = null
     this.oninput = null
     this.onchange = null
+    this.onblur = null
   }
 
   get textContent() {
@@ -136,6 +137,7 @@ class SyntheticElement {
     }
     if (type === "input" && typeof this.oninput === "function") this.oninput(event)
     if (type === "change" && typeof this.onchange === "function") this.onchange(event)
+    if (type === "blur" && typeof this.onblur === "function") this.onblur(event)
     const set = this._listeners?.get(type)
     if (set) {
       for (const fn of set) fn(event)
@@ -148,6 +150,7 @@ class SyntheticElement {
       const prev = doc.activeElement
       doc.activeElement = null
       if (typeof prev._resetSelection === "function") prev._resetSelection()
+      prev.dispatchEvent("blur")
     }
     doc.activeElement = this
   }
@@ -157,6 +160,7 @@ class SyntheticElement {
     if (doc.activeElement === this) {
       doc.activeElement = null
       if (typeof this._resetSelection === "function") this._resetSelection()
+      this.dispatchEvent("blur")
     }
   }
 
@@ -336,6 +340,17 @@ class SyntheticSelectElement extends SyntheticElement {
       optIdx += 1
     }
     return -1
+  }
+
+  set selectedIndex(idx) {
+    const n = Number(idx)
+    let optIdx = 0
+    for (let i = 0; i < this.children.length; i += 1) {
+      const child = this.children[i]
+      if (child.tagName !== "OPTION") continue
+      child._selected = optIdx === n
+      optIdx += 1
+    }
   }
 
   get value() {
