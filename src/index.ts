@@ -10,6 +10,12 @@ import {
 export * from "./events.ts"
 export {
   createTreeSession,
+  type AppendPatch,
+  type LiveTreeSession,
+  type MovePatch,
+  type SetPatch,
+  type TreeChanges,
+  type TreeOperation,
   type TreeRejectionCategory,
   type TreeResyncReason,
   type TreeSession,

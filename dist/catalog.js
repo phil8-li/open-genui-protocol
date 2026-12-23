@@ -3,9 +3,7 @@ const label = { type: "string", required: true };
 const flag = { type: "boolean" };
 const number = { type: "number" };
 const choice = (...values) => ({ type: "string", enum: values });
-/** `args` values may be literals, { $bind: pointer } or { $input: nodeId }. */
 const action = { type: "object", fields: { name: label, args: { type: "object" }, key: string, repeat: flag } };
-/** Properties that every component accepts. */
 export const commonProps = {
     hidden: flag,
     busy: flag,

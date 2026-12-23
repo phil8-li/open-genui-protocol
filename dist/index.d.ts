@@ -1,6 +1,6 @@
 import { type Transition, type ParseSurfaceEventOptions } from "./events.ts";
 export * from "./events.ts";
-export { createTreeSession, type TreeRejectionCategory, type TreeResyncReason, type TreeSession, type TreeSessionEvent, type TreeSessionOptions, type TreeSessionStats, } from "./tree.ts";
+export { createTreeSession, type AppendPatch, type LiveTreeSession, type MovePatch, type SetPatch, type TreeChanges, type TreeOperation, type TreeRejectionCategory, type TreeResyncReason, type TreeSession, type TreeSessionEvent, type TreeSessionOptions, type TreeSessionStats, } from "./tree.ts";
 export declare const GENUI_MAX_ITEMS = 128;
 export declare const GENUI_MAX_TEXT_LENGTH = 4096;
 export declare const GENUI_MAX_OPTIONS = 128;

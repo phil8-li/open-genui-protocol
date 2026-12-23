@@ -1,4 +1,3 @@
-// The headless session: events in any order become surfaces, user values and an action ledger. No DOM, no network, no storage.
 import { actionId, intentOf, isSecretId, isSettled, Ledger, randomBits, readOutcome, resolveArguments, sameArguments } from "./actions.js";
 import { coreCatalog } from "./catalog.js";
 import { accepts, holds, inputArgument, ownedValue, problemOf, readCatalog, resolve, show } from "./components.js";
@@ -21,7 +20,7 @@ const systemClock = {
     now: () => Date.now(),
     schedule(run, ms) {
         const timer = setTimeout(run, ms);
-        timer.unref?.(); // a waiting surface must not keep a Node process alive
+        timer.unref?.();
         return () => clearTimeout(timer);
     },
 };
@@ -53,19 +52,15 @@ export function createSurfaceSession(options = {}) {
         },
     };
     const slots = new Map(), ledger = new Ledger(limits.maxActions);
-    /** Surfaces that the host closed, with their epochs. Late events must not open them again. */
     const closed = new Map();
     let listeners = NONE;
     let disposed = false, open = 0, heldBytes = 0, ids, salt;
-    // ---------------------------------------------------------------- callbacks
     const jobs = [];
     let running = false;
-    /** Host code runs after the commit and never inside another delivery. A failure of an observer changes nothing. */
     function later(job) {
         jobs.push(job);
         together(() => { });
     }
-    /** Everything that `work` reports goes out after it, in order. */
     function together(work) {
         if (running)
             return work();
@@ -90,7 +85,7 @@ export function createSurfaceSession(options = {}) {
                 try {
                     listener(change);
                 }
-                catch { /* isolate host callbacks */ }
+                catch { }
             }
         });
     }
@@ -101,7 +96,7 @@ export function createSurfaceSession(options = {}) {
         later(() => { try {
             onTrace(stamped);
         }
-        catch { /* isolate host callbacks */ } });
+        catch { } });
     }
     function changed(s, cause, updated, info, commit, meta) {
         if (info)
@@ -111,11 +106,8 @@ export function createSurfaceSession(options = {}) {
         return Object.freeze(meta ? { ...change, meta } : change);
     }
     const schedule = (run, ms) => ms > MAX_TIMER ? () => { } : clock.schedule(run, ms);
-    // ---------------------------------------------------------------- views
     const shown = (s, entry) => show(entry.type, entry.props, !!entry.kids, s.tree.data, components);
-    /** A degraded node or surface offers nothing. */
     const offers = (s, { degraded }) => !degraded && !s.missing.length;
-    /** The user's value for what the node is now. Two components can own a property of the same name with another type. */
     function userValue(s, nodeId, component) {
         const owns = component?.definition.owns, owned = owns === undefined ? undefined : s.inputs.get(inputKey(owns, nodeId));
         return owned && holds(component, owned.value) ? owned : undefined;
@@ -135,7 +127,6 @@ export function createSurfaceSession(options = {}) {
             return undefined;
         if (Object.hasOwn(props, "action"))
             return intentOf(entry.id, props.action, emits);
-        // Protocol 1: the button's own id is the action. A malformed action is not a protocol 1 button.
         return emits === "press" && !Object.hasOwn(entry.props, "action") ? intentOf(entry.id, undefined, emits) : undefined;
     }
     function prepare(s, entry, wanted) {
@@ -155,7 +146,6 @@ export function createSurfaceSession(options = {}) {
                     problems.push(Object.freeze({ nodeId, code: input.problem }));
                 return inputArgument(input.value, look.props.kind === "number", look.component.rules.get(owns)?.type === "boolean");
             }
-            // The control is away, for example an earlier step of a workflow. The user's value is still here.
             if (!target)
                 for (const [key, owned] of s.inputs)
                     if (owned.nodeId === nodeId) {
@@ -166,18 +156,15 @@ export function createSurfaceSession(options = {}) {
                     }
             return undefined;
         });
-        // An id made from a password could be guessed back, so it needs a secret of this session.
         const salted = secret && !wanted.repeat && wanted.key === undefined, extra = wanted.repeat ? randomBits() : salted ? salt ??= randomBits() : undefined;
         return { id: actionId(s.id, s.epoch, entry.id, wanted, args, extra, salted), args, missing, problems, sent, secret, blank };
     }
-    /** The ledger entry of what the node offers now. A new offer with the same node id has none. */
     function sentBefore(s, entry, wanted, prepared) {
         if (!ledger.has(s.id, entry.id))
             return undefined;
         const same = ({ record }) => record.epoch === s.epoch && record.name === wanted.name;
         if (wanted.repeat)
             return ledger.last(s.id, entry.id, same);
-        // After a restore nobody can tell whether the password is the same one, so the earlier request counts.
         return ledger.get((prepared ?? prepare(s, entry, wanted)).id) ?? ledger.last(s.id, entry.id, (item) => item.opaque && isSecretId(item.record.id) && same(item));
     }
     function blocked(s, { props }, { name }) {
@@ -199,7 +186,6 @@ export function createSurfaceSession(options = {}) {
             ...(look.degraded ? { degraded: look.degraded } : {}), ...(input ? { input } : {}), ...(action ? { action } : {}) });
     }
     const viewOf = (s, entry) => entry.view ??= build(s, entry);
-    /** Keeps a cached view that is still right. `unseen` also reports nodes that nobody has read yet. */
     function review(s, entries, updated, unseen) {
         for (const entry of entries) {
             if (entry.view) {
@@ -213,16 +199,13 @@ export function createSurfaceSession(options = {}) {
             updated.push(entry.id);
         }
     }
-    /** Reads the views of all nodes with an action, because a new status or epoch can change them. */
     function watch(s) {
         const entries = [...s.tree.acting];
         for (const entry of entries)
             viewOf(s, entry);
         return entries;
     }
-    // ---------------------------------------------------------------- user values
     function release(s, owned) { s.inputs.delete(inputKey(owned.owns, owned.nodeId)); }
-    /** The producer wrote this node. Its value can only conflict with the user's, or replace one that was delivered. */
     function syncInput(s, entry) {
         const component = components.get(entry.type), owned = userValue(s, entry.id, component);
         if (!component || !owned)
@@ -246,7 +229,6 @@ export function createSurfaceSession(options = {}) {
         return op.op === "set" && op.nodeId === nodeId ? (!!op.props && Object.hasOwn(op.props, owns)) || !!op.unset?.includes(owns)
             : op.op === "append" && op.nodeId === nodeId && (op.prop ?? "text") === owns;
     }
-    /** User values, cached views and the list of changed nodes after the tree changed. `s.revision` is already the new one. */
     function absorb(s, commit, patch) {
         const updated = [];
         if (s.inputs.size) {
@@ -254,7 +236,6 @@ export function createSurfaceSession(options = {}) {
                 syncInput(s, entry);
             for (const entry of commit.fresh)
                 syncInput(s, entry);
-            // Writing the same value again still counts, for example an empty value that clears a form after it was sent.
             for (const owned of s.inputs.values()) {
                 if (!owned.accepted || !patch.some((op) => writes(s, owned, op)))
                     continue;
@@ -265,7 +246,6 @@ export function createSurfaceSession(options = {}) {
             }
         }
         review(s, updated.length ? commit.updated.filter((entry) => !updated.includes(entry.id)) : commit.updated, updated, true);
-        // What an action sends decides whether it was sent before.
         if (s.tree.senders.size)
             for (const id of [...updated, ...commit.removed, ...commit.fresh.map((entry) => entry.id)])
                 review(s, s.tree.senders.get(id) ?? NONE, updated, false);
@@ -288,7 +268,6 @@ export function createSurfaceSession(options = {}) {
         }
         else {
             if (!s.inputs.has(key) && s.inputs.size >= limits.maxInputs) {
-                // A delivered value of a node that is gone is the only one that nobody can miss.
                 const old = [...s.inputs.values()].find((other) => other.accepted && !s.tree.get(other.nodeId));
                 if (!old)
                     return false;
@@ -306,7 +285,6 @@ export function createSurfaceSession(options = {}) {
         trace({ kind: "input", outcome, surfaceId: s.id, revision: s.revision, ids: [entry.id] });
         deliver(changed(s, "input", updated, false));
     });
-    /** The value of the control that the user sees now. A degraded node shows none, and keeps it. */
     function ownedOf(s, nodeId) {
         const entry = s.closed ? undefined : s.tree.get(nodeId), look = entry && shown(s, entry);
         const owned = look && offers(s, look) ? userValue(s, nodeId, look.component) : undefined;
@@ -320,7 +298,6 @@ export function createSurfaceSession(options = {}) {
         inputChanged(s, found.entry, outcome);
         return true;
     }
-    // ---------------------------------------------------------------- actions
     const refuse = (s, nodeId, code, message, problems) => {
         trace({ kind: "action", outcome: "refused", surfaceId: s?.id ?? null, code, ids: s?.tree.get(nodeId) || ledger.get(nodeId) ? [nodeId] : NONE });
         return Object.freeze({ ok: false, code, message, ...(problems?.length ? { problems: Object.freeze(problems) } : {}) });
@@ -378,7 +355,6 @@ export function createSurfaceSession(options = {}) {
         });
         return Object.freeze({ ok: true, action: item.record });
     }
-    /** Sends one attempt. The record is `pending` and everybody knows it before the handler runs. */
     function run(item, { args, sent }) {
         const { message: _message, ...record } = item.record, attempt = record.attempt + 1;
         item.record = Object.freeze({ ...record, args, attempt, status: "pending" });
@@ -391,17 +367,14 @@ export function createSurfaceSession(options = {}) {
             item.record = Object.freeze({ ...item.record, status: "unknown" });
             actionChanged(item);
         }, actionTimeoutMs);
-        // One request at a time. The earlier one can still report a success.
         earlier?.abort();
         actionChanged(item);
         later(() => {
-            // A listener can close the surface or settle the action.
             if (ledger.get(id) !== item || item.record.status !== "pending" || item.record.attempt !== attempt)
                 return;
             const request = Object.freeze({ id, surfaceId: record.surfaceId, epoch: record.epoch, nodeId: record.nodeId, name: record.name, args, revision: record.revision, attempt });
             const failed = (error) => {
                 const text = error instanceof Error ? error.message : "";
-                // A late error of an earlier attempt says nothing about the one that runs now.
                 if (ledger.get(id) === item && item.record.attempt === attempt)
                     settle(item, text ? { status: "failed", message: text.slice(0, 4096) } : { status: "failed" });
             };
@@ -412,7 +385,6 @@ export function createSurfaceSession(options = {}) {
             };
             try {
                 const answer = onAction(request, { signal: controller.signal });
-                // No answer, or one that is not an outcome: the result comes later, or the time runs out.
                 if (isRecord(answer) && "then" in answer)
                     Promise.resolve(answer).then(finished, failed);
                 else
@@ -426,7 +398,6 @@ export function createSurfaceSession(options = {}) {
     }
     function settle(item, outcome) {
         const { message: _message, ...record } = item.record;
-        // The first success is final. A success can still correct an earlier failure, because the service knows better than a broken connection.
         if (record.status === "succeeded" || (isSettled(item.record) && outcome.status !== "succeeded"))
             return false;
         item.cancelTimer?.();
@@ -441,7 +412,6 @@ export function createSurfaceSession(options = {}) {
         actionChanged(item);
         return true;
     }
-    /** After a restore: which of the user's values the arguments still show. */
     function* sentValues(s, { nodeId, name, args }) {
         const entry = s.tree.get(nodeId), wanted = entry && intent(entry, shown(s, entry));
         if (!wanted || wanted.name !== name || !args)
@@ -476,8 +446,6 @@ export function createSurfaceSession(options = {}) {
             return refuse(s, id, "not_allowed", `"${record.name}" may not run here. Pass onAction, and add the name to allowActions.`);
         if (record.args)
             return run(item, { args: record.args, sent: item.sent ?? new Map(s ? sentValues(s, record) : []) });
-        // The checkpoint did not hold the arguments. They can come from the form again when the user typed them again and the id proves that
-        // they are the same. An id from a password proves only the intent, so the password must be there. An id from a key proves nothing.
         const entry = s?.tree.get(record.nodeId), wanted = entry && intent(entry, shown(s, entry));
         const prepared = wanted && record.epoch === s.epoch && wanted.name === record.name ? prepare(s, entry, wanted) : undefined;
         if (!prepared || prepared.problems.length || prepared.missing !== undefined || wanted.key !== undefined ||
@@ -487,7 +455,6 @@ export function createSurfaceSession(options = {}) {
         item.secret = prepared.secret;
         return run(item, prepared);
     }
-    // ---------------------------------------------------------------- order
     const at = (code, message) => ({ outcome: "rejected", code, message });
     const stale = (code, message) => ({ outcome: "stale", code, message });
     const again = (s) => `Send a new surface.started for "${s.id}" at revision ${s.revision} or later.`;
@@ -500,16 +467,14 @@ export function createSurfaceSession(options = {}) {
         trace({ kind: "snapshot_request", outcome: "asked", surfaceId: slot.id, revision, code: reason });
         if (onSnapshotNeeded)
             later(() => {
-                // A listener before this one can close the surface or bring the snapshot.
                 if (slots.get(slot.id) !== slot || slot.waiting !== "snapshot" || slot.asked?.request !== request)
                     return;
                 try {
                     onSnapshotNeeded(request);
                 }
-                catch { /* isolate host callbacks */ }
+                catch { }
             });
     });
-    /** The request or its answer can get lost too. Later events show that the stream lives, so ask again, but not often. */
     function askAgain(slot) {
         const { waiting, asked } = slot;
         if (waiting === "snapshot" && asked && clock.now() - asked.at >= Math.max(1000, 10 * gapTimeoutMs)) {
@@ -523,7 +488,6 @@ export function createSurfaceSession(options = {}) {
         if (slot.surface)
             deliver(changed(slot.surface, "status", NONE, true));
     }
-    /** An event at the current revision is lost for this consumer. Ask once for each revision. */
     function broke(slot, reason) {
         const s = slot.surface, place = `${s.epoch} ${s.revision}`;
         if (slot.broken && slot.place === place)
@@ -534,13 +498,11 @@ export function createSurfaceSession(options = {}) {
         if (!asked)
             askForSnapshot(slot, reason, s.epoch, s.revision);
     }
-    /** After each event: close the wait, or start one timer for the place where the stream stopped. */
     function watchGap(slot) {
         const s = slot.surface;
         if (slot.broken)
             return;
         let next;
-        // An event of this run says that an update is missing. An event of another run says that its start is missing.
         for (const held of slot.held.values())
             if (!next || (s && held.epoch === s.epoch))
                 next = held;
@@ -592,7 +554,6 @@ export function createSurfaceSession(options = {}) {
         heldBytes += read.byteLength;
         return { outcome: "held", code: "revision_gap", message };
     }
-    /** Events that can never apply to this run. `over` names one more run that ended, or this one. */
     function dropOld(slot, { epoch, revision, retired }, over) {
         dropHeld(slot, (held) => held.epoch === epoch ? held.base < revision : held.epoch === null || held.epoch === over || retired.includes(held.epoch));
     }
@@ -600,7 +561,6 @@ export function createSurfaceSession(options = {}) {
         const s = slot.surface;
         if (!s || !slot.held.size)
             return undefined;
-        // An end at this revision came before an update that starts from it.
         for (const type of ["surface.completed", "surface.failed", "surface.updated"]) {
             const held = slot.held.get(`${s.epoch ?? ""} ${s.revision} ${type}`);
             if (held) {
@@ -610,7 +570,6 @@ export function createSurfaceSession(options = {}) {
         }
         return undefined;
     }
-    /** Applies what was waiting. A listener can deliver the same events or close the surface, so everything is read again each time. */
     function drain(surfaceId) {
         for (;;) {
             const slot = slots.get(surfaceId), held = slot && nextHeld(slot);
@@ -694,7 +653,6 @@ export function createSurfaceSession(options = {}) {
         else if (epoch !== null && s.retired.includes(epoch))
             return stale("retired_epoch", `The run "${epoch}" ended. Send events of the current run.`);
         else if (epoch === s.epoch && revision <= s.revision) {
-            // Without an epoch a late duplicate looks like a restart. Accept it only while a snapshot is wanted.
             const wanted = slot.waiting === "snapshot" || s.status === "failed";
             if (!wanted || (epoch !== null && revision !== s.revision))
                 return stale("stale_revision", `The surface is already at revision ${s.revision}.`);
@@ -714,7 +672,6 @@ export function createSurfaceSession(options = {}) {
             s.retired = [...s.retired, s.epoch].slice(-MAX_RETIRED);
         if (!s)
             next.retired = [...closed.get(id) ?? []];
-        // The host asked for one run and got another one, so the run that it asked for is over.
         const over = slot.waiting === "snapshot" ? slot.asked.request.epoch : epoch;
         next.epoch = epoch;
         next.revision = revision;
@@ -749,7 +706,6 @@ export function createSurfaceSession(options = {}) {
         open++;
         ids = undefined;
     }
-    /** Nodes with a property that their component cannot use. */
     function invalidNodes(s, commit) {
         const found = new Set(commit.invalid);
         for (const entry of [...commit.updated, ...commit.fresh])
@@ -757,7 +713,6 @@ export function createSurfaceSession(options = {}) {
                 found.add(entry.id);
         return [...found];
     }
-    /** Callbacks for one step: first the trace, then the change, then what was waiting for it. */
     const report = (read, step) => together(() => {
         const { event, skipped } = read, { surfaceId } = event.data, slot = slots.get(surfaceId);
         if (slot && (step.outcome === "held" || step.outcome === "rejected"))
@@ -797,7 +752,6 @@ export function createSurfaceSession(options = {}) {
         const outcome = code === "unsupported_event" ? "ignored" : "rejected";
         together(() => {
             trace({ kind: "event", outcome, surfaceId, ...(s ? { revision: s.revision } : {}), code });
-            // The next event of this run is unreadable, so waiting for it is useless.
             if (s && base === s.revision && epoch === s.epoch && s.status !== "failed")
                 broke(slot, code);
             if (slot)
@@ -805,7 +759,6 @@ export function createSurfaceSession(options = {}) {
         });
         return Object.freeze({ outcome, surfaceId, revision: slots.get(surfaceId)?.surface?.revision ?? null, code, message });
     }
-    // ---------------------------------------------------------------- surfaces
     const createSlot = (id) => ({ id, surface: undefined, held: new Map(), waiting: "no", broken: false, place: undefined, asked: undefined, cancelTimer: undefined });
     function createSurface(slot) {
         const { id } = slot, tree = new LiveTree(id, limits, rules);
@@ -886,7 +839,6 @@ export function createSurfaceSession(options = {}) {
         deliver(Object.freeze({ ...changed(s, "closed", NONE, true), removed: Object.freeze(Array.from(s.tree.entries(), (entry) => entry.id)) }));
         return true;
     }
-    // ---------------------------------------------------------------- checkpoint
     function checkpoint({ inputs = true } = {}) {
         const surfaces = [];
         for (const { surface: s } of slots.values())
@@ -932,13 +884,11 @@ export function createSurfaceSession(options = {}) {
                 actions.push(readAction(saved));
         }
         catch (error) {
-            // Only a proxy of the caller can throw something else.
             return refused("invalid_checkpoint", `The checkpoint cannot be used: ${error instanceof Fault ? error.message : "It cannot be read as plain JSON."}`);
         }
         const unsettled = [...ledger.all(), ...actions].filter(({ record }) => !isSettled(record)).length;
         if (unsettled > limits.maxActions)
             return refused("invalid_checkpoint", `The checkpoint has more than ${limits.maxActions} actions without a result.`);
-        // Every surface is there before a listener hears of the first one.
         together(() => {
             const gone = [];
             for (const item of actions)
@@ -957,7 +907,6 @@ export function createSurfaceSession(options = {}) {
             for (const item of gone)
                 actionChanged(item);
         });
-        // Events that came before the restore can close their gap now.
         for (const { id } of made)
             drain(id);
         return Object.freeze({ ok: true, surfaceIds: Object.freeze(made.map(({ id }) => id)) });
@@ -969,7 +918,6 @@ export function createSurfaceSession(options = {}) {
         const { id, epoch, revision, status, error, root, retired, inputs } = saved;
         if (epoch !== null && !isNodeId(epoch))
             bad("epoch");
-        // The same checks as for an event: a stored file is input like any other.
         const read = readEvent({ v: 2, type: "surface.started", data: { surfaceId: id, revision, root } }, { ...wireLimits, maxBytes: Number.MAX_SAFE_INTEGER, maxDepth: 2 * wireLimits.maxDepth });
         if (!read.ok)
             return fail(read.code, read.message);
@@ -989,7 +937,6 @@ export function createSurfaceSession(options = {}) {
         if (isRecord(error))
             s.error = Object.freeze({ code: error.code, message: error.message });
         const isValue = (value, max = limits.maxTextLength) => typeof value === "boolean" || (typeof value === "string" && value.length <= max);
-        // The producer's value can come from the data, which has its own limit.
         const isServer = (value) => value === null || isValue(value, Math.max(limits.maxTextLength, limits.maxDataBytes));
         for (const item of inputs) {
             const conflict = isRecord(item) ? item.conflict : undefined;
@@ -1012,17 +959,14 @@ export function createSurfaceSession(options = {}) {
         if (!good)
             return fail("invalid_event", "The checkpoint has a bad action.");
         const { id, surfaceId, epoch, nodeId, name, args, revision, attempt, status, message, createdAt } = saved;
-        // Nobody waits for the answer any more, so nobody knows how it ended.
         return { record: Object.freeze({ id, surfaceId, epoch, nodeId, name, args, revision, attempt, status: status === "pending" ? "unknown" : status, ...(message ? { message } : {}), createdAt }),
             secret: args === null, opaque: args === null };
     }
-    // ---------------------------------------------------------------- session
     return {
         receive,
         surface: (id) => slots.get(id)?.surface?.view,
         surfaceIds: () => ids ??= Object.freeze([...slots.values()].filter(({ surface }) => surface).map(({ id }) => id)),
         subscribe(listener) {
-            // Wrapped, so the same function can listen twice and each stop ends one of them.
             const entry = (change) => listener(change);
             if (!disposed)
                 listeners = [...listeners, entry];
@@ -1056,12 +1000,9 @@ export function createSurfaceSession(options = {}) {
         },
     };
 }
-// ---------------------------------------------------------------- downgrade
 const FLAT_ITEMS = 128;
 const FLAT_TEXT = 4096;
-/** The first version refuses an event above 512 KiB. The rest is for the envelope of a start: ids have at most 128 characters. */
 const FLAT_BYTES = 512 * 1024 - 1024;
-/** The surface as a protocol 1 state, for a consumer of the first version. `omitted` lists every node that does not fit there. */
 export function toFlatState(view) {
     const info = view.info(), items = [], omitted = [];
     const short = (value) => typeof value === "string" && value.length <= FLAT_TEXT;
@@ -1087,7 +1028,6 @@ export function toFlatState(view) {
         }
         else if (type === "heading")
             add(id, text("heading", node, props.text ?? ""));
-        // Protocol 1 has no disabled button, so a button that must not run becomes text.
         else if (type === "button")
             add(id, text(props.disabled === true ? "text" : "button", node, props.text ?? ""));
         else if (type === "field")
@@ -1100,7 +1040,6 @@ export function toFlatState(view) {
             view.getChildIds(id).forEach(visit);
     };
     if (info.missing.length) {
-        // An item cannot have the id of the surface.
         items.push({ id: view.id === "fallback" ? "fallback-text" : "fallback", type: "text", text: short(info.fallback) ? info.fallback : "This surface needs a newer app." });
         omitted.push(...view.getChildIds(view.id));
     }

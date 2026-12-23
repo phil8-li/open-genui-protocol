@@ -5,9 +5,7 @@ const isRec = (v) => Boolean(v && typeof v === "object" && !Array.isArray(v));
 const isId = (v) => typeof v === "string" && v.length > 0;
 const isRoot = (r) => isRec(r) && isId(r.id) && Array.isArray(r.children);
 const isRes = (k) => k === "id" || k === "type" || k === "children";
-// Node references are immutable and parent links are IDs, so copying a parent never retargets children.
 const validNode = (n, rid) => isRec(n) && isId(n.id) && n.id !== rid && isId(n.type) && (n.children === undefined || Array.isArray(n.children));
-// Seal descendants before exposing a parent to a schema hook.
 const seal = (n) => { if (n.children)
     Object.freeze(n.children); Object.freeze(n); };
 const accepted = (n, o) => { try {
@@ -23,7 +21,6 @@ function resolveOptions(o) {
         Number.isSafeInteger(maxPatches) && maxPatches >= 0 && (validateNode === undefined || typeof validateNode === "function")
         ? { maxDepth, maxNodes, maxPatches, validateNode } : null;
 }
-// Traverse only own slots of a plain array; never delegate to a caller iterator.
 function childCount(c) {
     if (!Array.isArray(c) || Object.getPrototypeOf(c) !== Array.prototype || Object.hasOwn(c, Symbol.iterator))
         return -1;
@@ -57,8 +54,6 @@ export function nodeMap(root, options) {
         return null;
     }
 }
-// Inspect only the structuredClone output so getters run once. Reject SharedArrayBuffer
-// and, for immutable stores, non-plain prototypes with mutable internal slots.
 function preparePayload(value, immutable) {
     const canShare = typeof SharedArrayBuffer !== "undefined";
     if (!immutable && !canShare)
@@ -119,9 +114,6 @@ function setProp(t, k, v) {
     else
         t[k] = v;
 }
-// Shallow-copy own enumerable string keys (never invoking symbol getters). Track
-// whether the node took the 3-key {id, type, text} string fast path; always set
-// lastFast after all getters finish so reentrant sessions cannot corrupt it.
 let lastFast = false;
 function detach(src, imm) {
     const keys = Object.keys(src);
@@ -145,7 +137,6 @@ function detach(src, imm) {
     lastFast = false;
     return copy;
 }
-// Admit one frame per open parent; partial nodes stay inside the fresh index or overlay.
 function admitChildren(container, depth, rootId, rem, o, imm, register) {
     const stack = [];
     const push = (box, d) => {
@@ -259,8 +250,6 @@ const sameKeyOrder = (a, b) => {
 const nodesEqual = (a, b, fast = false) => a === b || (fast ? a.id === b.id && a.type === b.type && a.text === b.text
     : a.id === b.id && a.type === b.type && !a.children === !b.children &&
         (!a.children || (a.children.length === b.children.length && a.children.every((c, i) => c === b.children[i]))) && deepEqual(a, b, true));
-// Emit placed IDs for one container in reverse list order, keeping the longest
-// increasing subsequence of old siblings stationary.
 function diffPlaced(pid, kids, old, rid, out) {
     const isNew = pid !== rid && !old.has(pid);
     let last = -1, ord = true, same = !isNew;
@@ -308,7 +297,6 @@ function diffPlaced(pid, kids, old, rid, out) {
             out.push(id);
     }
 }
-// Recycle empty slot maps across linear writable patchTree chains only; consume before reading input.
 const spareSlots = new WeakMap();
 function initialize(root, o, imm) {
     if (!isRoot(root))
@@ -361,7 +349,6 @@ function initialize(root, o, imm) {
 const resync = (c) => c === "max_patches" || c === "max_nodes" || c === "max_depth" ? "limit_exceeded"
     : c === "validation_failed" ? "schema_violation"
         : c === "invalid_input" || c === "uncloneable_payload" ? "invalid_patch" : c;
-// Indexed copies stay fast on frozen dense arrays where Array#slice can fall off the fast path.
 function copyArray(s) { const r = new Array(s.length); for (let i = 0; i < s.length; i++)
     r[i] = s[i]; return r; }
 function copySplice(s, idx, n) {
@@ -383,8 +370,6 @@ const EMPTY_IDS = Object.freeze([]);
 const EMPTY_CHANGES = Object.freeze({ placed: EMPTY_IDS, removed: EMPTY_IDS, updated: EMPTY_IDS });
 const freezeList = (a) => (a?.length ? Object.freeze(a) : EMPTY_IDS);
 const packChanges = (p, r, u) => !p?.length && !r?.length && !u?.length ? EMPTY_CHANGES : Object.freeze({ placed: freezeList(p), removed: freezeList(r), updated: freezeList(u) });
-// Single-op fast path for replacing a leaf or empty container. Keeps the old object
-// when content and key order match, and validates the staged path before mutating the index.
 function replaceLeaf(store, target, next, fast, o, track) {
     if (next.children)
         next.children = [];
@@ -463,8 +448,6 @@ function replaceLeaf(store, target, next, fast, o, track) {
     store.root = snap;
     return { changedEntries: path.length, changedNodes: 1, changes: same || !track ? EMPTY_CHANGES : target.node.id, kind: same || !track ? 0 : 1 };
 }
-// Single-op fast path for inserting a leaf or removing a leaf/empty container without validators.
-// Avoids Overlay/Map/Set allocations and reindexes shifted siblings in one tight pass.
 function spliceOne(store, pid, pe, sibs, idx, next, fast, removedId, d0, o, track) {
     const { root, index, immutable } = store;
     if (next) {
@@ -536,8 +519,6 @@ function spliceOne(store, pid, pe, sibs, idx, next, fast, removedId, d0, o, trac
         changes: track ? (next ? next.id : removedId) : EMPTY_CHANGES, kind: track ? (next ? 2 : 3) : 0,
     };
 }
-// Transaction overlay: owns at most one mutable copy per touched parent list,
-// defers sibling reindexing and moved-subtree depth fixes until commit.
 class Overlay {
     idx;
     root;
@@ -576,7 +557,6 @@ class Overlay {
             this.lists.set(pid, o = { list: pre ?? copyArray(this.box(pid).children), from: NO_SHIFT });
         return o;
     }
-    // Search outward from the clamped hint; distance is at most the batch splice count.
     loc(pid, e) {
         const l = this.lists.get(pid)?.list;
         if (!l)
@@ -760,7 +740,6 @@ function collectOld(sk, lists) {
     }
     return m;
 }
-// No writes reach the live index until every operation and schema check passes.
 function transact(store, patches, o, track) {
     if (!Array.isArray(patches))
         return "invalid_input";
@@ -891,7 +870,6 @@ function transact(store, patches, o, track) {
                         sameOrder = false;
                     direct++;
                 }
-                // Reuse unchanged leaves inline during container replace to avoid entry churn and re-sealing.
                 if (out && sk?.length && !n.children) {
                     const prev = !oldSub && p0 === next.id && j < sk.length && sk[j].id === n.id ? sk[j] : (oldSub ??= collectOld(sk, tx.lists)).get(n.id);
                     if (prev) {
@@ -921,7 +899,6 @@ function transact(store, patches, o, track) {
                 return err;
             if (sameOrder && (!sk || direct !== sk.length))
                 sameOrder = false;
-            // Bottom-up reuse for containers (and leaves whose parent was a reused container).
             if (sk?.length)
                 for (let k = added.length - 1; k >= 1; k--) {
                     const n = added[k], e = entries[k];
@@ -1045,7 +1022,6 @@ function transact(store, patches, o, track) {
             store.index.set(id, e);
         else
             store.index.delete(id);
-    // Resolve descendant depths of moved roots once at commit, pruning unchanged subtrees.
     if (tx.droots) {
         const danc = new Set();
         for (const pid of tx.lists.keys())
@@ -1185,7 +1161,6 @@ export function createTreeSession(root, options) {
         const subs = new Set();
         const st = { commits: 0, rejected: 0, lastChangedEntries: 0, lastChangedNodes: 0, totalChangedNodes: 0,
             lastRejectionCategory: null, lastResyncReason: null };
-        // Snapshot subscribers so unsubscribes take effect immediately and observer throws are isolated.
         const notify = (e) => { Object.freeze(e); for (const s of [...subs])
             if (subs.has(s))
                 try {
@@ -1257,7 +1232,6 @@ export function createTreeSession(root, options) {
         return null;
     }
 }
-// Re-detach a validated writable tree because schema hooks may retain sealed node references.
 function writableCopy(root) {
     const result = detach(root, false), st = [result];
     while (st.length) {
@@ -1267,7 +1241,6 @@ function writableCopy(root) {
     }
     return result;
 }
-// Linear stateless chains transfer one index; consume before reading input, rebuild on branch.
 const indexes = new WeakMap();
 export function patchTree(root, patches, options) {
     try {

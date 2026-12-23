@@ -1,4 +1,3 @@
-// What a component accepts, what it shows when this consumer does not know it, and what is wrong with a user's value.
 import { commonProps } from "./catalog.js";
 import { isBinding } from "./live-tree.js";
 import { isRecord, lookup, put } from "./protocol.js";
@@ -27,7 +26,6 @@ export function readCatalog(catalog) {
     compiled.set(catalog, result);
     return result;
 }
-/** `raw` accepts a binding in place of any value, because its value is not known yet. */
 export function accepts(rule, value, raw = false) {
     if (raw && isBinding(value))
         return true;
@@ -42,10 +40,8 @@ export function accepts(rule, value, raw = false) {
         case "object": return isRecord(value) && Object.entries(rule.fields ?? {}).every(([key, field]) => Object.hasOwn(value, key) ? accepts(field, value[key], raw) : !field.required);
     }
 }
-/** Data often holds a number where a component shows text. */
 const convert = (value, rule) => rule?.type === "string" && (typeof value === "number" || typeof value === "boolean") ? String(value) : value;
 const NONE = Object.freeze([]);
-/** Follows the bindings and leaves out what the component cannot use. Returns the same object when there is nothing to do. */
 export function resolve(props, data, rules) {
     let out, invalid;
     for (const key in props) {
@@ -85,12 +81,10 @@ const textOf = (props, keys) => {
             return props[key];
     return undefined;
 };
-/** The component and the properties to show. Unknown or unusable content becomes something that this consumer knows. */
 export function show(type, raw, hasChildren, data, components) {
     const component = components.get(type), { props, invalid } = resolve(raw, data, component?.rules ?? components.common);
     const requires = props.requires;
     const reason = requires?.some((name) => !components.meets(name)) ? "missing_requirement" : !component ? "unknown_component"
-        // A binding without data yet is not an error: the value can still come. Data that is there and does not fit is one.
         : component.required.some((key) => !Object.hasOwn(props, key) && (invalid.includes(key) || !Object.hasOwn(raw, key))) ? "missing_property"
             : undefined;
     if (!reason)
@@ -112,7 +106,6 @@ export function show(type, raw, hasChildren, data, components) {
         }
     }
     const told = typeof fallback === "string" ? fallback : isRecord(fallback) ? textOf(fallback, ["text", "label", "title", "summary"]) : undefined;
-    // Children that this consumer knows stay visible, except when the producer named a replacement for the whole node.
     if (hasChildren && !(reason === "missing_requirement" && told !== undefined)) {
         const title = told ?? textOf(props, ["title", "label", "text", "summary"]);
         return { type: "group", props: Object.freeze(title === undefined ? kept : { ...kept, title }), degraded, component: components.get("group"), invalid };
@@ -120,8 +113,6 @@ export function show(type, raw, hasChildren, data, components) {
     const text = told ?? textOf(props, ["text", "label", "title", "summary"]) ?? `[${type}]`;
     return { type: "text", props: Object.freeze({ ...kept, text }), degraded, component: components.get("text"), invalid };
 }
-// ---------------------------------------------------------------- user values
-/** The producer's value of the property that the user controls, in the form that a control holds. */
 export function ownedValue(component, props) {
     const { owns } = component.definition;
     if (owns === undefined || !Object.hasOwn(props, owns))
@@ -133,7 +124,6 @@ export function ownedValue(component, props) {
 }
 export const holds = (component, value) => typeof value === (component.rules.get(component.definition.owns)?.type === "boolean" ? "boolean" : "string");
 const isNumber = (value) => /^[\d.eE+-]+$/.test(value) && Number.isFinite(Number(value));
-// Linear checks only. A pattern from a producer could hang the page, so the protocol has none.
 const FORMATS = {
     email(value) {
         const at = value.indexOf("@");
@@ -175,11 +165,10 @@ export function problemOf(props, value) {
         return "bad_format";
     return undefined;
 }
-/** What an action sends for a control: what the user sees, as a number when the field is a number. */
 export function inputArgument(value, asNumber, asBoolean) {
     if (asBoolean)
         return value ?? false;
     if (!asNumber || typeof value !== "string")
         return value;
-    return value === "" ? null : isNumber(value) ? Number(value) + 0 : value; // JSON has no negative zero
+    return value === "" ? null : isNumber(value) ? Number(value) + 0 : value;
 }

@@ -56,7 +56,6 @@ export function createSurfaceObserver() {
                 snapshot[i](event);
             }
             catch {
-                // Isolate observer callback failures from protocol state transitions.
             }
         }
     }
@@ -164,7 +163,6 @@ export function createSurfaceObserver() {
         },
     };
 }
-/** Host helper to scope user input drafts cleanly per surfaceId. */
 export function createDraftScope() {
     const scopes = new Map();
     return {
@@ -388,8 +386,6 @@ function indexItems(surfaceId, items, frozen = false) {
         dirty: undefined,
     };
 }
-// Item.id remains writable for legacy callers. Verify once per batch, not once
-// per operation; immutable snapshots skip the linear scan in O(1).
 function currentLayout(surfaceId, items) {
     const layout = layouts.get(items);
     if (!layout || layout.surfaceId !== surfaceId) {
@@ -603,7 +599,6 @@ function applyParsedEvent(previous, event, freeze, trackChanged) {
                         layout.dirtyIndex = i;
                     }
                     else if (layout.dirtyIndex === i) {
-                        // Same index replaced twice in one batch; still single dirty index.
                     }
                     else if (layout.dirtyIndex >= 0) {
                         layout.dirty = [layout.dirtyIndex, i];
@@ -666,7 +661,6 @@ function eventContextForError(previous, event) {
         terminal,
     };
 }
-/** Apply a complete event atomically. One root list per surface. */
 export function apply(previous, raw, options) {
     const observer = options?.observer;
     const parsed = parseSurfaceEventResult(raw, options);
@@ -720,8 +714,6 @@ export function apply(previous, raw, options) {
     });
     return next;
 }
-/** Pure state selector. Supply the complete set of item dependencies for
- * cross-revision reuse; otherwise only repeated reads of one state are cached. */
 export function createSelector(selector, itemIds) {
     const ids = itemIds?.slice();
     let previous, result;
@@ -752,8 +744,6 @@ function sameItem(a, b) {
         ? a.label === b.label && a.value === b.value && a.placeholder === b.placeholder && optionsEqual(a.options, b.options)
         : a.type !== "field" && b.type !== "field" && a.text === b.text;
 }
-/** A bounded single-surface timeline. Repeating the current streaming snapshot
- * is a no-op. Terminal events share its revision; jump selects the latest entry. */
 export function createHistoryBuffer({ maxSnapshots = 128 } = {}) {
     if (!Number.isSafeInteger(maxSnapshots) || maxSnapshots < 1)
         throw new RangeError("Invalid maxSnapshots");
@@ -779,14 +769,11 @@ export function createHistoryBuffer({ maxSnapshots = 128 } = {}) {
             if (current && (current.id !== state.id || current.revision > state.revision)) {
                 throw new RangeError("History requires one surface with nondecreasing revisions");
             }
-            // Ignore reconnect duplicates before discarding forward history. A distinct
-            // edit at the same revision is not a duplicate, nor is completion/failure.
             if (current?.status === "streaming" && state.status === "streaming" &&
                 current.revision === state.revision && current.epoch === state.epoch &&
                 current.items.length === state.items.length &&
                 current.items.every((item, i) => sameItem(item, state.items[i])))
                 return;
-            // A push after undo discards the abandoned branch and its references.
             while (end > cursor + 1) {
                 end--;
                 latest.delete(at(end).revision);
@@ -806,7 +793,6 @@ export function createHistoryBuffer({ maxSnapshots = 128 } = {}) {
         },
     };
 }
-/** Compares revisions only. Those of two runs do not compare, so check the epoch first. */
 function isStaleForState(state, event) {
     if (event.data.surfaceId !== state.id)
         return false;
@@ -819,7 +805,6 @@ function isStaleForState(state, event) {
     }
     return event.type === "surface.started" && event.data.revision <= state.revision;
 }
-// Limits of "resync" for each surface.
 const MAX_WAITING_EVENTS = 64;
 const MAX_WAITING_BYTES = 4 * 1024 * 1024;
 const MAX_RETIRED_EPOCHS = 16;
@@ -842,12 +827,9 @@ function createReplayer(options, initialState, checkpoint) {
         : null;
     let resyncSurfaceId = state?.id ?? null;
     let retired = (policy === "resync" && checkpoint?.retiredEpochs) || [];
-    // Events wait behind a gap that this call saw. After an event that is lost for
-    // good (it cannot be read or applied), `canClose` ends and only a start helps.
     let keepsLater = false;
     let canClose = false;
     let waiting = [];
-    // For each run, the revision after the newest event that did not fit.
     const lost = new Map();
     function commit(next) {
         state = next;
@@ -878,7 +860,6 @@ function createReplayer(options, initialState, checkpoint) {
         if (diag.outcome !== "applied")
             onConflict?.(diag);
     }
-    // Host callbacks run outside this narrow catch, so their errors propagate.
     function tryApply(previous, event) {
         try {
             return applyParsedEvent(previous, event, freeze, trackChanged);
@@ -896,7 +877,6 @@ function createReplayer(options, initialState, checkpoint) {
         keepsLater = gap;
         canClose = gap;
     }
-    /** Returns false when the buffer is full. A duplicate counts as kept. */
     function keep(entry) {
         const { epoch } = entry.event.data;
         const required = requiredRevision(entry.event);
@@ -917,7 +897,6 @@ function createReplayer(options, initialState, checkpoint) {
             lost.delete(lost.keys().next().value);
         return false;
     }
-    /** Apply what waited, then lower the barrier if nothing is missing. */
     function drain() {
         const diagnostics = [];
         for (;;) {
@@ -940,7 +919,6 @@ function createReplayer(options, initialState, checkpoint) {
             diagnostics.push(describeApplied(event, eventIndex));
         }
         const { epoch, revision, status } = state;
-        // Nothing of a run follows its terminal event.
         if ((lost.get(epoch) ?? 0) <= revision + (status === "streaming" ? 0 : 1))
             lost.delete(epoch);
         const gap = waiting.length > 0 || lost.size > 0;
@@ -951,7 +929,6 @@ function createReplayer(options, initialState, checkpoint) {
         const { epoch, revision } = event.data;
         const previous = state;
         const recovering = resyncRequired || previous?.status === "failed";
-        // Without an epoch, a late duplicate and a real reset look the same.
         const mayReset = recovering && epoch === undefined && options?.allowRevisionReset !== false;
         if (previous && (epoch !== previous.epoch
             ? epoch === undefined || retired.includes(epoch)
@@ -974,12 +951,10 @@ function createReplayer(options, initialState, checkpoint) {
         if (previous?.epoch !== undefined && previous.epoch !== epoch) {
             retired = [...retired, previous.epoch].slice(-MAX_RETIRED_EPOCHS);
         }
-        // After a reset to a lower revision, waiting events count from the old numbers.
         const sameRun = previous !== undefined && previous.epoch === epoch;
         const reset = sameRun && revision < previous.revision;
         waiting = waiting.filter(({ event: later }) => {
             const required = requiredRevision(later);
-            // A start after a failure at the same revision recovers from it.
             const recovered = sameRun && later.type === "surface.failed" && required === revision;
             return !reset && !recovered && later.data.epoch === epoch && required >= revision;
         });
@@ -1012,7 +987,6 @@ function createReplayer(options, initialState, checkpoint) {
         }
         let refused;
         if (!inBarrier) {
-            // An event of a run that has not started here is a gap too.
             const next = sameRun ? tryApply(current, event) : new SurfaceError("stale_revision", "Unknown run");
             if (!(next instanceof SurfaceError)) {
                 commit(next);
@@ -1025,8 +999,6 @@ function createReplayer(options, initialState, checkpoint) {
             resyncSurfaceId ??= event.data.surfaceId;
             refused = describe(event, eventIndex, "resync_required", next.code, reason);
         }
-        // Nothing can connect an event without an epoch to a named run.
-        // An event that was refused for another reason than a gap is not tried again.
         const waits = epoch !== undefined ? inBarrier || keepsLater : sameRun && keepsLater;
         const kept = !waits || keep({ event, bytes, eventIndex });
         report(refused ?? describe(event, eventIndex, "dropped", kept ? null : "event_too_large"));
@@ -1044,7 +1016,7 @@ function createReplayer(options, initialState, checkpoint) {
                     if (!inBarrier)
                         setBarrier(reason, false);
                     pendingResyncReason ??= reason;
-                    canClose = false; // a gap that closes does not bring this event back
+                    canClose = false;
                 }
                 report({
                     surfaceId, eventType: null, outcome, revision: state?.revision ?? null, changedNodes: 0,
@@ -1084,7 +1056,6 @@ function createReplayer(options, initialState, checkpoint) {
         result() {
             if (state === undefined)
                 return undefined;
-            // With maxSnapshots, `snapshots` is a ring that starts at `ringHead`.
             const result = {
                 snapshots: ringHead === 0 ? snapshots : [...snapshots.slice(ringHead), ...snapshots.slice(0, ringHead)],
                 final: state,
@@ -1106,7 +1077,6 @@ function checkReplayOptions(options) {
         throw new RangeError("Invalid maxSnapshots");
     }
 }
-/** Replay a sequence of surface events, capturing a snapshot after each applied event. */
 export function replay(events, options) {
     checkReplayOptions(options);
     const replayer = createReplayer(options, options?.initialState, options?.checkpoint);
@@ -1121,13 +1091,6 @@ export function replay(events, options) {
     }
     return result;
 }
-/**
- * Replay one stream that carries several surfaces. Each surface gets its own
- * `ReplayResult`, with the snapshots of this call. Pass the returned map as
- * `resume` to go on. A surface without a start has no entry: with "resync",
- * `onConflict` reports it. An event that cannot be parsed belongs to no surface:
- * "strict" throws, the other policies report it with `surfaceId: null`.
- */
 export function replaySurfaces(events, options) {
     checkReplayOptions(options);
     const replayers = new Map();
@@ -1216,7 +1179,6 @@ function userValueOf(drafts, key) {
     const held = heldDrafts.get(drafts)?.get(key);
     return held?.parked ? held.value : undefined;
 }
-/** The one place that decides what a select shows. Renderers and readFields share it. */
 function resolveSelectValue(options, serverValue, userValue, mode) {
     const enabledValues = new Set();
     let first;
@@ -1252,7 +1214,6 @@ function resolveSelectValue(options, serverValue, userValue, mode) {
     }
     return { value: undefined, label: undefined, source: "none", offList: false, enabledValues };
 }
-/** Every field in document order, with the value that `renderKeyed` shows for the same options. */
 export function readFields(state, options) {
     const draftKey = options?.draftKey ?? defaultDraftKey;
     const readings = [];
@@ -1280,7 +1241,6 @@ export function readFields(state, options) {
     }
     return readings;
 }
-/** Render a surface state as plain text without requiring a DOM. */
 export function renderText(state, options) {
     const draftKey = options?.draftKey ?? defaultDraftKey;
     const lines = [];
@@ -1370,7 +1330,6 @@ function forgetHeldDraft(binding, key) {
     if (heldDraftOf(binding, key))
         setHeldDraft(binding, key, undefined);
 }
-// renderKeyed sends the notices of a pass after the DOM is up to date.
 let passNotices;
 function swapNotices(next) {
     const prior = passNotices;
@@ -1381,7 +1340,6 @@ function notice(binding, kind, value, shown) {
     const { surfaceId, nodeId } = binding;
     (passNotices ??= []).push({ surfaceId, nodeId, kind, value, shown });
 }
-/** A text field shows every draft. */
 function syncInputRecord(binding, key, userValue) {
     const held = heldDraftOf(binding, key);
     if (!held || (userValue === undefined && held.parked))
@@ -1390,7 +1348,6 @@ function syncInputRecord(binding, key, userValue) {
     if (held.value === userValue)
         notice(binding, "restored", held.value, userValue);
 }
-// `disabled` would send focus to <body>, so a focused button gets it on blur.
 const claimedButtons = new WeakMap();
 const hasFocus = (el) => getActiveElement(el, el.ownerDocument) === el;
 function disableClaimed(button) {
@@ -1405,7 +1362,7 @@ function disableClaimed(button) {
     if (!onBlur) {
         onBlur = () => {
             if (hasFocus(button))
-                return; // only the window lost focus
+                return;
             enableClaimed(button);
             button.disabled = true;
         };
@@ -1423,7 +1380,6 @@ function enableClaimed(button) {
     claimedButtons.delete(button);
     return true;
 }
-/** Text that only grows keeps its node, and with it the reader's selection. */
 function writeText(el, text) {
     const old = el.textContent ?? "";
     if (old === text)
@@ -1439,8 +1395,6 @@ function writeText(el, text) {
     return true;
 }
 let nextFieldId = 0;
-/** The id is the same for each mount. A counter is added only if another root shows it.
- * The dot is no character of a node id, so such an id is never that of another field. */
 function bindLabel(root, labelEl, control, surfaceId, nodeId) {
     const base = `genui-field-${surfaceId.length}-${surfaceId}-${nodeId}`;
     const scope = typeof root.getRootNode === "function" ? root.getRootNode() : undefined;
@@ -1536,7 +1490,6 @@ function getCurrentSelectValue(selectEl, binding) {
 }
 function applySelectTarget(selectEl, binding, targetValue, offList) {
     if (binding.placeholderEl || binding.offListEl) {
-        // The extra option can share its value with a real one, so choose the element.
         const optEl = targetValue === undefined
             ? binding.placeholderEl
             : offList ? binding.offListEl : binding.optionMap?.get(targetValue);
@@ -1567,7 +1520,6 @@ function applySelectTarget(selectEl, binding, targetValue, offList) {
     }
     return false;
 }
-/** Set or remove an option that is not in the item. */
 function syncExtraOption(doc, selectEl, binding, kind, value, label) {
     const slot = kind === "placeholder" ? "placeholderEl" : "offListEl";
     let optEl = binding[slot];
@@ -1613,7 +1565,6 @@ function reconcileSelectOptions(doc, selectEl, binding, opts) {
     const nextMap = new Map();
     const desiredOpts = [];
     const desiredSet = new Set();
-    // syncSelectValue owns the two extra options.
     if (binding.placeholderEl?.parentNode === selectEl)
         desiredOpts.push(binding.placeholderEl);
     for (let i = 0; i < opts.length; i += 1) {
@@ -1691,7 +1642,6 @@ function syncSelectValue(doc, selectEl, binding, options, opts, serverValue, pla
             userValue = held.value;
         }
         else {
-            // The host removed the draft.
             setHeldDraft(binding, key, undefined);
             held = undefined;
         }
@@ -1699,7 +1649,6 @@ function syncSelectValue(doc, selectEl, binding, options, opts, serverValue, pla
     const resolved = resolveSelectValue(opts, serverValue, userValue, options);
     let targetValue = resolved.value;
     if (resolved.source !== "draft") {
-        // Do not move a valid selection while the user is at the control.
         if (isFocused && prevSelected !== undefined && resolved.enabledValues.has(prevSelected)) {
             targetValue = prevSelected;
         }
@@ -1710,7 +1659,6 @@ function syncSelectValue(doc, selectEl, binding, options, opts, serverValue, pla
     if (userValue !== undefined) {
         if (resolved.source !== "draft") {
             if (own !== undefined) {
-                // Text from before the field had options was never on this control: it stays in the map.
                 const parked = binding.selectedValue === userValue;
                 if (parked)
                     drafts?.delete(key);
@@ -1812,11 +1760,10 @@ function reconcileNode(root, doc, existing, rawNode, state, options) {
                         actionKey,
                         handler: () => {
                             if (button.onclick !== created.handler)
-                                return; // stale handler after disposal or replay
+                                return;
                             disableClaimed(button);
                             button.onclick = null;
                             buttonBindings.delete(button);
-                            // Another mount may have claimed the key since the last render.
                             if (actionKeys.has(actionKey))
                                 return;
                             actionKeys.add(actionKey);
@@ -1866,9 +1813,7 @@ function reconcileNode(root, doc, existing, rawNode, state, options) {
         const draftValue = hasDraft ? options.drafts.get(key) : undefined;
         let container = existing;
         let binding = container ? fieldBindings.get(container) : undefined;
-        // A composition ends with its element, so the control changes after it.
         const desiredControl = binding?.composing ? binding.controlKind : isSelect ? "select" : "input";
-        // Without a map, the user's value moves to the new control.
         let kept;
         let held;
         if (container && binding && binding.controlKind !== desiredControl) {
@@ -2170,7 +2115,6 @@ function reconcileNode(root, doc, existing, rawNode, state, options) {
     }
     return fallback;
 }
-/** Use a persistent, host-owned sibling region. Failures retain role=alert. */
 export function announce(region, message) {
     setAttr(region, "aria-live", "polite");
     setAttr(region, "aria-atomic", "true");
@@ -2229,7 +2173,6 @@ function release(element) {
     if (onButtonBlur)
         element.removeEventListener("blur", onButtonBlur);
 }
-/** Disconnect handlers before the host discards or repurposes a container. */
 export function disposeKeyed(root) {
     const mount = mounts.get(root);
     if (!mount)
@@ -2441,8 +2384,6 @@ function applyDeltaNode(root, doc, mount, layout, state, options, i) {
     mount.rendered[i] = layout.frozen ? item : cloneItem(item);
     return lastNodeMutated;
 }
-// Replacements with the same layout need no DOM key scan. Never replay a delta
-// against a skipped revision or a different branch with the same revision.
 function renderDelta(root, mount, state, options, trackMetrics) {
     const layout = layouts.get(state.items);
     if (!layout ||
@@ -2489,13 +2430,11 @@ function renderDelta(root, mount, state, options, trackMetrics) {
     const doc = root.ownerDocument;
     const activeEl = getActiveElement(root, doc);
     const mountFields = mount.fields;
-    // Decide before the first write, so that a full pass finds the old DOM.
     for (let k = 0; k < mountFields.length; k += 1) {
         const i = mountFields[k];
         const binding = fieldBindings.get(elements[i]);
         if (!binding)
             return -1;
-        // A composition kept the old control and has ended.
         if (!binding.composing && binding.controlKind !== (items[i].options ? "select" : "input"))
             return -1;
     }
@@ -2505,8 +2444,6 @@ function renderDelta(root, mount, state, options, trackMetrics) {
         if (binding.composing || i === dirtyIdx || (dirtyList !== undefined && dirtyList.includes(i)))
             continue;
         const item = items[i];
-        // Draft maps are host-mutable. An unfocused, non-composing field may need a
-        // deferred server value after blur, even if its Item reference has not changed.
         const isFocused = activeEl === binding.inputEl;
         const key = binding.draftKey(state.id, item.id);
         const hasDraft = options.drafts?.has(key) ?? false;
@@ -2554,11 +2491,6 @@ function renderDelta(root, mount, state, options, trackMetrics) {
     mount.token = layout.token;
     return updatedNodes;
 }
-/**
- * Reconcile surface DOM nodes in-place by `data-node-id` key so existing elements,
- * active focus, selection range, IME composition, and unsaved local field drafts
- * survive unrelated updates and sibling reordering.
- */
 export function renderKeyed(root, state, options = {}) {
     const outer = swapNotices(undefined);
     let failure;
@@ -2702,7 +2634,6 @@ function renderPass(root, state, options) {
                 release(element);
         }
     }
-    // Remove stale nodes first so remaining nodes stay in their current relative order.
     let removedNodes = 0;
     for (let i = root.children.length - 1; i >= 0; i -= 1) {
         const child = root.children[i];
@@ -2713,8 +2644,6 @@ function renderPass(root, state, options) {
                 changedElements.add(child);
         }
     }
-    // Focus-anchored minimal-move DOM reordering: never move or detach an element
-    // containing activeElement (including Shadow DOM) or an active IME composition session.
     const activeEl = getActiveElement(root, doc);
     let anchorIdx = -1;
     for (let i = 0; i < desired.length; i += 1) {
@@ -2729,7 +2658,6 @@ function renderPass(root, state, options) {
     }
     let movedNodes = 0;
     if (anchorIdx >= 0) {
-        // Place desired[0 .. anchorIdx - 1] strictly before anchor without moving anchor.
         for (let i = anchorIdx - 1; i >= 0; i -= 1) {
             const node = desired[i];
             const ref = desired[i + 1];
@@ -2743,7 +2671,6 @@ function renderPass(root, state, options) {
                 }
             }
         }
-        // Place desired[anchorIdx + 1 .. desired.length - 1] strictly after anchor.
         for (let i = desired.length - 1; i > anchorIdx; i -= 1) {
             const node = desired[i];
             const ref = i + 1 < desired.length ? desired[i + 1] : null;
@@ -2759,7 +2686,6 @@ function renderPass(root, state, options) {
         }
     }
     else {
-        // Insert or reposition only nodes that are not already at their target index.
         for (let i = 0; i < desired.length; i += 1) {
             const target = desired[i];
             const current = root.children[i];

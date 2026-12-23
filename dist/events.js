@@ -11,7 +11,6 @@ const isPlainObject = (value) => {
     const proto = Object.getPrototypeOf(value);
     return proto === Object.prototype || proto === null;
 };
-/** Validate a surface, node, or error identifier shared across event and state APIs. */
 export function isNodeId(value) {
     if (typeof value !== "string" || !value.length || value.length > 128)
         return false;
@@ -39,7 +38,6 @@ function hasExactKeys(value, expected) {
     }
     return count === expected.length;
 }
-// UTF-8 length including JSON quotes, escaping and lone-surrogate handling.
 function quotedBytes(text) {
     let bytes = 2;
     for (let i = 0; i < text.length; i++) {
@@ -63,21 +61,14 @@ function quotedBytes(text) {
     }
     return bytes;
 }
-// One descriptor walk both validates and detaches. Never read a checked object
-// again: the input may be a proxy. Allocate frames only for containers.
 function checkJsonValue(value, maxDepth, maxVisits, out) {
     if (value === null || typeof value !== "object") {
         return typeof value === "string" || typeof value === "boolean" || value === null ||
             Number.isFinite(value) ? "ok" : "invalid";
     }
     const stack = [{ source: value, copy: out?.value, depth: 0 }];
-    // Most events have only a handful of ancestors. Promote once on deep inputs
-    // to keep cycle detection linear even when callers raise the depth limit.
     const path = [];
     let ancestors;
-    // Shared subgraphs may expand exponentially. Validation-only callers can
-    // reuse completed visits at the same or a stricter depth. Parsing instead
-    // counts the expanded data against its byte/visit budget.
     const checked = out ? undefined : new WeakMap();
     let visits = 1, bytes = 0;
     while (stack.length) {
@@ -108,7 +99,6 @@ function checkJsonValue(value, maxDepth, maxVisits, out) {
                 !Number.isSafeInteger(length.value) || length.value < 0)
                 return "invalid";
             count = length.value;
-            // A proxy's get trap must agree, but never use its result as a loop bound.
             if (names.length !== count + 1 || Reflect.get(source, "length") !== count)
                 return "invalid";
         }
@@ -145,7 +135,7 @@ function checkJsonValue(value, maxDepth, maxVisits, out) {
                 if (!Number.isFinite(child))
                     return "invalid";
                 if (child === 0)
-                    child = 0; // JSON normalizes -0
+                    child = 0;
                 if (copy)
                     bytes += String(child).length;
             }
@@ -176,8 +166,6 @@ function checkJsonValue(value, maxDepth, maxVisits, out) {
                     copy[key] = child;
             }
         }
-        // Primitive-only containers don't get an exit frame. Their validation is
-        // complete here; parsing still expands every alias into its own snapshot.
         if (!entered)
             checked?.set(source, depth);
     }
@@ -185,7 +173,6 @@ function checkJsonValue(value, maxDepth, maxVisits, out) {
         out.bytes = bytes;
     return "ok";
 }
-/** Check whether a value is strictly JSON-representable without lossy coercion or accessors. */
 export function isJsonValue(value, maxDepth = GENUI_STREAM_MAX_DEPTH) {
     if (!Number.isSafeInteger(maxDepth) || maxDepth < 0)
         return false;
@@ -330,11 +317,6 @@ export function parseSurfaceEvent(value, options) {
     const result = parseSurfaceEventResult(value, options);
     return result.ok ? result.event : null;
 }
-// Version 1: [1, [tag, surfaceId (null repeats), revision, payload?], ...].
-// Updates carry only baseRevision; patch keys are implicit in each opcode.
-// Version 2 is the same, but a row may have one more last item: the epoch. At
-// least one row has it. A batch without an epoch stays version 1, so a reader of
-// version 1 accepts it.
 export const GENUI_BATCH_MAX_BYTES = 4 * 1024 * 1024;
 export const GENUI_BATCH_MAX_EVENTS = 4096;
 function packPatch(patch) {

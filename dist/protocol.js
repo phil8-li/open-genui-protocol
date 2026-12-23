@@ -1,7 +1,4 @@
-// Protocol 2 on the wire: turn untrusted input into one frozen event, or say why not.
-// Unknown content is skipped and reported. A malformed envelope is refused.
 import { isJsonValue, isNodeId, isTransition } from "./events.js";
-/** A refusal inside the reader or the store. It never leaves the package. */
 export class Fault {
     code;
     message;
@@ -16,7 +13,6 @@ const MAX_SKIPPED = 100;
 const MAX_POINTER = 1024;
 const MAX_POINTER_KEYS = 64;
 export const isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
-/** `__proto__` is an ordinary own key here. A plain assignment would change the prototype. */
 export function put(target, key, value) {
     if (key === "__proto__")
         Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
@@ -48,7 +44,6 @@ export function equal(a, b) {
         count--;
     return !count;
 }
-/** `next`, but every branch that equals the old one is the old object. Returns `old` when nothing changed. Copies only when it must. */
 export function reuse(old, next) {
     if (old === next || typeof next !== "object" || next === null || typeof old !== "object" || old === null)
         return next;
@@ -73,7 +68,6 @@ export function reuse(old, next) {
     }
     return copy ? Object.freeze(copy) : next;
 }
-/** UTF-8 length. `quoted` adds the quotes and escapes of a JSON string. */
 export function textBytes(text, quoted) {
     let bytes = quoted ? 2 : 0;
     for (let i = 0; i < text.length; i++) {
@@ -91,7 +85,6 @@ export function textBytes(text, quoted) {
     }
     return bytes;
 }
-/** Close to the size as JSON. It depends on the value only, so it can be added and subtracted. */
 export function jsonBytes(value) {
     if (value === undefined)
         return 0;
@@ -109,8 +102,6 @@ export function jsonBytes(value) {
     return bytes;
 }
 export const entryBytes = (key, value) => textBytes(key, true) + jsonBytes(value) + 2;
-// ---------------------------------------------------------------- pointers, RFC 6901
-/** The keys of a pointer, or null when it is malformed or longer than this protocol allows. */
 export function parsePointer(pointer) {
     if (pointer === "")
         return [];
@@ -125,7 +116,6 @@ export function parsePointer(pointer) {
         return null;
     return keys.map((key) => key.replaceAll("~1", "/").replaceAll("~0", "~"));
 }
-/** An existing position, or -1. */
 export function arrayIndex(key, length) {
     if (!/^(0|[1-9]\d{0,9})$/.test(key))
         return -1;
@@ -149,14 +139,11 @@ export function lookup(data, pointer) {
     }
     return value;
 }
-// ---------------------------------------------------------------- reading
 export const isWhole = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value < Number.MAX_SAFE_INTEGER;
-/** Error codes and attribution: identifiers, never sentences. */
 export const isTag = (value) => typeof value === "string" && /^[\w.:@/+-]{1,128}$/.test(value);
 function skip(skipped, pointer) {
     if (skipped.length < MAX_SKIPPED)
         skipped.push(pointer);
-    // The last entry is the pointer to the whole event: more was skipped than this list can hold.
     else if (skipped.length === MAX_SKIPPED)
         skipped.push("");
 }
@@ -167,7 +154,6 @@ function skipUnknown(value, known, at, skipped) {
         skip(skipped, key.length > MAX_POINTER ? at : `${at}/${key.replaceAll("~", "~0").replaceAll("/", "~1")}`);
     }
 }
-/** Counts an expanded copy with its keys, so shared branches cannot grow into a huge string. Never more than the real size. */
 function fits(value, budget) {
     if (typeof value === "string")
         budget.left -= value.length;
@@ -184,7 +170,6 @@ function fits(value, budget) {
     }
     return true;
 }
-/** A private copy of plain JSON. Nothing the caller does later can change it. */
 export function detach(raw, maxBytes, maxDepth) {
     let text;
     if (typeof raw === "string")
@@ -199,7 +184,6 @@ export function detach(raw, maxBytes, maxDepth) {
             text = JSON.stringify(raw);
         }
         catch (error) {
-            // Escapes can make the text longer than a string may be.
             if (error instanceof RangeError)
                 return fail("event_too_large", tooLarge(maxBytes));
             throw error;
@@ -216,7 +200,6 @@ export function detach(raw, maxBytes, maxDepth) {
     }
 }
 const tooLarge = (maxBytes) => `The event is larger than ${maxBytes} bytes. Send less at the start and add the rest with insert operations.`;
-/** Freezes parsed JSON and returns the length of its longest string. Text such as 1e999 becomes Infinity when parsed, so check numbers again. */
 export function seal(value, room) {
     let longest = 0;
     for (const key in value) {
@@ -234,7 +217,7 @@ export function seal(value, room) {
             if (!Number.isFinite(child))
                 fail("invalid_event", "The event has a number that JSON cannot hold. Send a finite number.");
             if (child === 0)
-                value[key] = 0; // JSON has no negative zero
+                value[key] = 0;
         }
     }
     Object.freeze(value);
@@ -274,7 +257,6 @@ const OP_KEYS = {
     append: ["op", "must", "nodeId", "prop", "text"],
     data: ["op", "must", "path", "value"],
 };
-/** Returns what is wrong with a known operation. */
 function checkOp(op, at, skipped, maxDepth) {
     if (op.op !== "data" && op.op !== "insert" && !isNodeId(op.nodeId))
         return "needs a valid nodeId";
@@ -286,7 +268,6 @@ function checkOp(op, at, skipped, maxDepth) {
     }
     if (op.op === "insert" || op.op === "replace") {
         checkNode(op.node, maxDepth);
-        // Protocol 1 has the hint beside the node. Here it is a property of the node.
         if (Object.hasOwn(op, "transition")) {
             if (isTransition(op.transition))
                 op.node.transition = op.transition;
@@ -314,7 +295,6 @@ function checkOp(op, at, skipped, maxDepth) {
         return "needs a JSON pointer in path";
     return undefined;
 }
-/** Cuts long text and reports it: a failure must never be lost because its message is long. */
 function boundedText(value, at, skipped) {
     if (value.length <= MAX_MESSAGE)
         return value;
@@ -379,7 +359,6 @@ export function readEvent(raw, limits) {
             const revision = type === "surface.updated" ? data.baseRevision : data.revision;
             if (!isWhole(revision))
                 return fail("invalid_event", "The revision is not a whole number of 0 or more. Count revisions from the start event.");
-            // Only these events continue a run. An unreadable start leaves the surface as it is.
             base = type === "surface.started" ? undefined : revision;
         }
         if (type === "surface.started") {
@@ -440,14 +419,12 @@ export function readEvent(raw, limits) {
         return { ok: true, event: value, byteLength: bytes, skipped, longest, must };
     }
     catch (error) {
-        // Only a proxy or an accessor of the caller can throw something else.
         const { code, message } = error instanceof Fault ? error : new Fault("invalid_event", "The event cannot be read as plain JSON. Send a JSON string.");
         return { ok: false, code, message, surfaceId, epoch, base };
     }
 }
 export const MAX_EVENT_BYTES = 4 * 1024 * 1024;
 export const jsonDepth = (maxDepth) => 2 * maxDepth + 32;
-/** Read one event without a session. The result is frozen and holds no reference to the input. */
 export function readProtocolEvent(raw, options) {
     const limits = { maxBytes: options?.maxBytes ?? MAX_EVENT_BYTES, maxDepth: options?.maxDepth ?? jsonDepth(64), maxOps: 256 };
     if (!Number.isSafeInteger(limits.maxBytes) || limits.maxBytes < 1 || !Number.isSafeInteger(limits.maxDepth) || limits.maxDepth < 1) {

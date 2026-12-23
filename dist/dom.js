@@ -141,7 +141,7 @@ function restoreSel(el, sel) {
         const i = el, len = i.value.length;
         i.setSelectionRange(Math.min(sel[0], len), Math.min(sel[1], len), sel[2]);
     }
-    catch { /* ignore */ }
+    catch { }
 }
 export function mountSurface(root, session, surfaceId, options = {}) {
     if (mountedRoots.has(root))
@@ -166,7 +166,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
     const reportError = (err, nodeId) => { try {
         options.onError?.(err, nodeId);
     }
-    catch { /* ignore */ } };
+    catch { } };
     const actNode = (nodeId) => curView()?.act(nodeId) ?? { ok: false, code: "disposed", message: "Surface closed." };
     function h(tag, attrs, text) {
         const el = doc.createElement(tag);

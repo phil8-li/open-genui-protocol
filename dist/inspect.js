@@ -16,7 +16,6 @@ const sub = (c, k) => {
     const tag = ` ${c === "p" && k !== "children" ? "n" : c}.${k}:`, i = SUB.indexOf(tag);
     return (i < 0 ? "x" : SUB[i + tag.length]);
 };
-// Keep protocol identifiers and catalog enums only at their protocol positions; redact all content.
 function redact(v, ctx, k = "") {
     if (v === null || typeof v === "boolean")
         return v;
