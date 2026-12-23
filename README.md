@@ -147,8 +147,8 @@ import { checkoutConflictEvents } from "./fixtures/checkout-replay.mjs"
 
 const observer = createSurfaceObserver()
 const unsubscribe = observer.subscribe((entry) => {
-  if (entry.kind === "apply" && entry.data.resyncReason) {
-    console.log("resync:", entry.data.outcome, entry.data.resyncReason, "at event", entry.data.eventIndex)
+  if (entry.type === "apply" && entry.diagnostic.resyncReason) {
+    console.log("resync:", entry.diagnostic.outcome, entry.diagnostic.resyncReason, "at event", entry.diagnostic.eventIndex)
   }
 })
 const { final, checkpoint } = replay(checkoutConflictEvents, {
