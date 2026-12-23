@@ -1088,10 +1088,9 @@ export function createHistoryBuffer({ maxSnapshots = 128 }: { maxSnapshots?: num
   }
 }
 
+/** Compares revisions only. Those of two runs do not compare, so check the epoch first. */
 function isStaleForState(state: State, event: SurfaceEvent): boolean {
   if (event.data.surfaceId !== state.id) return false
-  // Revisions of two named runs do not compare.
-  if (event.data.epoch !== undefined && event.data.epoch !== state.epoch) return false
   if (event.type === "surface.updated") {
     return event.data.nextRevision <= state.revision || event.data.baseRevision < state.revision
   }
@@ -1143,8 +1142,8 @@ function createReplayer(
   let resyncSurfaceId: string | null = state?.id ?? null
   let retired: readonly string[] = (policy === "resync" && checkpoint?.retiredEpochs) || []
 
-  // Events wait behind a gap that this call saw. If one of them fails to apply,
-  // `canClose` ends and only a start helps.
+  // Events wait behind a gap that this call saw. After an event that is lost for
+  // good (it cannot be read or applied), `canClose` ends and only a start helps.
   let keepsLater = false
   let canClose = false
   let waiting: WaitingEvent[] = []
@@ -1277,8 +1276,9 @@ function createReplayer(
     const next = tryApply(undefined, event)
     if (next instanceof SurfaceError) {
       const reason = reasonOf(next, event)
-      if (resyncRequired) pendingResyncReason = reason
-      else setBarrier(reason, false)
+      if (!resyncRequired) setBarrier(reason, false)
+      pendingResyncReason = reason
+      canClose = false
       resyncSurfaceId ??= event.data.surfaceId
       report(describe(event, eventIndex, "resync_required", next.code, reason))
       return
@@ -1288,8 +1288,14 @@ function createReplayer(
       retired = [...retired, previous.epoch].slice(-MAX_RETIRED_EPOCHS)
     }
     // After a reset to a lower revision, waiting events count from the old numbers.
-    const reset = previous?.epoch === epoch && revision < (previous?.revision ?? 0)
-    waiting = waiting.filter((entry) => !reset && entry.event.data.epoch === epoch && requiredRevision(entry.event) >= revision)
+    const sameRun = previous !== undefined && previous.epoch === epoch
+    const reset = sameRun && revision < previous.revision
+    waiting = waiting.filter(({ event: later }) => {
+      const required = requiredRevision(later)
+      // A start after a failure at the same revision recovers from it.
+      const recovered = sameRun && later.type === "surface.failed" && required === revision
+      return !reset && !recovered && later.data.epoch === epoch && required >= revision
+    })
     for (const run of lost.keys()) if (reset || run !== epoch) lost.delete(run)
     commit(next)
     const applied = describeApplied(event, eventIndex)
@@ -1333,7 +1339,9 @@ function createReplayer(
       refused = describe(event, eventIndex, "resync_required", next.code, reason)
     }
     // Nothing can connect an event without an epoch to a named run.
-    const kept = !keepsLater || !(sameRun || epoch !== undefined) || keep({ event, bytes, eventIndex })
+    // An event that was refused for another reason than a gap is not tried again.
+    const waits = epoch !== undefined ? inBarrier || keepsLater : sameRun && keepsLater
+    const kept = !waits || keep({ event, bytes, eventIndex })
     report(refused ?? describe(event, eventIndex, "dropped", kept ? null : "event_too_large"))
   }
 
@@ -1348,7 +1356,8 @@ function createReplayer(
           surfaceId = resyncSurfaceId
           outcome = inBarrier ? "dropped" : "resync_required"
           if (!inBarrier) setBarrier(reason, false)
-          else pendingResyncReason ??= reason
+          pendingResyncReason ??= reason
+          canClose = false // a gap that closes does not bring this event back
         }
         report({
           surfaceId, eventType: null, outcome, revision: state?.revision ?? null, changedNodes: 0,
@@ -1370,7 +1379,7 @@ function createReplayer(
         return
       }
 
-      if (policy === "drop-stale" && state !== undefined && isStaleForState(state, event)) {
+      if (policy === "drop-stale" && state !== undefined && event.data.epoch === state.epoch && isStaleForState(state, event)) {
         report(describe(event, eventIndex, "dropped", "stale_revision", "stale_revision"))
         return
       }

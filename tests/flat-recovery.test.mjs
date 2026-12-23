@@ -195,6 +195,20 @@ test("G2: apply, strict and drop-stale refuse an event of another run", () => {
   assert.equal(history.size, 2)
 })
 
+test("G2: drop-stale drops old events of its own run only", () => {
+  const base = [first("a"), step(0, "a"), step(1, "a")]
+  const refused = (event, code) => assert.throws(() => replay([...base, event], { conflictPolicy: "drop-stale" }), { code })
+  for (const epoch of [undefined, "b"]) {
+    refused(step(0, epoch), "stale_revision")
+    refused(completed("job", 1, epoch), "stale_revision")
+    refused(first(epoch), "invalid_start")
+  }
+  // Also the other way: a surface without a name gets a named event.
+  assert.throws(() => replay([first(), step(0), step(0, "a")], { conflictPolicy: "drop-stale" }), { code: "stale_revision" })
+  const own = replay([...base, step(0, "a"), completed("job", 1, "a"), first("a")], { conflictPolicy: "drop-stale" })
+  assert.equal(own.final.revision, 2)
+})
+
 test("G2: the parser accepts an epoch on each event and stays strict about the rest", () => {
   for (const event of [first("a"), step(0, "a"), completed("job", 0, "a"), failed("job", 0, "a")]) {
     assert.deepEqual(parseSurfaceEvent(event), event)
@@ -339,6 +353,46 @@ test("G5: a waiting event that cannot apply keeps the last good state and its re
   assert.deepEqual(recovered.checkpoint, healthy)
 })
 
+test("G5: an event that is lost for good keeps the barrier when the gap closes", () => {
+  const huge = update("job", 2, [put("p", "x".repeat(2000))])
+  const badStart = start("job", [{ id: "bad", type: "chart" }], 5)
+  for (const epoch of [undefined, "a"]) {
+    const named = (event) => (epoch ? { ...event, data: { ...event.data, epoch } } : event)
+    for (const [lost, category, reason] of [
+      [{ corrupted: true }, "invalid_event", "revision_gap"],
+      [named(huge), "event_too_large", "revision_gap"],
+      [named(badStart), "invalid_item", "invalid_item"],
+    ]) {
+      const events = [first(epoch), step(1, epoch), lost, step(0, epoch)]
+      const result = resync(events, { maxBytes: 512 })
+      assert.equal(result.seen[2][2], category)
+      assert.deepEqual(result.seen.at(-1), [3, "dropped", null, null])
+      assert.equal(result.revision, 0)
+      assert.deepEqual(result.checkpoint, { resyncRequired: true, resyncReason: reason })
+      // The snapshot ends it. Everything that still waits, from before and after the loss, applies.
+      const healed = resync([...events, step(4, epoch), step(3, epoch), first(epoch, 3)], { maxBytes: 512 })
+      assert.equal(healed.revision, 5)
+      assert.equal(healed.checkpoint.resyncRequired, false)
+    }
+  }
+})
+
+test("G5: a start after a waiting failure recovers from it, as it does without a gap", () => {
+  for (const epoch of [undefined, "a"]) {
+    const straight = resync([first(epoch), step(0, epoch), failed("job", 1, epoch), first(epoch, 1)])
+    const gap = resync([first(epoch), failed("job", 1, epoch), first(epoch, 1)])
+    for (const result of [straight, gap]) {
+      assert.equal(result.final.status, "streaming")
+      assert.equal(result.revision, 1)
+      assert.deepEqual(result.checkpoint, healthy)
+    }
+  }
+  // A completion still holds, and so does the failure of a run that starts late.
+  assert.equal(resync([first(), completed("job", 1), first(undefined, 1)]).final.status, "completed")
+  assert.equal(resync([first("a"), failed("job", 0, "b"), first("b")]).final.status, "failed")
+  assert.equal(resync([failed("job", 0), first()]).final.status, "failed")
+})
+
 test("G5: a barrier from an earlier call still waits for a start", () => {
   const part = resync([first(), step(2)])
   const rest = resync([step(0), step(1)], { initialState: part.final, checkpoint: part.checkpoint })
@@ -469,6 +523,52 @@ test("G5: after a loss a snapshot closes the gap in 500 random streams", () => {
     assert.deepEqual(finals(healed), finals(expected), `stream ${n}`)
   }
   assert.ok(gaps > 250, String(gaps))
+})
+
+test("G5: a healthy checkpoint is true in 3,000 random streams with every kind of fault", () => {
+  const next = random(20261223), pick = (n) => Math.floor(next() * n)
+  const seen = { healthy: 0, barrier: 0, unreadable: 0, badStart: 0, snapshots: 0 }
+  for (let n = 0; n < 3000; n += 1) {
+    const epoch = n % 3 ? "a" : undefined, count = 3 + pick(10)
+    // Revision r always shows r, so each state can be checked alone.
+    let events = [first(epoch), ...Array.from({ length: count }, (_, i) => step(i, epoch)), completed("job", count, epoch)]
+    events = events.flatMap((event, i) => {
+      const fault = i === 0 ? 1 : next()
+      if (fault < 0.08) return []
+      if (fault < 0.14) return [{ unreadable: i }]
+      if (fault < 0.18) return [update("job", i, [put("p", "x".repeat(2000))], epoch)]
+      if (fault < 0.24) return [event, start("job", [{ id: "bad", type: "chart" }], pick(count + 1), epoch)]
+      if (fault < 0.36) return [event, first(epoch, pick(count + 1))]
+      return fault < 0.44 ? [event, event] : [event]
+    })
+    events = [events[0], ...shuffle(events.slice(1), next)]
+    const { final, checkpoint, seen: log } = resync(events, { allowRevisionReset: false, maxBytes: 1024 })
+    const message = `stream ${n}: ${JSON.stringify({ events, log, final, checkpoint })}`
+
+    assert.equal(final.items[0].text, `${epoch ?? ""}${final.revision}`, message)
+    if (final.status === "completed") assert.equal(final.revision, count, message)
+    // An event that nobody can read is lost until the next snapshot.
+    const applied = new Map(), lastLoss = { at: -1 }
+    log.forEach(([index, outcome, category], at) => {
+      const event = events[index]
+      const isStart = event.type === "surface.started"
+      if (isStart && (outcome === "resynced" || outcome === "applied")) { lastLoss.at = -1; seen.snapshots += 1 }
+      if (category === "invalid_event" || category === "event_too_large") { lastLoss.at = at; seen.unreadable += 1 }
+      if (category === "invalid_item") { lastLoss.at = at; seen.badStart += 1 }
+      applied.set(index, outcome)
+    })
+    if (lastLoss.at >= 0) assert.equal(checkpoint.resyncRequired, true, message)
+    if (checkpoint.resyncRequired) { seen.barrier += 1; continue }
+    seen.healthy += 1
+    // A healthy named run has everything that arrived. Without a name, a snapshot after a loss
+    // may be a new branch, so what was dropped before it stays out.
+    if (epoch === undefined) continue
+    for (const event of events) {
+      if (event.type === "surface.updated" && JSON.stringify(event).length < 1024) assert.ok(event.data.nextRevision <= final.revision, message)
+      if (event.type === "surface.completed") assert.equal(final.status, "completed", message)
+    }
+  }
+  for (const [name, times] of Object.entries(seen)) assert.ok(times > 300, `${name}: ${times}`)
 })
 
 // ---------------------------------------------------------------------------

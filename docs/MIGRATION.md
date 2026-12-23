@@ -109,7 +109,7 @@ What `conflictPolicy: "resync"` does with a `surface.started` for a surface that
 
 - An update or a terminal event of a retired epoch is dropped. One of an unknown epoch opens a gap and waits for its start.
 - An event without an epoch does not belong to a run that has one. If it is not older than the surface, it opens a gap, so a producer that forgets the field is visible.
-- `apply`, `"strict"` and `"drop-stale"` do not change runs. An update of another epoch throws `stale_revision`.
+- `apply`, `"strict"` and `"drop-stale"` do not change runs. An update of another epoch, or one without an epoch for a surface that has one, throws `stale_revision`. `"drop-stale"` drops only old events of the same run.
 - An epoch has no order. A run that this consumer never saw cannot be known as old.
 - `checkpoint.retiredEpochs` holds the last 16 names. Store it with the rest of the checkpoint.
 
@@ -129,10 +129,11 @@ if (checkpoint.resyncRequired) requestSnapshot(final.id, final.revision)
 An event that arrives too early waits. When the missing one arrives, all of them apply in order. The event that closes the gap reports `resynced` with `revision_gap`, and the ones that waited report `applied` with their own `eventIndex`.
 
 - For each surface, 64 events or 4 MiB can wait. An event that does not fit is `dropped` with the category `event_too_large`, and `resyncRequired` stays true until its revision has passed.
-- A snapshot drops waiting events that it already contains, and those of other runs. It applies the rest.
+- A snapshot drops waiting events that it already contains, and those of other runs. It applies the rest. A `surface.failed` that waits at the revision of the snapshot is dropped too: the snapshot recovers from it.
 - If a waiting event cannot apply, the surface stays at the last good revision. Then only a snapshot helps.
 - Events wait only inside one `replay` call. A gap that you carry over with `checkpoint` needs a snapshot, as before.
-- An event that cannot be parsed opens a barrier that only a snapshot ends, as before.
+- An event that cannot be parsed, or is over `maxBytes`, opens a barrier that only a snapshot ends, as before. This also holds while a gap is open: the late event does not close it then. The same is true for a `surface.started` that cannot apply.
+- Behind such a barrier, events with an epoch wait for the snapshot. Without an epoch they are dropped, as before, unless a gap was open first. The producer may go on from the snapshot with other content, and nothing on the wire tells.
 
 ## One stream, several surfaces: `replaySurfaces`
 
