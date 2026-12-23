@@ -588,7 +588,7 @@ function transact<N extends SurfaceNode>(
   const count = patches.length
   if (!Number.isSafeInteger(count) || count < 0) return "invalid_input"
   if (count > o.maxPatches) return "max_patches"
-  const { root, immutable } = store, val = !!o.validateNode
+  const { root, immutable } = store, val = !!o.validateNode, same: string[] = []
   let ov: Overlay<N> | undefined
 
   for (let i = 0; i < count; i++) {
@@ -603,7 +603,7 @@ function transact<N extends SurfaceNode>(
       if (!t) return "unknown_node"
       const u = editProps(p as SetPatch<N> | AppendPatch, t.node as Record<string, unknown>, immutable)
       if (typeof u === "string") return u
-      if (deepEqual(t.node, u, true)) continue
+      if (deepEqual(t.node, u, true)) { if (val) same.push(id); continue }
       const n = u as N, pid = t.parent, pos = tx.loc(pid, t)
       if (immutable || val) seal(n)
       tx.set(id, { node: n, parent: pid, index: pos, depth: tx.depth(id) }); tx.hit.add(id)
@@ -725,7 +725,12 @@ function transact<N extends SurfaceNode>(
     }
   }
 
-  if (!ov || !ov.lists.size) return { changedEntries: 0, changedNodes: 0, changes: EMPTY_CHANGES, kind: 0 }
+  // An operation that changes nothing asks the host too, like a replacement by an equal node: about the node and its ancestors.
+  const refusesSame = () => same.some((id) => {
+    for (let e = ov!.get(id); e; e = e.parent === root.id ? null : ov!.get(e.parent)) if (!accepted(e.node, o)) return true
+    return false
+  })
+  if (!ov || !ov.lists.size) return refusesSame() ? "validation_failed" : { changedEntries: 0, changedNodes: 0, changes: EMPTY_CHANGES, kind: 0 }
   const tx = ov, reb: string[] = [], seen = new Set<string>()
   for (const id of tx.lists.keys()) for (let c: string | undefined = id; c && c !== root.id && !seen.has(c); ) {
     const e = tx.get(c); if (!e) break; seen.add(c); reb.push(c); c = e.parent
@@ -741,6 +746,7 @@ function transact<N extends SurfaceNode>(
   const ro = tx.lists.get(root.id)
   if (ro) { nextRoot = { ...root, children: ro.list }; if (immutable) { Object.freeze(ro.list); Object.freeze(nextRoot) } }
   if (val) for (const e of tx.ch.values()) if (e && !accepted(e.node, o)) return "validation_failed"
+  if (refusesSame()) return "validation_failed"
 
   let rem: string[] | undefined, upd: string[] | undefined, plan: [number, string[], boolean][] | undefined
   if (track) {

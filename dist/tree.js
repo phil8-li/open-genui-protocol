@@ -748,7 +748,7 @@ function transact(store, patches, o, track) {
         return "invalid_input";
     if (count > o.maxPatches)
         return "max_patches";
-    const { root, immutable } = store, val = !!o.validateNode;
+    const { root, immutable } = store, val = !!o.validateNode, same = [];
     let ov;
     for (let i = 0; i < count; i++) {
         const p = patches[i];
@@ -766,8 +766,11 @@ function transact(store, patches, o, track) {
             const u = editProps(p, t.node, immutable);
             if (typeof u === "string")
                 return u;
-            if (deepEqual(t.node, u, true))
+            if (deepEqual(t.node, u, true)) {
+                if (val)
+                    same.push(id);
                 continue;
+            }
             const n = u, pid = t.parent, pos = tx.loc(pid, t);
             if (immutable || val)
                 seal(n);
@@ -940,8 +943,14 @@ function transact(store, patches, o, track) {
             }
         }
     }
+    const refusesSame = () => same.some((id) => {
+        for (let e = ov.get(id); e; e = e.parent === root.id ? null : ov.get(e.parent))
+            if (!accepted(e.node, o))
+                return true;
+        return false;
+    });
     if (!ov || !ov.lists.size)
-        return { changedEntries: 0, changedNodes: 0, changes: EMPTY_CHANGES, kind: 0 };
+        return refusesSame() ? "validation_failed" : { changedEntries: 0, changedNodes: 0, changes: EMPTY_CHANGES, kind: 0 };
     const tx = ov, reb = [], seen = new Set();
     for (const id of tx.lists.keys())
         for (let c = id; c && c !== root.id && !seen.has(c);) {
@@ -974,6 +983,8 @@ function transact(store, patches, o, track) {
         for (const e of tx.ch.values())
             if (e && !accepted(e.node, o))
                 return "validation_failed";
+    if (refusesSame())
+        return "validation_failed";
     let rem, upd, plan;
     if (track) {
         if (tx.hasRem)

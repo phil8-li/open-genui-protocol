@@ -681,3 +681,22 @@ test("reentrant getter touching another session does not corrupt leaf fast-path 
   assert.ok(s.reset({ id: "r", children: [group("g", "T", leaf("a", "x"))] }))
   assert.equal("tone" in s.getNode("a"), false)
 })
+
+test("an operation that changes nothing asks validateNode, like a replacement by an equal node", () => {
+  const root = () => ({ id: "r", children: [group("g", "T", leaf("a", "t")), leaf("b", "u")] }), equal = {
+    "replace": [{ op: "replace", nodeId: "a", node: leaf("a", "t") }], "set": [{ op: "set", nodeId: "a", props: { text: "t" } }], "append": [{ op: "append", nodeId: "a", text: "" }],
+    "set beside a change": [{ op: "set", nodeId: "a", props: { text: "t" } }, { op: "set", nodeId: "b", props: { text: "new" } }], "set of a group": [{ op: "set", nodeId: "g", props: { title: "T" } }],
+  }
+  for (const [name, patch] of Object.entries(equal)) for (const refused of ["a", "g"]) {
+    let allowed = true
+    const session = createTreeSession(root(), { validateNode: (node) => allowed || node.id !== refused }), before = session.snapshot()
+    assert.ok(session.apply(patch), name)
+    const now = session.snapshot()
+    allowed = false
+    if (name === "set of a group" && refused === "a") continue // only the node and what is above it
+    assert.equal(session.apply(patch), null, `${name}, ${refused}`)
+    assert.deepEqual([session.stats().lastRejectionCategory, session.snapshot() === now], ["validation_failed", true])
+    if (name !== "set beside a change") assert.equal(now, before)
+    assert.equal(patchTree(root(), patch, { validateNode: (node) => node.id !== refused }), null)
+  }
+})
