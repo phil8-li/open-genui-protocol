@@ -1244,8 +1244,24 @@ export function mountSurface(
     return { id: node.id, type: node.type, instance, lastNode: node, listeners: bucket, syncRow }
   }
 
-  function disposeManaged(m: ManagedNode, detach: boolean): void {
+  function disposeManaged(m: ManagedNode, detach: boolean, view?: SurfaceView): void {
     deferredMoves.delete(m.id)
+    if (m.instance.slot) {
+      const stack: HTMLElement[] = [m.instance.slot]
+      while (stack.length > 0) {
+        const cur = stack.pop()!
+        for (let i = cur.children.length - 1; i >= 0; i--) {
+          const ch = cur.children[i] as HTMLElement
+          const cid = ch.getAttribute("data-node-id")
+          if (cid && cid !== m.id && (!view || !view.getNode(cid))) {
+            const cm = instances.get(cid)
+            if (cm) disposeManaged(cm, false, view)
+          } else if (ch.children.length > 0) {
+            stack.push(ch)
+          }
+        }
+      }
+    }
     if (detach) m.instance.element.parentNode?.removeChild(m.instance.element)
     try { m.instance.dispose?.() } catch (err) { reportError(err, m.id) }
     clearListen(m.listeners)
@@ -1420,7 +1436,7 @@ export function mountSurface(
     for (const id of change.removed) {
       if (view.getNode(id)) continue
       const m = instances.get(id)
-      if (m) disposeManaged(m, true)
+      if (m) disposeManaged(m, true, view)
     }
 
     for (const id of change.placed) {

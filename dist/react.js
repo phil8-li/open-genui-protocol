@@ -54,9 +54,16 @@ function ensureSubscribed(session, surfaceId, store) {
                 emitSet(store.nodeListeners.get(change.updated[i]));
             }
         }
-        if (change.placed.length > 0) {
-            for (let i = 0; i < change.placed.length; i++) {
-                emitSet(store.nodeListeners.get(change.placed[i]));
+        if (change.placed.length > 0 && store.nodeListeners.size > 0) {
+            const stack = [...change.placed];
+            while (stack.length > 0) {
+                const id = stack.pop();
+                emitSet(store.nodeListeners.get(id));
+                const kids = view?.getChildIds(id);
+                if (kids && kids.length > 0) {
+                    for (let i = 0; i < kids.length; i++)
+                        stack.push(kids[i]);
+                }
             }
         }
         if (change.removed.length > 0) {

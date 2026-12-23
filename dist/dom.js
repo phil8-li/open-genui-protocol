@@ -1170,8 +1170,26 @@ export function mountSurface(root, session, surfaceId, options = {}) {
         created += 1;
         return { id: node.id, type: node.type, instance, lastNode: node, listeners: bucket, syncRow };
     }
-    function disposeManaged(m, detach) {
+    function disposeManaged(m, detach, view) {
         deferredMoves.delete(m.id);
+        if (m.instance.slot) {
+            const stack = [m.instance.slot];
+            while (stack.length > 0) {
+                const cur = stack.pop();
+                for (let i = cur.children.length - 1; i >= 0; i--) {
+                    const ch = cur.children[i];
+                    const cid = ch.getAttribute("data-node-id");
+                    if (cid && cid !== m.id && (!view || !view.getNode(cid))) {
+                        const cm = instances.get(cid);
+                        if (cm)
+                            disposeManaged(cm, false, view);
+                    }
+                    else if (ch.children.length > 0) {
+                        stack.push(ch);
+                    }
+                }
+            }
+        }
         if (detach)
             m.instance.element.parentNode?.removeChild(m.instance.element);
         try {
@@ -1362,7 +1380,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                 continue;
             const m = instances.get(id);
             if (m)
-                disposeManaged(m, true);
+                disposeManaged(m, true, view);
         }
         for (const id of change.placed) {
             const m = ensureSubtree(id, view, true);
