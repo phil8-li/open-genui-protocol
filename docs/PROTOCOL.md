@@ -32,7 +32,7 @@ Each message is one JSON object. A protocol 1 event is a valid protocol 2 event.
     "patch": [{ "op": "data", "path": "/total", "value": 118 }, { "op": "set", "nodeId": "ok", "props": { "tone": "primary" } }] } }
 { "type": "surface.completed", "data": { "surfaceId": "trip", "epoch": "run-7", "revision": 1 } }
 { "type": "surface.failed", "data": { "surfaceId": "trip", "epoch": "run-7", "revision": 1, "error": { "code": "http.503", "message": "The service is down." } } }
-{ "v": 2, "type": "surface.action", "data": { "surfaceId": "trip", "actionId": "a_…", "status": "succeeded", "message": "Booked" } }
+{ "v": 2, "type": "surface.action", "data": { "surfaceId": "trip", "actionId": "a_f0fbe523d01d348225942481790f5d46", "status": "succeeded", "message": "Booked" } }
 ```
 
 - Ids of surfaces, nodes, epochs and actions have 1 to 128 letters, digits, `-`, `_` or `:`. The first character is not `:`.
@@ -71,6 +71,31 @@ Streamed text is cheap: `append` sends only the new characters.
 - Other keys beside `$bind` or `$input` are skipped. An object with `$bind` and other keys is a binding only when `$bind` starts with `/`; else it is ordinary content.
 
 There are no expressions, no functions, no patterns and no HTML.
+
+### Components
+
+A component says what the interface means. The renderer decides how it looks. `coreCatalog` has these 13. **Bold** properties are required.
+
+| Component | Properties | The user controls |
+| --- | --- | --- |
+| `group` | `title`, `layout` (`stack`, `row`, `grid`), `columns` (1 to 12), `gap` (`none`, `small`, `medium`, `large`), `role` (`group`, `form`, `list`, `region`), `scroll`. Takes children. | |
+| `heading` | **`text`**, `level` (1 to 6) | |
+| `text` | **`text`**, `tone` (`neutral`, `positive`, `negative`, `warning`) | |
+| `notice` | **`text`**, `tone` (`info`, `success`, `warning`, `error`) | |
+| `button` | **`text`**, `action`, `tone` (`neutral`, `primary`, `danger`), `disabled`, `liveAction` | |
+| `field` | **`label`**, `value`, `kind` (`text`, `multiline`, `number`, `email`, `url`, `date`, `password`), `options` (each with **`value`**, **`label`**, `disabled`), `placeholder`, `required`, `disabled`, `error`, `min`, `max`, `maxLength`, `action` | `value` |
+| `checkbox` | **`label`**, `checked`, `required`, `disabled`, `error`, `action` | `checked` |
+| `disclosure` | **`label`**, `open`. Takes children. | `open` |
+| `progress` | **`label`**, `value` (0 to 1), `status` (`waiting`, `running`, `done`, `failed`), `detail` | |
+| `table` | **`label`**, **`columns`** (each with **`key`**, **`label`**, `align`: `start` or `end`), `selectable`, `selected` (a row id), `action`. Takes `row` children. | `selected` |
+| `row` | **`cells`**: an object with a value for each column key | |
+| `chart` | **`label`**, **`series`** (each with **`name`** and **`values`**, a list of numbers), `kind` (`bar`, `line`), `points` (labels), `summary`, `selected` (a point index as text), `action` | `selected` |
+| `asset` | **`label`**, **`uri`**, **`mediaType`**, `bytes`, `digest`. The file itself never enters an event. | |
+
+Every component also accepts `hidden`, `busy`, `description`, `live` (`off`, `polite`, `assertive`), `transition` (`none`, `fade`, `slide`, `morph`), `requires` and `fallback`.
+An `action` is `{ "name", "args", "key", "repeat" }`, and only `name` is required. A `button` runs its action on a press. A `field`, `checkbox`, `table` or `chart` with an `action` runs it on each change.
+
+Your own catalog can add components: [an example](API.md#catalog).
 
 ## Compatibility
 

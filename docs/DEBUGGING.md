@@ -51,7 +51,7 @@ import { replayInto } from "@phil8-li/open-genui-protocol/inspect"
 const results = replayInto(session, recording, { until: 5 })
 ```
 
-`replayInto` calls `session.receive()` only. It never calls `act()` or `setInput()`, so replaying a recording never triggers side effects or mutates host services.
+`replayInto` calls `session.receive()` only. It never calls `act()` or `setInput()`, so a replay never runs an action. A gap in the recording still calls `onSnapshotNeeded`, so leave that option out of the session that you replay into.
 
 ## Inspecting Traces
 
@@ -63,16 +63,15 @@ import { createInspector } from "@phil8-li/open-genui-protocol/inspect"
 const inspector = createInspector({ limit: 500 })
 const session = createSurfaceSession({ onTrace: (entry) => inspector.onTrace(entry) })
 
-const rejected = inspector.entries({ surfaceId: "checkout", kind: "event" })
-for (const entry of rejected) {
-  console.log(entry.code, inspector.explain(entry))
+for (const entry of inspector.entries({ surfaceId: "checkout", kind: "event" })) {
+  console.log(entry.outcome, inspector.explain(entry))
 }
 console.log(inspector.counts())
 ```
 
 - `entries({ surfaceId?, kind? })` returns retained trace entries in chronological order.
 - `counts()` returns running totals keyed by `${kind}:${outcome}` since the last `clear()`.
-- `explain(entry)` returns one plain sentence naming the cause and repair action for every `SurfaceCode`.
+- `explain(entry)` returns a short cause and repair for every `SurfaceCode`. [All codes](TROUBLESHOOTING.md#codes-of-receive)
 
 ## Plain-Text Surface Outlines
 
@@ -86,7 +85,7 @@ console.log(outline(session.surface("checkout")))
 
 ## Local Browser Inspector
 
-Open `inspector.html` from a local static server after running `npm run build`. It loads the nine built-in fixtures from `fixtures/interfaces.mjs` or accepts a pasted `open-genui-recording` JSON object, lets you step backward and forward with a range slider, and displays the mounted DOM surface, its `outline()`, and explained trace entries without making any network requests.
+Run `node site/serve.mjs` in a clone and open `inspector.html` below the printed address. It loads the nine built-in fixtures from `fixtures/interfaces.mjs` or accepts a pasted `open-genui-recording` JSON object, lets you step backward and forward with a range slider, and displays the mounted DOM surface, its `outline()`, and explained trace entries without making any network requests.
 
 ## Debugging `./tree` Sessions
 

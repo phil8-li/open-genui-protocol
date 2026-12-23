@@ -64,7 +64,7 @@ Return `slot` on `DomInstance` if the component accepts child nodes. Use `ctx.id
 
 ### Example stylesheet
 
-The package ships no stylesheet. The renderer emits semantic native elements and data attributes (`data-layout`, `data-gap`, `data-scroll`, `data-tone`, `data-align`, `--genui-columns`). Below is a 40-line starting stylesheet:
+The package ships no stylesheet. The renderer emits semantic native elements and data attributes (`data-layout`, `data-gap`, `data-scroll`, `data-tone`, `data-align`, `--genui-columns`). Start from this one:
 
 ```css
 :root { --bg: #fafafc; --surface: #fff; --text: #111318; --text-2: #525866; --accent: #5b21b6; --accent-on: #fff; --alert: #ac2337; --line: rgba(17, 19, 24, 0.16); }
@@ -124,6 +124,7 @@ The adapter keeps one session subscription per `(session, surfaceId)` in a `Weak
 
 ```tsx
 import { Surface, type SurfaceComponentProps } from "@phil8-li/open-genui-protocol/react"
+import type { SurfaceSession } from "@phil8-li/open-genui-protocol/surface"
 
 const components = {
   group: ({ children }: SurfaceComponentProps) => <section>{children}</section>,
@@ -164,7 +165,4 @@ export function Panel({ session }: { session: SurfaceSession }) {
 | `asset` (`image/*`, `audio/*`, other) | Host-resolved URL only: `AsyncImage`, `AVPlayer` controls, or `Link`; label `Text` when unresolved | Host-resolved URL only: `UIImageView`, `AVPlayerViewController`, or `SFSafariViewController` link; `UILabel` when unresolved | Host-resolved URL only: image loader composable, media controller, or external link action; `Text(label)` when unresolved | Host-resolved URL only: `ImageView`, `MediaController`, or `Intent.ACTION_VIEW` link; `TextView` when unresolved |
 | Common states (`hidden`, `busy`, `conflict`, `missing`, `failed`) | Hide node when `hidden`; overlay `ProgressView` on `busy`; inline conflict bar ("Keep mine" / "Use updated"); root `missing` shows fallback only; `failed` shows alert banner keeping content | `isHidden`; activity indicator; inline conflict bar; root `missing` swaps to fallback view; `failed` appends alert banner keeping content | Omit or `visibility` hide; progress indicator + `semantics { contentDescription }`; inline conflict row; `missing` renders fallback only; `failed` shows banner keeping content | `View.GONE`; `ProgressBar`; inline conflict bar; `missing` renders fallback only; `failed` adds alert banner keeping content |
 
-## Verification scope and limits
-
-- **Verified:** Headless Chromium (input retention with and without `Element.prototype.moveBefore`, CDP IME composition, 5,000-event DOM parity, 1,000 mount/dispose cycles, 10k-node mount and 256-row batch timings, React 19 single-component leaf updates, keyboard Tab traversal, label and `aria-describedby` wiring, and 1440px / 390px visual captures); Node 22, 24, and 26 unit and packed-tarball consumer checks (with and without React).
-- **Not verified:** Safari/WebKit, Firefox/Gecko, OS system IMEs, live screen readers (VoiceOver, NVDA, JAWS, TalkBack), and the native SwiftUI, UIKit, Jetpack Compose, and Android Views mappings above.
+The browsers, frameworks and assistive technology that were tested, and those that were not, are in [COMPATIBILITY.md](COMPATIBILITY.md).

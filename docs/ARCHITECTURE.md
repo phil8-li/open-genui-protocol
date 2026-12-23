@@ -1,17 +1,85 @@
 # Architecture
 
-## Source of truth
+## Data flow
 
-Start in src/events.ts, src/tree.ts, src/index.ts.
+```text
+ host transport                                   host service
+      | JSON text or object                             ^ ActionRequest, with an id
+      v                                                 |
+ ./surface  receive -> reader -> order -> store         | onAction
+            protocol.ts          surface.ts live-tree.ts|
+                                    |                   |
+            user values, action list, checkpoint -------+
+                                    | SurfaceChange: ids that were placed, removed, updated
+                    +---------------+----------------+
+                    v               v                v
+                 ./dom           ./react      your own renderer
+                    | setInput, act |
+                    +------> SurfaceView
 
-The /events entry validates envelopes without loading a renderer, verifying strict own-property descriptors (including array `length`) and memoizing primitive-only DAG containers while bounding expanded parse bytes. The /tree entry detaches data once per writable call or once per immutable sequence (rejecting shared-memory payloads), indexes typed nodes by ID with parent ID, child position and depth via bounded indexed traversal, and path-copies ancestors using fast indexed array copies plus an allocation-lean single-leaf fast path. A batch overlay holds changed entries and tombstones until final schema checks pass; for a single splice without a validator, sibling positions are adjusted directly at commit. Capacity is an admission limit on each operation, not a net batch limit; at capacity remove before inserting. A failed batch never mutates the live index or root and preserves the immutable index cache on rollback. Consecutive writable `patchTree` calls without a schema hook can recycle empty index slots — every node is detached and validated afresh, each position is recomputed, obsolete IDs are pruned, and no payload references remain in those slots. `TreeSession` exposes structured observability (`lastChangedNodes`, `lastRejectionCategory`, `lastResyncReason`) and `subscribe()`/`unsubscribe()` notifications. The default entry (`.`) provides flat-surface reduction with optional `immutable` snapshots, focus-anchored minimal-move DOM reconciliation (with Shadow DOM and IME composition guards), selectable field options, explicit revision conflict replay policies (`strict`, `drop-stale`, `resync`) with resumable `ReplayCheckpoint`, and `createSurfaceObserver()` metrics.
+ ./inspect   recorder beside the transport, inspector behind onTrace
 
-## Consumer boundary
+ protocol 1:  ./events parser -> . apply or replay -> State -> renderKeyed or renderText
+ ./tree    :  your operations -> immutable snapshot of your own node types
+```
 
-The host validates node schemas and size before tree operations, scopes drafts, and authorizes actions. Model output cannot authorize an action. Revisions guard state transitions, not side effects. A host can pass one `actionKeys` set per session to `renderKeyed` to claim each surface/button pair before invoking a callback. Retain it across replay and disposal, discard it with the session, and use durable idempotency and authorization at the service boundary.
+- `src/protocol.ts` turns untrusted input into one frozen event, or a refusal.
+- `src/live-tree.ts` is the store of one surface. It changes in place and writes an undo log, so a refused event restores everything. It gives a frozen snapshot only when somebody asks.
+- `src/components.ts` checks properties against the catalog, follows bindings, and turns unknown content into known content.
+- `src/actions.ts` makes action ids and holds the list of sent actions.
+- `src/surface.ts` joins them: order of events, user values, actions, checkpoint.
+- `src/dom.ts` and `src/react.ts` read a `SurfaceView` and never import the session at run time.
+- `src/index.ts` is protocol 1. `src/tree.ts` is the tree of your own types. Neither uses the session.
+
+## Who owns what
+
+| The library owns | The host owns |
+| --- | --- |
+| Validation, limits, order, atomic updates | The connection, reconnecting, and a limit on bytes before the text is in memory |
+| The user's values while the session lives | Where a checkpoint is stored, and its protection |
+| Action ids, states, and one request at a time | Permission for each action, and removal of duplicates by id in the service |
+| Elements inside the root of a mount | The root, the styles, the URL that an asset may load |
+| Snapshot requests | The answer from the producer |
+
+A crash loses what was after the last stored checkpoint. An action that was `pending` comes back as `unknown`, never as sent again.
+
+## Invariants
+
+Each one has a test. A change that breaks one is a defect, also when all other tests pass.
+
+1. An event commits whole or changes nothing. A listener never sees a part of it.
+2. The final state depends on the set of events and not on their order, as long as each gap closes inside the buffer. The starts of two runs must arrive in order.
+3. An event of an older revision or an ended epoch never changes anything.
+4. A node stays the same object until its own content changes. A container stays the same when only something inside it changes.
+5. No producer event deletes or replaces a user value, unless an action delivered that value and succeeded. It can mark a conflict or a problem.
+6. An action runs only from `act` or `retryAction`. `receive`, `restore`, `replayInto` and a mount never call `onAction`.
+7. An action id is sent again only after `failed` or `rejected`, by `retryAction`, or with `resend: "same-id"` after an unknown result.
+8. A degraded node offers no action and no input.
+9. No function, HTML, regular expression or expression of a producer runs, and no URL loads without the host.
+10. Every buffer has a bound. When it is full the result says so, and what was accepted stays.
+11. A trace has ids, codes, revisions and counts. It never has a property, a user value or an argument.
+12. Two surfaces share no state.
+
+## Two trees, two contracts
+
+`./tree` returns a plain frozen array of children in each snapshot, and it runs `validateNode` of the host inside a batch. So it needs an overlay that keeps the old tree readable, and each commit copies the child list of a changed container.
+`./surface` runs no host code inside a transaction and returns ids. So its store can change in place, and the cost follows the change and not the width of the list. One store for both was rejected for these reasons.
+
+In a `./tree` batch, each touched parent gets one child list that the batch may change, and positions are corrected once at the end. Before 0.2.0 each operation corrected all later siblings.
+
+## Decisions
+
+| Decision | Rejected | Why |
+| --- | --- | --- |
+| Protocol 2 in new entries | A wider `apply` | The strict codes of protocol 1 are a tested contract, and a wider union breaks an exhaustive `switch` |
+| Operations by node id | JSON Patch for the tree | A numeric path means something else after a sibling moves |
+| The revision is the only barrier | A "resync" mode that drops events | It throws away valid events |
+| An optional `epoch` names a run | A stricter comparison of revisions | A restart at revision 0 is legal |
+| User values belong to the session | Values in the control | A control can go away and come back |
+| An action id is made from the content | A random id | It has to be the same after a reload |
+| A plain JSON catalog with a small checker | A schema library | Size, a dependency, and use from other languages |
+| `moveBefore` when the browser has it | Only `insertBefore` | `insertBefore` ends a composition and loses focus |
 
 ## Composition
 
-[Open Resumable Chat Stream](https://github.com/phil8-li/open-resumable-chat-stream) — Frame replay and surface revisions are independent ordering rules.
-
-Treat the exported contract as the integration point. Keep optional adapters separate from the core. A breaking change needs a migration example and a way to read existing data.
+[Open Resumable Chat Stream](https://github.com/phil8-li/open-resumable-chat-stream) resumes a stream of frames. Its frame numbers and the revisions of a surface are independent: resume the frames first, then pass each event to `receive`.

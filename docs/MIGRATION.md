@@ -1,7 +1,11 @@
-# Upgrade from 0.1.0
+# Migration
 
-This page covers the main entry (`.`) and `./events`. Every export, type, option and result of 0.1.0 stays. You can upgrade and change no line.
-What you get without a change is in the first table. The options after it are new and off by default.
+Every export, type and option of 0.1.0 stays, and so do its default policies. You can upgrade to 0.2.0 and change no line.
+
+- [What changes without a change in your code](#what-changes-without-a-change-in-your-code) and the new options of the main entry and `./events`, all off by default
+- [`./tree`](#the-tree-entry) and [the package](#the-package)
+- [Move to `./surface`](#move-to-surface)
+- [Go back](#go-back)
 
 ## What changes without a change in your code
 
@@ -87,10 +91,12 @@ In 0.1.0 a late copy of the first event could set a surface back to its start af
 
 ```js
 // Before
-{ type: "surface.started", data: { surfaceId: "job", revision: 0, root } }
+const before = { type: "surface.started", data: { surfaceId: "job", revision: 0, root } }
 // After: any new id for each run, and the same id on every event of the run
-{ type: "surface.started", data: { surfaceId: "job", epoch: "run-7", revision: 0, root } }
-{ type: "surface.updated", data: { surfaceId: "job", epoch: "run-7", baseRevision: 0, nextRevision: 1, patch } }
+const after = [
+  { type: "surface.started", data: { surfaceId: "job", epoch: "run-7", revision: 0, root } },
+  { type: "surface.updated", data: { surfaceId: "job", epoch: "run-7", baseRevision: 0, nextRevision: 1, patch } },
+]
 ```
 
 `epoch` follows the rules of an id: 1 to 128 letters, digits, `_`, `-` and `:`. `State` gets `epoch` when the event had one.
@@ -168,7 +174,7 @@ A failed request can still have reached your service. Give it an operation id, a
 
 ## What this entry still cannot do
 
-These need another contract. The `./surface` entry has it.
+These need another contract. The [`./surface`](PROTOCOL.md) entry has it.
 
 - Read a newer message in part. `apply` refuses an unknown component, property or operation.
 - Run a button while the surface streams, or update a surface after `surface.completed`.
@@ -176,7 +182,60 @@ These need another contract. The `./surface` entry has it.
 - Nest nodes, or show a table, a chart, a checkbox or a progress bar.
 - Append to a text. Each update sends the whole text.
 
+## The tree entry
+
+`createTreeSession` returns the same object with three more functions, and it accepts three more operations. Old calls give the same results.
+
+```js
+// Before: a new title needed the whole group again, and every child became a new object.
+session.apply([{ op: "replace", nodeId: "items", node: { ...group, title: "2 items" } }])
+// After: only the title. Every child stays the same object.
+session.apply([{ op: "set", nodeId: "items", props: { title: "2 items" } }])
+// Before: a reconnect needed a new session, and nothing stayed the same.
+// After: nodes that did not change stay the same objects.
+session.reset(snapshotFromServer)
+```
+
+A `replace` of a group now also keeps the nodes inside that did not change. `changes()` names the ids of the last commit.
+
+## The package
+
+- There are four new entries: `./surface`, `./dom`, `./react` and `./inspect`. Nothing loads them unless you import them.
+- `react` is an optional peer. A project without React installs and runs.
+- The `.js` files in `dist/` have no comments now. The comments are in the `.d.ts` files.
+- `sideEffects` is `false`, so a bundler can remove entries that you do not use.
+- The main entry is larger: 11.6 KB for `apply` and `renderKeyed` (minified, gzip), before 10.1 KB.
+
+## Move to `./surface`
+
+Move one surface at a time. Both entries can run in one page.
+
+1. Upgrade every consumer, and let it send `session.hello()` to the producer.
+2. Put `createSurfaceSession` and `mountSurface` where `apply` and `renderKeyed` were. The producer can go on with protocol 1: a session reads it.
+3. For a surface that is already on screen, [give its state and drafts to the session](PROTOCOL.md#checkpoint-upgrade-and-rollback).
+4. Replace `onSelect` by `onAction`. A protocol 1 button sends its own id as the name of the action. Your set of `actionKeys` is not needed any more.
+5. Send protocol 2 only to consumers that said hello.
+
+The elements differ: `./dom` has its own markup and its own `data-` attributes, so check your styles and tests.
+
 ## Go back
 
-Pin the version you had. Nothing in storage changes, except that a checkpoint can have `retiredEpochs` and a state can have `epoch`. Version 0.1.0 ignores both fields when you pass them to `replay`, but it
-drops `epoch` from the next state and refuses events that carry one. Let producers stop sending `epoch` first.
+Pin the commit that you had before. The package writes nothing by itself, so there is no data to convert. Check these first:
+
+- **A producer that sends `epoch` or protocol 2.** Stop that first. Version 0.1.0 refuses such events.
+- **Stored `State` and `ReplayCheckpoint`.** They stay usable. A state can have `epoch` and a checkpoint can have `retiredEpochs`. Version 0.1.0 ignores both fields when you pass them to `replay`, but it drops `epoch` from the next state.
+- **Surfaces in a session.** `toFlatState(view)` gives a state for the old entry, and `view.inputs()` gives the user's values. `omitted` names every node that the old entry cannot show. Actions with arguments have no form there.
+- **Stored session checkpoints.** Version 0.1.0 cannot read them. Keep the files. They work again after the next upgrade.
+
+```js
+const { state, omitted } = toFlatState(view)
+const drafts = new Map(view.inputs().filter(({ source }) => source === "user").map(({ nodeId, value }) => [nodeId, String(value)]))
+if (omitted.length === 0) renderKeyed(root, state, { drafts })
+```
+
+## From an early commit of 0.1.0
+
+The first commits, before `2cba968`, had items with a `text` only, and a parser that let unknown keys pass. If you come from there:
+
+- Read `item.type` before `item.text`. A `field` has a `label`: `item.type === "field" ? item.label : item.text`.
+- Move transport data, such as a sequence number or a trace id, out of the event. Unknown keys are refused in the envelope, in the root and in items.

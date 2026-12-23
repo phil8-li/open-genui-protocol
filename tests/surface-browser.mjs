@@ -76,6 +76,9 @@ export const { createRoot, hydrateRoot } = reactDomClient;
 const docsMd = readFileSync(join(rootDir, "docs/RENDERERS.md"), "utf8")
 const docsCssMatch = docsMd.match(/```css\n([\s\S]*?)```/)
 assert.ok(docsCssMatch, "Expected an example CSS block in docs/RENDERERS.md")
+const quickstart = readFileSync(join(rootDir, "README.md"), "utf8").match(/```html\n([\s\S]*?)```/)?.[1]
+assert.ok(quickstart, "Expected the quick start page in README.md")
+const INSTALLED = "/quickstart/node_modules/@phil8-li/open-genui-protocol/"
 const EXAMPLE_CSS = `${docsCssMatch[1]}\nbody { margin: 0; padding: 20px; background: var(--bg); }\nmain { max-width: 960px; margin: 0 auto; }\n`
 
 const server = createServer((req, res) => {
@@ -112,7 +115,12 @@ const server = createServer((req, res) => {
     res.writeHead(200, { ...headers, "Content-Type": "image/svg+xml" })
     return res.end('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="120" viewBox="0 0 320 120"><rect width="320" height="120" rx="10" fill="#ede9fe"/><circle cx="64" cy="60" r="28" fill="#5b21b6"/><text x="112" y="66" font-family="system-ui,sans-serif" font-size="18" fill="#111318">Sample Asset</text></svg>')
   }
-  const file = resolve(rootDir, "." + path)
+  if (path === "/quickstart/") {
+    res.writeHead(200, { ...headers, "Content-Type": "text/html; charset=utf-8" })
+    return res.end(quickstart)
+  }
+  // The quick start page finds this checkout where npm would install the package.
+  const file = resolve(rootDir, "." + (path.startsWith(INSTALLED) ? `/${path.slice(INSTALLED.length)}` : path))
   if (!file.startsWith(rootDir + sep) || !existsSync(file)) { res.writeHead(404); return res.end() }
   const ext = extname(file)
   const ct = /m?js$/.test(ext) ? "text/javascript; charset=utf-8" : ext === ".css" ? "text/css" : ext === ".html" ? "text/html; charset=utf-8" : "text/plain"
@@ -1019,6 +1027,23 @@ try {
     assert.deepEqual(outside, [], "The inspector asked another host")
     console.log(`inspector.html passed: ${interfaces.length} interfaces at every step, no request to another host`)
   }
+
+  // ------------------------------------------------------------------ 7. The quick start of the README, as printed
+  await page.clock.install()
+  await page.goto(`${baseUrl}/quickstart/`)
+  await page.getByLabel("Name").click()
+  await page.keyboard.type("Ada")
+  await page.evaluate(() => document.activeElement.setSelectionRange(1, 2))
+  const total = page.locator('[data-node-id="sum"]'), book = page.getByRole("button", { name: "Book" })
+  assert.equal(await total.textContent(), "$120")
+  assert.equal(await book.isDisabled(), true)
+  await page.clock.runFor(4_000)
+  assert.equal(await total.textContent(), "$118")
+  assert.deepEqual(await page.evaluate(() => { const { value, selectionStart, selectionEnd } = document.activeElement; return [value, selectionStart, selectionEnd] }), ["Ada", 1, 2])
+  await page.clock.runFor(4_000)
+  await book.click()
+  await page.getByText("Booked for Ada at $118").waitFor()
+  console.log("Quick start of the README passed: text and selection stay, the button works after the end")
 
   assert.deepEqual(errors, [], `Browser errors: ${errors.join("\n")}`)
   console.log(`surface-browser (${sessionMode}) passed cleanly.`)
