@@ -161,7 +161,7 @@ function detach<T extends { children?: readonly SurfaceNode[] }>(source: T, owne
 function admit<N extends SurfaceNode>(
   input: readonly N[], parent: string, offset: number, depth: number, rootId: string,
   options: ResolvedTreeOptions<N>, ownership: Ownership,
-  register: (entry: Entry<N>) => boolean,
+  register: (node: N, parent: string, index: number, depth: number) => boolean,
 ): N[] | null {
   // One frame per active sibling list, not per leaf in a wide tree.
   const result: N[] = []
@@ -184,7 +184,7 @@ function admit<N extends SurfaceNode>(
         depth: frame.depth + 1, output, count: children.length })
     }
     frame.output.push(copy)
-    if (!register({ node: copy, parent: frame.parent, index: frame.offset + i, depth: frame.depth })) return null
+    if (!register(copy, frame.parent, frame.offset + i, frame.depth)) return null
   }
   return result
 }
@@ -195,6 +195,11 @@ function seal(node: SurfaceNode) {
   Object.freeze(node)
 }
 
+// Only recycle allocation for a linear chain of writable outputs. Every slot
+// starts empty: no node or payload references, trusted IDs or saved validation.
+// A branch or a reentrant call cannot borrow the same workspace twice.
+const spareSlots = new WeakMap<object, Index<SurfaceNode | undefined>>()
+
 type Store<N extends SurfaceNode> = Ownership & { root: SurfaceTree<N>; index: Index<N> }
 function initialize<N extends SurfaceNode>(
   root: SurfaceTree<N>, options: ResolvedTreeOptions<N>, immutable: boolean,
@@ -203,15 +208,31 @@ function initialize<N extends SurfaceNode>(
   const ownership = { immutable }
   const copy = detach(root, ownership)
   if (!isValidRoot(copy) || copy.children.length > options.maxNodes) return null
-  const index: Index<N> = new Map()
-  const register = (entry: Entry<N>) => {
-    const before = index.size
-    if (before >= options.maxNodes) return false
-    index.set(entry.node.id, entry)
-    return index.size > before // duplicate: discard this entire private index
+  const spare = !immutable && !options.validateNode ? spareSlots.get(root) : undefined
+  if (spare) spareSlots.delete(root)
+  const slots: Index<SurfaceNode | undefined> = spare ?? new Map()
+  let size = 0
+  const register = (node: N, parent: string, index: number, depth: number) => {
+    if (size >= options.maxNodes) return false
+    const slot = slots.get(node.id)
+    if (slot) {
+      if (slot.node) return false // already seen in this admission
+      slot.node = node
+      slot.parent = parent
+      slot.index = index
+      slot.depth = depth
+    } else slots.set(node.id, { node, parent, index, depth })
+    size++
+    return true
   }
   const children = admit(copy.children, copy.id, 0, 1, copy.id, options, ownership, register)
   if (!children) return null
+  // The host may have removed or renamed nodes. After pruning, all entries
+  // contain exactly one freshly admitted N, at its current position.
+  if (slots.size !== size) {
+    for (const [id, entry] of slots) if (!entry.node) slots.delete(id)
+  }
+  const index = slots as Index<N>
   if (immutable || options.validateNode) for (const { node } of index.values()) seal(node)
   if (options.validateNode) {
     for (const { node } of index.values()) if (!options.validateNode(node)) return null
@@ -270,10 +291,11 @@ function transact<N extends SurfaceNode>(
       children.splice(index, 1)
     } else {
       const added: Entry<N>[] = []
-      const admitted = admit([patch.node], parent, index, (entry?.depth ?? 0) + 1, root.id, options, store, (inserted) => {
-        if (size >= options.maxNodes || lookup(inserted.node.id)) return false
+      const admitted = admit([patch.node], parent, index, (entry?.depth ?? 0) + 1, root.id, options, store, (node, parent, index, depth) => {
+        if (size >= options.maxNodes || lookup(node.id)) return false
         size++
-        changes.set(inserted.node.id, inserted)
+        const inserted = { node, parent, index, depth }
+        changes.set(node.id, inserted)
         added.push(inserted)
         return true
       })
@@ -418,8 +440,12 @@ export function patchTree<N extends SurfaceNode>(
       store = initialize(root, limits, immutable)
     }
     if (!store || transact(store, patches, limits) === null) return null
-    if (!immutable && limits.validateNode) return writableCopy(store.root)
-    if (immutable && !limits.validateNode) {
+    if (!immutable) {
+      if (limits.validateNode) return writableCopy(store.root)
+      const slots: Index<SurfaceNode | undefined> = store.index
+      for (const slot of slots.values()) slot.node = undefined
+      spareSlots.set(store.root, slots)
+    } else if (!limits.validateNode) {
       indexes.set(store.root, { store, maxNodes: limits.maxNodes, maxDepth: limits.maxDepth })
     }
     return store.root

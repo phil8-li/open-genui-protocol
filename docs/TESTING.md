@@ -31,7 +31,7 @@ node bench.mjs /path/to/baseline-checkout
 
 ### Per-operation latency
 
-Run `node bench-latency.mjs grouped` and `node bench-latency.mjs flat` as separate processes on each built revision, using the same script. Each emits JSON lines with nearest-rank p50/p95/p99/max milliseconds, per-round totals, setup, heap sampled every 32 operations and at round end, and process high-water RSS (KiB, cumulative). Setup includes admission for indexed modes. Timed updates exclude fixture construction, assertions and memory sampling. Each mode gets warmup (50 writable or 1,000 indexed/parser), then five independent rounds of 10,000 sequential one-op batches per mode (100 per round for the additional writable validator probe). Grouped means 100 groups of 99 leaves; flat means 10,000 direct children. The event parser runs separately in the grouped process. No default limit is changed.
+Run `node bench-latency.mjs grouped` and `node bench-latency.mjs flat` as separate processes on each built revision, using the same script. Each emits JSON lines with nearest-rank p50/p95/p99/max milliseconds, per-round totals, median setup time (five observations), heap sampled every 32 operations and at round end, and process high-water RSS (KiB, cumulative). Setup includes admission for indexed modes. Timed updates exclude fixture construction, assertions and memory sampling. Each mode gets warmup (50 writable or 1,000 indexed/parser), then five independent rounds of 10,000 sequential one-op batches per mode (100 per round for the additional writable validator probe). Grouped means 100 groups of 99 leaves; flat means 10,000 direct children. The event parser runs separately in the grouped process. No default limit is changed.
 
 ## Distribution check
 

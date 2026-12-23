@@ -1580,6 +1580,42 @@ test("default node and depth ceilings admit the boundary, not one more", () => {
   assert.deepEqual(wide, original)
 })
 
+test("writable chains re-admit every node after host edits, limits changes and reentry", () => {
+  const source = { id: "r", children: [group("g", leaf("a")), leaf("b")] }
+  const copy = () => patchTree(source, [])
+  const edited = copy()
+  edited.children[0].children[0].id = "c"
+  edited.children.reverse()
+  edited.children[1].children.push(edited.children.shift())
+  const changed = patchTree(edited, [replace(leaf("b", "nested")),
+    { op: "insert", parentId: "g", index: 0, node: leaf("a") }])
+  assert.deepEqual(changed.children, [group("g", leaf("a"), leaf("c"), leaf("b", "nested"))])
+  assert.notEqual(changed.children[0], edited.children[0])
+  assert.equal(patchTree(changed, [], { maxDepth: 1 }), null)
+  const duplicate = copy()
+  duplicate.children[1].id = "a"
+  assert.equal(patchTree(duplicate, []), null)
+  const removed = copy()
+  removed.children.length = 0
+  assert.equal(patchTree(removed, [replace(leaf("b"))]), null)
+  assert.equal(patchTree(copy(), [], { maxNodes: 2 }), null)
+  assert.equal(patchTree(copy(), [], { validateNode: node => node.id !== "a" }), null)
+  const input = copy()
+  let inner, busy = false
+  Object.defineProperty(input.children[1], "text", { enumerable: true, get() {
+    if (!busy) {
+      busy = true
+      inner = patchTree(input, [replace(leaf("b", "inner"))])
+    }
+    return "outer"
+  } })
+  const outer = patchTree(input, [replace(leaf("a", "updated"))])
+  assert.equal(inner.children[1].text, "inner")
+  assert.equal(outer.children[1].text, "outer")
+  assert.equal(outer.children[0].children[0].text, "updated")
+  assert.deepEqual(inner.children[0], source.children[0])
+})
+
 test("single splices update sibling positions without modifying old snapshots or failed batches", () => {
   const root = { id: "r", children: [group("g", leaf("a"), leaf("b"), leaf("c"))] }
   const session = createTreeSession(root)

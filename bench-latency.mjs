@@ -34,8 +34,10 @@ function measure(shape, mode, count, setup) {
     rounds.push(summary(times))
     samples.push(...times)
   }
+  // Five setup observations are too few to estimate tail percentiles.
+  const setupMedianMs = setupMs.sort((a, b) => a - b)[2]
   console.log(JSON.stringify({ node: process.version, shape, mode, warmup, count, rounds, ms: summary(samples),
-    setupMs: summary(setupMs), peakHeapBytes, processMaxRssKiB: process.resourceUsage().maxRSS }))
+    setupMedianMs, peakHeapBytes, processMaxRssKiB: process.resourceUsage().maxRSS }))
 }
 for (const shape of process.argv.length > 2 ? process.argv.slice(2) : Object.keys(shapes)) {
   const root = { id: "r", children: shapes[shape] }
