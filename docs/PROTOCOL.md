@@ -187,9 +187,9 @@ The id is a short hash, not a signature.
 
 A listener gets one `SurfaceChange` after each commit, never a partial one.
 
-1. Release each id in `removed`. Descendants are listed too.
+1. Read `getNode(id)` again for each id in `updated`. A node can become a container here.
 2. For each id in `placed`, in this order, build or reuse the node and put it before `getNextId(id)` in `getParentId(id)`. A new subtree is listed by its root; build the rest from `getChildIds`.
-3. Read `getNode(id)` again for each id in `updated`.
+3. Release each id in `removed`. Descendants are listed too. Do this last: a node that moved out of a removed container must leave it first, or a DOM loses its focus, selection and scroll position.
 
 `getNode`, `getChildIds`, `info` and `snapshot` return the same object until their content changes. A container keeps its object when only its descendants change.
 Listeners, `onAction`, `onSnapshotNeeded` and `onTrace` may call the session. Their changes are delivered after the present one. When one of them throws, nothing else is affected.
