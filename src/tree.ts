@@ -28,7 +28,7 @@ export type PatchTreeOptions<N extends SurfaceNode = SurfaceNode> = TreeSessionO
   Readonly<{ /** Opt into frozen, structurally shared snapshots for sequential updates. */ immutable?: boolean }>
 
 type Opts<N extends SurfaceNode> = { maxDepth: number; maxNodes: number; maxPatches: number; validateNode?: (node: N) => boolean }
-type Entry<N> = { node: N; parent: string; index: number; depth: number }
+type Entry<N> = { node: N; parent: string; index: number; depth: number; fast?: boolean }
 type Index<N> = Map<string, Entry<N>>
 type Store<N extends SurfaceNode> = { readonly immutable: boolean; root: SurfaceTree<N>; index: Index<N> }
 
@@ -112,15 +112,21 @@ function setProp(t: Record<string, unknown>, k: string, v: unknown) {
   else t[k] = v
 }
 
+let lastFast = false
 function detach<T extends { children?: readonly SurfaceNode[] }>(src: T, imm: boolean): T {
+  lastFast = false
   const keys = Object.keys(src)
   if (keys.length === 3 && keys[2] === "text") {
     const f = src as Record<string, unknown>
-    const item = keys[0] === "id" && keys[1] === "type" ? { id: f.id, type: f.type, text: f.text }
+    const std = keys[0] === "id" && keys[1] === "type"
+    const item = std ? { id: f.id, type: f.type, text: f.text }
       : keys[0] === "type" && keys[1] === "id" ? { type: f.type, id: f.id, text: f.text } : undefined
     if (item) {
       src = item as unknown as T
-      if (typeof item.id === "string" && typeof item.type === "string" && typeof item.text === "string") return src
+      if (typeof item.id === "string" && typeof item.type === "string" && typeof item.text === "string") {
+        lastFast = std
+        return src
+      }
     }
   }
   const copy: Record<string, unknown> = {}
@@ -133,15 +139,21 @@ function detach<T extends { children?: readonly SurfaceNode[] }>(src: T, imm: bo
 
 function admitChildren<N extends SurfaceNode>(
   container: SurfaceTree<N> | N, depth: number, rootId: string, rem: number,
-  o: Opts<N>, imm: boolean, register: (n: N, p: string, i: number, d: number) => TreeRejectionCategory | undefined,
+  o: Opts<N>, imm: boolean, register: (n: N, p: string, i: number, d: number, out: N[]) => TreeRejectionCategory | undefined,
 ): TreeRejectionCategory | undefined {
-  if (!container.children) return
-  const count = childCount(container.children)
-  if (count < 0) return "invalid_input"
-  if ((rem -= count) < 0) return "max_nodes"
-  const out0 = new Array<N>(count)
-  const stack = [{ ch: container.children as readonly N[], next: 0, pid: container.id, depth, out: out0 }]
-  container.children = out0
+  const stack: { ch: readonly N[]; next: number; pid: string; depth: number; out: N[] }[] = []
+  const push = (box: SurfaceTree<N> | N, d: number): TreeRejectionCategory | undefined => {
+    const ch = box.children as readonly N[] | undefined
+    if (!ch) return
+    const c = childCount(ch)
+    if (c < 0) return "invalid_input"
+    if ((rem -= c) < 0) return "max_nodes"
+    const out = new Array<N>(c)
+    box.children = out
+    if (c) stack.push({ ch, next: 0, pid: box.id, depth: d, out })
+  }
+  let err = push(container, depth)
+  if (err) return err
   while (stack.length) {
     const f = stack[stack.length - 1], idx = f.next++
     if (idx === f.out.length) { stack.pop(); continue }
@@ -151,17 +163,8 @@ function admitChildren<N extends SurfaceNode>(
     if (!isRec(s)) return "invalid_input"
     const n = detach(s, imm)
     if (!validNode(n, rootId)) return "invalid_input"
-    const err = register(n, f.pid, idx, f.depth)
-    if (err) return err
     f.out[idx] = n
-    if (n.children) {
-      const ch = n.children as readonly N[], c = childCount(ch)
-      if (c < 0) return "invalid_input"
-      if ((rem -= c) < 0) return "max_nodes"
-      const out = new Array<N>(c)
-      n.children = out
-      if (c) stack.push({ ch, next: 0, pid: n.id, depth: f.depth + 1, out })
-    }
+    if ((err = register(n, f.pid, idx, f.depth, f.out) ?? push(n, f.depth + 1))) return err
   }
 }
 
@@ -172,22 +175,19 @@ function deepEqual(a: unknown, b: unknown, skipKids = false, depth = 0): boolean
     return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => deepEqual(v, b[i], false, depth + 1))
   }
   if (Object.getPrototypeOf(a) !== Object.prototype || Object.getPrototypeOf(b) !== Object.prototype) return false
-  const ra = a as Record<string, unknown>, rb = b as Record<string, unknown>
-  let n = 0, m = 0, k0 = "", k1 = "", k2 = ""
-  for (const k in ra) {
-    if (n === 0) k0 = k; else if (n === 1) k1 = k; else if (n === 2) k2 = k
-    if (++n && (!skipKids || k !== "children") && (!Object.hasOwn(rb, k) || !deepEqual(ra[k], rb[k], false, depth + 1))) return false
+  const ra = a as Record<string, unknown>, rb = b as Record<string, unknown>, ka = Object.keys(ra), kb = Object.keys(rb)
+  if (ka.length !== kb.length) return false
+  for (let i = 0; i < ka.length; i++) {
+    const k = ka[i]
+    if (k !== kb[i] || ((!skipKids || k !== "children") && !deepEqual(ra[k], rb[k], false, depth + 1))) return false
   }
-  for (const k in rb) { if (m < 3 && k !== (m === 0 ? k0 : m === 1 ? k1 : k2)) return false; if (++m > n) return false }
-  if (m !== n) return false
-  if (n <= 3) return true
-  const kb = Object.keys(rb)
-  return Object.keys(ra).every((k, i) => k === kb[i])
+  return true
 }
 
-const nodesEqual = <N extends SurfaceNode>(a: N, b: N) =>
-  a === b || (a.id === b.id && a.type === b.type && !a.children === !b.children &&
-    (!a.children || (a.children.length === b.children!.length && a.children.every((c, i) => c === b.children![i]))) && deepEqual(a, b, true))
+const nodesEqual = <N extends SurfaceNode>(a: N, b: N, fast = false) =>
+  a === b || (fast ? a.type === b.type && (a as Record<string, unknown>).text === (b as Record<string, unknown>).text
+    : a.id === b.id && a.type === b.type && !a.children === !b.children &&
+      (!a.children || (a.children.length === b.children!.length && a.children.every((c, i) => c === b.children![i]))) && deepEqual(a, b, true))
 
 function diffPlaced<N extends SurfaceNode>(pid: string, kids: readonly N[], old: Index<N>, rid: string, out: string[]) {
   const isNew = pid !== rid && !old.has(pid)
@@ -228,8 +228,8 @@ function initialize<N extends SurfaceNode>(root: SurfaceTree<N>, o: Opts<N>, imm
   const err = admitChildren<N>(copy, 1, copy.id, o.maxNodes, o, imm, (node, parent, index, depth) => {
     if (size >= o.maxNodes) return "max_nodes"
     const s = slots.get(node.id)
-    if (s) { if (s.node) return "duplicate_id"; s.node = node; s.parent = parent; s.index = index; s.depth = depth }
-    else slots.set(node.id, { node, parent, index, depth })
+    if (s) { if (s.node) return "duplicate_id"; s.node = node; s.parent = parent; s.index = index; s.depth = depth; s.fast = lastFast }
+    else slots.set(node.id, { node, parent, index, depth, fast: lastFast })
     size++
   })
   if (err) return null
@@ -250,7 +250,7 @@ export type TreeResyncReason =
   | "unknown_node" | "out_of_range" | "duplicate_id" | "replacement_id_mismatch"
   | "limit_exceeded" | "schema_violation" | "invalid_patch" | "reentrant_apply"
 
-const resyncReason = (c: TreeRejectionCategory): TreeResyncReason =>
+const resync = (c: TreeRejectionCategory): TreeResyncReason =>
   c === "max_patches" || c === "max_nodes" || c === "max_depth" ? "limit_exceeded"
     : c === "validation_failed" ? "schema_violation"
     : c === "invalid_input" || c === "uncloneable_payload" ? "invalid_patch" : c
@@ -267,19 +267,18 @@ function copySplice<T>(s: readonly T[], idx: number, n?: T): T[] {
 const NO_SHIFT = 0x7fffffff
 const EMPTY_IDS: readonly string[] = Object.freeze([])
 const EMPTY_CHANGES: TreeChanges = Object.freeze({ placed: EMPTY_IDS, removed: EMPTY_IDS, updated: EMPTY_IDS })
+const freezeList = (a?: string[]) => (a?.length ? Object.freeze(a) : EMPTY_IDS)
 const packChanges = (p?: string[], r?: string[], u?: string[]): TreeChanges =>
-  !p?.length && !r?.length && !u?.length ? EMPTY_CHANGES : Object.freeze({
-    placed: p?.length ? Object.freeze(p) : EMPTY_IDS, removed: r?.length ? Object.freeze(r) : EMPTY_IDS, updated: u?.length ? Object.freeze(u) : EMPTY_IDS,
-  })
+  !p?.length && !r?.length && !u?.length ? EMPTY_CHANGES : Object.freeze({ placed: freezeList(p), removed: freezeList(r), updated: freezeList(u) })
 
 type Commit = { changedEntries: number; changedNodes: number; changes?: TreeChanges | string | null }
 
 function replaceLeaf<N extends SurfaceNode>(
   store: Store<N>, target: Entry<N>, next: N, o: Opts<N>, track: boolean,
 ): Commit | TreeRejectionCategory {
+  const fast = lastFast
   if (next.children) next.children = []
-  const same = track && !target.node.children && !next.children &&
-    (target.node as Record<string, unknown>).text === (next as Record<string, unknown>).text && deepEqual(target.node, next, true)
+  const same = track && !target.node.children && !next.children && nodesEqual(target.node, next, Boolean(fast && target.fast))
   const path = new Array<N>(target.depth), { root, index, immutable } = store
   let e = target
   for (let i = 0; ; i++) {
@@ -294,7 +293,7 @@ function replaceLeaf<N extends SurfaceNode>(
   const snap = { ...root, children: kids }
   if (immutable) { Object.freeze(kids); Object.freeze(snap) }
   if (o.validateNode) for (const n of path) if (!accepted(n, o)) return "validation_failed"
-  for (let i = 0; i < path.length; i++) index.get(path[i].id)!.node = path[i]
+  for (let i = 0; i < path.length; i++) { const slot = index.get(path[i].id)!; slot.node = path[i]; if (i === 0) slot.fast = fast }
   store.root = snap
   return { changedEntries: path.length, changedNodes: 1, changes: same ? EMPTY_CHANGES : target.node.id }
 }
@@ -311,19 +310,20 @@ class Overlay<N extends SurfaceNode> {
   nulls = 0
   size: number
 
-  constructor(private readonly idx: Index<N>, readonly rid: string) { this.size = idx.size }
+  constructor(private readonly idx: Index<N>, readonly root: SurfaceTree<N>) { this.size = idx.size }
 
   get(id: string) { const e = this.ch.get(id); return e === undefined ? this.idx.get(id) : e }
-  depth(id: string) { return id === this.rid ? 0 : this.ch.get(id)?.depth ?? this.dfix?.get(id) ?? this.idx.get(id)!.depth }
+  depth(id: string) { return id === this.root.id ? 0 : this.ch.get(id)?.depth ?? this.dfix?.get(id) ?? this.idx.get(id)!.depth }
   kids(id: string, n: { children?: readonly SurfaceNode[] }) { return this.lists.get(id)?.list ?? (n.children as readonly N[] | undefined) }
   set(id: string, e: Entry<N> | null) {
     const p = this.ch.get(id)
-    if (p === null && e !== null) this.nulls--; else if (p !== null && e === null) this.nulls++
+    if (p !== e) this.nulls += (e === null ? 1 : 0) - (p === null ? 1 : 0)
     this.ch.set(id, e); this.dfix?.delete(id)
   }
-  own(pid: string, c: { children?: readonly SurfaceNode[] }, pre?: N[]): Owned<N> {
+  box(id: string) { return id === this.root.id ? this.root : this.get(id)?.node }
+  own(pid: string, pre?: N[]): Owned<N> {
     let o = this.lists.get(pid)
-    if (!o) this.lists.set(pid, o = { list: pre ?? copyArray(c.children as readonly N[]), from: NO_SHIFT })
+    if (!o) this.lists.set(pid, o = { list: pre ?? copyArray(this.box(pid)!.children as readonly N[]), from: NO_SHIFT })
     return o
   }
   loc(pid: string, e: Entry<N>): number {
@@ -342,9 +342,9 @@ class Overlay<N extends SurfaceNode> {
     if (nid === null) m.set(pid, null)
     else if (cur !== null) cur ? cur.add(nid) : m.set(pid, new Set([nid]))
   }
-  splice(pid: string, box: { children?: readonly SurfaceNode[] }, sibs: readonly N[], idx: number, last: boolean, ins?: N) {
-    if (!this.lists.has(pid) && last) { this.own(pid, box, copySplice(sibs, idx, ins)).from = idx + (ins ? 1 : 0); return }
-    const ol = this.own(pid, box)
+  splice(pid: string, sibs: readonly N[], idx: number, last: boolean, ins?: N) {
+    if (!this.lists.has(pid) && last) { this.own(pid, copySplice(sibs, idx, ins)).from = idx + (ins ? 1 : 0); return }
+    const ol = this.own(pid)
     if (ins) { ol.list.splice(idx, 0, ins); ol.from = Math.min(ol.from, idx + 1) }
     else { ol.list.splice(idx, 1); ol.from = Math.min(ol.from, idx) }
   }
@@ -379,10 +379,10 @@ function editProps<N extends SurfaceNode>(p: SetPatch<N> | AppendPatch, cur: Rec
   return out
 }
 
-function applyMove<N extends SurfaceNode>(root: SurfaceTree<N>, p: MovePatch, maxD: number, track: boolean, tx: Overlay<N>): TreeRejectionCategory | undefined {
-  const id = p.nodeId, did = p.parentId
+function applyMove<N extends SurfaceNode>(p: MovePatch, maxD: number, track: boolean, tx: Overlay<N>): TreeRejectionCategory | undefined {
+  const { root } = tx, id = p.nodeId, did = p.parentId
   if (!isId(id) || !isId(did)) return "invalid_input"
-  const t = tx.get(id), dest = did === root.id ? root : tx.get(did)?.node
+  const t = tx.get(id), dest = tx.box(did)
   if (!t || !dest) return "unknown_node"
   if (!dest.children || did === id) return "invalid_input"
   for (let a = did; a !== root.id; a = tx.get(a)!.parent) if (a === id) return "invalid_input"
@@ -404,11 +404,11 @@ function applyMove<N extends SurfaceNode>(root: SurfaceTree<N>, p: MovePatch, ma
   }
   const oi = tx.loc(opid, t)
   if (same && oi === di) return
-  const src = tx.own(opid, opid === root.id ? root : tx.get(opid)!.node), [moved] = src.list.splice(oi, 1)
-  const dst = same ? src : tx.own(did, dest)
+  const src = tx.own(opid), [moved] = src.list.splice(oi, 1)
+  const dst = same ? src : tx.own(did)
   dst.list.splice(di, 0, moved)
   src.from = Math.min(src.from, oi); dst.from = Math.min(dst.from, same ? di : di + 1)
-  tx.set(id, { node: moved, parent: did, index: di, depth: nd }); tx.hit.add(id)
+  tx.set(id, { node: moved, parent: did, index: di, depth: nd, fast: t.fast }); tx.hit.add(id)
   if (track) tx.mark(did, same ? null : id)
   if (desc.length) { const f = (tx.dfix ??= new Map()); for (const [cid, d] of desc) { const c = tx.ch.get(cid); if (c) c.depth = d; else f.set(cid, d) } }
 }
@@ -440,7 +440,7 @@ function transact<N extends SurfaceNode>(
 
     if (op === "set" || op === "append") {
       if (!isId(p.nodeId)) return "invalid_input"
-      const tx = (ov ??= new Overlay(store.index, root.id)), id = p.nodeId, t = tx.get(id)
+      const tx = (ov ??= new Overlay(store.index, root)), id = p.nodeId, t = tx.get(id)
       if (!t) return "unknown_node"
       const u = editProps(p as SetPatch<N> | AppendPatch, t.node as Record<string, unknown>, immutable)
       if (typeof u === "string") return u
@@ -448,10 +448,10 @@ function transact<N extends SurfaceNode>(
       if (immutable || val) seal(n)
       tx.set(id, { node: n, parent: pid, index: pos, depth: tx.depth(id) }); tx.hit.add(id)
       if (track && store.index.has(id)) (tx.upd ??= new Set()).add(id)
-      tx.own(pid, pid === root.id ? root : tx.get(pid)!.node).list[pos] = n
+      tx.own(pid).list[pos] = n
       continue
     }
-    if (op === "move") { const err = applyMove(root, p as MovePatch, o.maxDepth, track, ov ??= new Overlay(store.index, root.id)); if (err) return err; continue }
+    if (op === "move") { const err = applyMove(p as MovePatch, o.maxDepth, track, ov ??= new Overlay(store.index, root)); if (err) return err; continue }
 
     let pid: string, idx: unknown, t: Entry<N> | null | undefined
     if (op === "insert") { if (!isId(p.parentId)) return "invalid_input"; pid = p.parentId; idx = p.index }
@@ -484,7 +484,7 @@ function transact<N extends SurfaceNode>(
       }
     }
 
-    const tx = (ov ??= new Overlay(store.index, root.id))
+    const tx = (ov ??= new Overlay(store.index, root))
     let sk: readonly N[] | undefined, oldSub: Map<string, N> | undefined
     if (t && next && t.node.children && next.children) {
       const so = tx.lists.get(t.node.id)
@@ -495,29 +495,30 @@ function transact<N extends SurfaceNode>(
     if (t) tx.remove(t.node)
     const last = i === count - 1
     if (!next) {
-      tx.splice(pid, box, sibs, idx, last)
+      tx.splice(pid, sibs, idx, last)
     } else {
       const added: (N | undefined)[] = []
       const reg = (n: N, p0: string, j: number, d: number): TreeRejectionCategory | undefined => {
         if (tx.get(n.id)) return "duplicate_id"
         if (tx.size >= o.maxNodes) return "max_nodes"
-        tx.size++; tx.set(n.id, { node: n, parent: p0, index: j, depth: d }); tx.hit.add(n.id); added.push(n)
+        tx.size++; tx.set(n.id, { node: n, parent: p0, index: j, depth: d, fast: lastFast }); tx.hit.add(n.id); added.push(n)
       }
       const err = reg(next, pid, idx, d0) ?? admitChildren(next, d0 + 1, root.id, o.maxNodes - tx.size, o, immutable, reg)
       if (err) return err
       if (sk?.length) for (let k = added.length - 1; k >= 1; k--) {
         const n = added[k]!, e = tx.ch.get(n.id)!
         const prev = !oldSub && e.parent === next.id && e.index < sk.length && sk[e.index].id === n.id ? sk[e.index] : (oldSub ??= collectOld(sk, tx.lists)).get(n.id)
-        if (!prev || !nodesEqual(prev, n)) continue
+        const s = e.fast ? store.index.get(n.id) : undefined
+        if (!prev || !nodesEqual(prev, n, Boolean(s?.fast && s.node === prev))) continue
         e.node = prev; ((e.parent === next.id ? next : tx.ch.get(e.parent)!.node).children as N[])[e.index] = prev; added[k] = undefined
       }
       for (const n of added) if (n) { if (immutable || val) seal(n); if (track && store.index.has(n.id)) (tx.upd ??= new Set()).add(n.id) }
       if (val) for (const n of added) if (n && !accepted(n, o)) return "validation_failed"
       if (t) {
-        tx.own(pid, box).list[idx] = next
+        tx.own(pid).list[idx] = next
         if (track && (t.node.children || next.children)) tx.mark(next.id, null)
       } else {
-        tx.splice(pid, box, sibs, idx, last, next)
+        tx.splice(pid, sibs, idx, last, next)
         if (track) { tx.mark(pid, next.id); if (store.index.has(next.id) && next.children) tx.mark(next.id, null) }
       }
     }
@@ -533,7 +534,7 @@ function transact<N extends SurfaceNode>(
     const e = tx.get(id)!, n = { ...e.node, children: tx.kids(id, e.node) as N[] } as N
     if (immutable || val) seal(n)
     tx.set(id, { node: n, parent: e.parent, index: e.index, depth: tx.depth(id) })
-    tx.own(e.parent, e.parent === root.id ? root : tx.get(e.parent)!.node).list[tx.loc(e.parent, e)] = n
+    tx.own(e.parent).list[tx.loc(e.parent, e)] = n
   }
   let nextRoot = root
   const ro = tx.lists.get(root.id)
@@ -577,31 +578,37 @@ function resetStore<N extends SurfaceNode>(store: Store<N>, nextRoot: SurfaceTre
   if (!isRoot(nextRoot) || nextRoot.id !== store.root.id) return "invalid_input"
   const copy = detach(nextRoot, store.immutable)
   if (!isRoot(copy) || copy.id !== store.root.id) return "invalid_input"
-  const old = store.index, next: Index<N> = new Map(), order: N[] = []
-  const err = admitChildren<N>(copy, 1, copy.id, o.maxNodes, o, store.immutable, (node, parent, index, depth) =>
-    next.has(node.id) ? "duplicate_id" : next.size >= o.maxNodes ? "max_nodes" : (next.set(node.id, { node, parent, index, depth }), order.push(node), undefined))
+  const old = store.index, next: Index<N> = new Map(), boxes: [Entry<N>, N[]][] = [], mustSeal = store.immutable || !!o.validateNode
+  const err = admitChildren<N>(copy, 1, copy.id, o.maxNodes, o, store.immutable, (node, parent, index, depth, out) => {
+    const prevSize = next.size, fast = lastFast, prev = !node.children ? old.get(node.id) : undefined
+    let e: Entry<N> | undefined
+    if (prev && nodesEqual(prev.node, node, Boolean(fast && prev.fast))) {
+      out[index] = prev.node
+      e = prev.parent === parent && prev.index === index && prev.depth === depth ? prev : { node: prev.node, parent, index, depth, fast: prev.fast }
+    } else if (!node.children && mustSeal) seal(node)
+    next.set(node.id, e ??= { node, parent, index, depth, fast })
+    if (next.size === prevSize) return "duplicate_id"
+    if (node.children) boxes.push([e, out])
+  })
   if (err) return err
-  for (let i = order.length - 1; i >= 0; i--) {
-    const n = order[i], prev = old.get(n.id)
-    if (prev && nodesEqual(prev.node, n)) {
-      const e = next.get(n.id)!; e.node = prev.node
-      ;((e.parent === copy.id ? copy : next.get(e.parent)!.node).children as N[])[e.index] = prev.node
-    } else if (store.immutable || o.validateNode) seal(n)
+  for (let i = boxes.length - 1; i >= 0; i--) {
+    const [e, out] = boxes[i], prev = old.get(e.node.id)
+    if (prev && nodesEqual(prev.node, e.node)) { e.node = prev.node; out[e.index] = prev.node }
+    else if (mustSeal) seal(e.node)
   }
-  const same = copy.children.length === store.root.children.length &&
-    copy.children.every((c, i) => c === store.root.children[i]) && deepEqual(store.root, copy, true)
+  const same = nodesEqual(store.root as unknown as N, copy as unknown as N)
   if (!same && store.immutable) { Object.freeze(copy.children); Object.freeze(copy) }
   if (o.validateNode) for (const { node } of next.values()) if (!accepted(node, o)) return "validation_failed"
-  if (same) { store.index = next; return { changedEntries: 0, changedNodes: 0, changes: EMPTY_CHANGES } }
+  if (same) return { changedEntries: 0, changedNodes: 0, changes: EMPTY_CHANGES }
   const rem: string[] = [], upd: string[] = [], pl: string[] = []
   for (const id of old.keys()) if (!next.has(id)) rem.push(id)
   let entries = rem.length
   const log = new Set<string>(rem)
   for (const [id, e] of next) {
     const p = old.get(id)
-    if (!p) { entries++; log.add(id) }
-    else if (p.node !== e.node) { if (!deepEqual(p.node, e.node, true)) { upd.push(id); log.add(id) } entries++ }
-    else if (p.parent !== e.parent || p.index !== e.index) entries++
+    if (!p || p.node !== e.node || p.parent !== e.parent || p.index !== e.index) entries++
+    if (!p) log.add(id)
+    else if (p.node !== e.node && !deepEqual(p.node, e.node, true)) { upd.push(id); log.add(id) }
   }
   const q: [string, readonly N[]][] = [[copy.id, copy.children]]
   for (let h = 0; h < q.length; h++) {
@@ -659,7 +666,7 @@ export function createTreeSession<N extends SurfaceNode>(root: SurfaceTree<N>, o
     const reject = (c: TreeRejectionCategory) => {
       if (c !== "reentrant_apply") st.rejected++
       rej[c] = (rej[c] ?? 0) + 1
-      st.lastRejectionCategory = c; st.lastResyncReason = resyncReason(c)
+      st.lastRejectionCategory = c; st.lastResyncReason = resync(c)
       if (subs.size && !notifying) { notifying = true; try { notify({ type: "reject", snapshot: store.root, rejectionCategory: c, resyncReason: st.lastResyncReason }) } finally { notifying = false } }
       return null
     }
@@ -680,10 +687,7 @@ export function createTreeSession<N extends SurfaceNode>(root: SurfaceTree<N>, o
       get size() { return store.index.size },
       snapshot: () => store.root,
       getNode: (id) => store.index.get(id)?.node,
-      changes() {
-        if (typeof lastChanges === "string") lastChanges = Object.freeze({ placed: EMPTY_IDS, removed: EMPTY_IDS, updated: Object.freeze([lastChanges]) })
-        return lastChanges
-      },
+      changes: () => (typeof lastChanges === "string" ? (lastChanges = packChanges(undefined, undefined, [lastChanges])) : lastChanges),
       stats: () => ({ size: store.index.size, ...st, rejectionsByCategory: { ...rej }, subscriberCount: subs.size }),
       subscribe(listener) { const s = { listener }; subs.add(s); return () => { subs.delete(s) } },
       apply: (patches) => run(false, patches),
@@ -695,9 +699,8 @@ export function createTreeSession<N extends SurfaceNode>(root: SurfaceTree<N>, o
 function writableCopy<N extends SurfaceNode>(root: SurfaceTree<N>): SurfaceTree<N> {
   const result = detach(root, false), st: { children?: readonly SurfaceNode[] }[] = [result]
   while (st.length) {
-    const p = st.pop()!, src = p.children!, dst = new Array<SurfaceNode>(src.length)
-    for (let i = 0; i < src.length; i++) { const c = detach(src[i], false); if (c.children) st.push(c); dst[i] = c }
-    p.children = dst
+    const p = st.pop()!
+    p.children = p.children!.map((x) => { const c = detach(x, false); if (c.children) st.push(c); return c })
   }
   return result
 }

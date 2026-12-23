@@ -115,16 +115,21 @@ function setProp(t, k, v) {
     else
         t[k] = v;
 }
+let lastFast = false;
 function detach(src, imm) {
+    lastFast = false;
     const keys = Object.keys(src);
     if (keys.length === 3 && keys[2] === "text") {
         const f = src;
-        const item = keys[0] === "id" && keys[1] === "type" ? { id: f.id, type: f.type, text: f.text }
+        const std = keys[0] === "id" && keys[1] === "type";
+        const item = std ? { id: f.id, type: f.type, text: f.text }
             : keys[0] === "type" && keys[1] === "id" ? { type: f.type, id: f.id, text: f.text } : undefined;
         if (item) {
             src = item;
-            if (typeof item.id === "string" && typeof item.type === "string" && typeof item.text === "string")
+            if (typeof item.id === "string" && typeof item.type === "string" && typeof item.text === "string") {
+                lastFast = std;
                 return src;
+            }
         }
     }
     const copy = {};
@@ -135,16 +140,24 @@ function detach(src, imm) {
     return copy;
 }
 function admitChildren(container, depth, rootId, rem, o, imm, register) {
-    if (!container.children)
-        return;
-    const count = childCount(container.children);
-    if (count < 0)
-        return "invalid_input";
-    if ((rem -= count) < 0)
-        return "max_nodes";
-    const out0 = new Array(count);
-    const stack = [{ ch: container.children, next: 0, pid: container.id, depth, out: out0 }];
-    container.children = out0;
+    const stack = [];
+    const push = (box, d) => {
+        const ch = box.children;
+        if (!ch)
+            return;
+        const c = childCount(ch);
+        if (c < 0)
+            return "invalid_input";
+        if ((rem -= c) < 0)
+            return "max_nodes";
+        const out = new Array(c);
+        box.children = out;
+        if (c)
+            stack.push({ ch, next: 0, pid: box.id, depth: d, out });
+    };
+    let err = push(container, depth);
+    if (err)
+        return err;
     while (stack.length) {
         const f = stack[stack.length - 1], idx = f.next++;
         if (idx === f.out.length) {
@@ -161,21 +174,9 @@ function admitChildren(container, depth, rootId, rem, o, imm, register) {
         const n = detach(s, imm);
         if (!validNode(n, rootId))
             return "invalid_input";
-        const err = register(n, f.pid, idx, f.depth);
-        if (err)
-            return err;
         f.out[idx] = n;
-        if (n.children) {
-            const ch = n.children, c = childCount(ch);
-            if (c < 0)
-                return "invalid_input";
-            if ((rem -= c) < 0)
-                return "max_nodes";
-            const out = new Array(c);
-            n.children = out;
-            if (c)
-                stack.push({ ch, next: 0, pid: n.id, depth: f.depth + 1, out });
-        }
+        if ((err = register(n, f.pid, idx, f.depth, f.out) ?? push(n, f.depth + 1)))
+            return err;
     }
 }
 function deepEqual(a, b, skipKids = false, depth = 0) {
@@ -188,33 +189,19 @@ function deepEqual(a, b, skipKids = false, depth = 0) {
     }
     if (Object.getPrototypeOf(a) !== Object.prototype || Object.getPrototypeOf(b) !== Object.prototype)
         return false;
-    const ra = a, rb = b;
-    let n = 0, m = 0, k0 = "", k1 = "", k2 = "";
-    for (const k in ra) {
-        if (n === 0)
-            k0 = k;
-        else if (n === 1)
-            k1 = k;
-        else if (n === 2)
-            k2 = k;
-        if (++n && (!skipKids || k !== "children") && (!Object.hasOwn(rb, k) || !deepEqual(ra[k], rb[k], false, depth + 1)))
-            return false;
-    }
-    for (const k in rb) {
-        if (m < 3 && k !== (m === 0 ? k0 : m === 1 ? k1 : k2))
-            return false;
-        if (++m > n)
-            return false;
-    }
-    if (m !== n)
+    const ra = a, rb = b, ka = Object.keys(ra), kb = Object.keys(rb);
+    if (ka.length !== kb.length)
         return false;
-    if (n <= 3)
-        return true;
-    const kb = Object.keys(rb);
-    return Object.keys(ra).every((k, i) => k === kb[i]);
+    for (let i = 0; i < ka.length; i++) {
+        const k = ka[i];
+        if (k !== kb[i] || ((!skipKids || k !== "children") && !deepEqual(ra[k], rb[k], false, depth + 1)))
+            return false;
+    }
+    return true;
 }
-const nodesEqual = (a, b) => a === b || (a.id === b.id && a.type === b.type && !a.children === !b.children &&
-    (!a.children || (a.children.length === b.children.length && a.children.every((c, i) => c === b.children[i]))) && deepEqual(a, b, true));
+const nodesEqual = (a, b, fast = false) => a === b || (fast ? a.type === b.type && a.text === b.text
+    : a.id === b.id && a.type === b.type && !a.children === !b.children &&
+        (!a.children || (a.children.length === b.children.length && a.children.every((c, i) => c === b.children[i]))) && deepEqual(a, b, true));
 function diffPlaced(pid, kids, old, rid, out) {
     const isNew = pid !== rid && !old.has(pid);
     let last = -1, ord = true, same = !isNew;
@@ -285,9 +272,10 @@ function initialize(root, o, imm) {
             s.parent = parent;
             s.index = index;
             s.depth = depth;
+            s.fast = lastFast;
         }
         else
-            slots.set(node.id, { node, parent, index, depth });
+            slots.set(node.id, { node, parent, index, depth, fast: lastFast });
         size++;
     });
     if (err)
@@ -310,7 +298,7 @@ function initialize(root, o, imm) {
     }
     return { root: copy, index, immutable: imm };
 }
-const resyncReason = (c) => c === "max_patches" || c === "max_nodes" || c === "max_depth" ? "limit_exceeded"
+const resync = (c) => c === "max_patches" || c === "max_nodes" || c === "max_depth" ? "limit_exceeded"
     : c === "validation_failed" ? "schema_violation"
         : c === "invalid_input" || c === "uncloneable_payload" ? "invalid_patch" : c;
 function copyArray(s) { const r = new Array(s.length); for (let i = 0; i < s.length; i++)
@@ -332,14 +320,13 @@ function copySplice(s, idx, n) {
 const NO_SHIFT = 0x7fffffff;
 const EMPTY_IDS = Object.freeze([]);
 const EMPTY_CHANGES = Object.freeze({ placed: EMPTY_IDS, removed: EMPTY_IDS, updated: EMPTY_IDS });
-const packChanges = (p, r, u) => !p?.length && !r?.length && !u?.length ? EMPTY_CHANGES : Object.freeze({
-    placed: p?.length ? Object.freeze(p) : EMPTY_IDS, removed: r?.length ? Object.freeze(r) : EMPTY_IDS, updated: u?.length ? Object.freeze(u) : EMPTY_IDS,
-});
+const freezeList = (a) => (a?.length ? Object.freeze(a) : EMPTY_IDS);
+const packChanges = (p, r, u) => !p?.length && !r?.length && !u?.length ? EMPTY_CHANGES : Object.freeze({ placed: freezeList(p), removed: freezeList(r), updated: freezeList(u) });
 function replaceLeaf(store, target, next, o, track) {
+    const fast = lastFast;
     if (next.children)
         next.children = [];
-    const same = track && !target.node.children && !next.children &&
-        target.node.text === next.text && deepEqual(target.node, next, true);
+    const same = track && !target.node.children && !next.children && nodesEqual(target.node, next, Boolean(fast && target.fast));
     const path = new Array(target.depth), { root, index, immutable } = store;
     let e = target;
     for (let i = 0;; i++) {
@@ -366,14 +353,18 @@ function replaceLeaf(store, target, next, o, track) {
         for (const n of path)
             if (!accepted(n, o))
                 return "validation_failed";
-    for (let i = 0; i < path.length; i++)
-        index.get(path[i].id).node = path[i];
+    for (let i = 0; i < path.length; i++) {
+        const slot = index.get(path[i].id);
+        slot.node = path[i];
+        if (i === 0)
+            slot.fast = fast;
+    }
     store.root = snap;
     return { changedEntries: path.length, changedNodes: 1, changes: same ? EMPTY_CHANGES : target.node.id };
 }
 class Overlay {
     idx;
-    rid;
+    root;
     ch = new Map();
     hit = new Set();
     lists = new Map();
@@ -382,27 +373,26 @@ class Overlay {
     upd;
     nulls = 0;
     size;
-    constructor(idx, rid) {
+    constructor(idx, root) {
         this.idx = idx;
-        this.rid = rid;
+        this.root = root;
         this.size = idx.size;
     }
     get(id) { const e = this.ch.get(id); return e === undefined ? this.idx.get(id) : e; }
-    depth(id) { return id === this.rid ? 0 : this.ch.get(id)?.depth ?? this.dfix?.get(id) ?? this.idx.get(id).depth; }
+    depth(id) { return id === this.root.id ? 0 : this.ch.get(id)?.depth ?? this.dfix?.get(id) ?? this.idx.get(id).depth; }
     kids(id, n) { return this.lists.get(id)?.list ?? n.children; }
     set(id, e) {
         const p = this.ch.get(id);
-        if (p === null && e !== null)
-            this.nulls--;
-        else if (p !== null && e === null)
-            this.nulls++;
+        if (p !== e)
+            this.nulls += (e === null ? 1 : 0) - (p === null ? 1 : 0);
         this.ch.set(id, e);
         this.dfix?.delete(id);
     }
-    own(pid, c, pre) {
+    box(id) { return id === this.root.id ? this.root : this.get(id)?.node; }
+    own(pid, pre) {
         let o = this.lists.get(pid);
         if (!o)
-            this.lists.set(pid, o = { list: pre ?? copyArray(c.children), from: NO_SHIFT });
+            this.lists.set(pid, o = { list: pre ?? copyArray(this.box(pid).children), from: NO_SHIFT });
         return o;
     }
     loc(pid, e) {
@@ -427,12 +417,12 @@ class Overlay {
         else if (cur !== null)
             cur ? cur.add(nid) : m.set(pid, new Set([nid]));
     }
-    splice(pid, box, sibs, idx, last, ins) {
+    splice(pid, sibs, idx, last, ins) {
         if (!this.lists.has(pid) && last) {
-            this.own(pid, box, copySplice(sibs, idx, ins)).from = idx + (ins ? 1 : 0);
+            this.own(pid, copySplice(sibs, idx, ins)).from = idx + (ins ? 1 : 0);
             return;
         }
-        const ol = this.own(pid, box);
+        const ol = this.own(pid);
         if (ins) {
             ol.list.splice(idx, 0, ins);
             ol.from = Math.min(ol.from, idx + 1);
@@ -488,11 +478,11 @@ function editProps(p, cur, imm) {
     }
     return out;
 }
-function applyMove(root, p, maxD, track, tx) {
-    const id = p.nodeId, did = p.parentId;
+function applyMove(p, maxD, track, tx) {
+    const { root } = tx, id = p.nodeId, did = p.parentId;
     if (!isId(id) || !isId(did))
         return "invalid_input";
-    const t = tx.get(id), dest = did === root.id ? root : tx.get(did)?.node;
+    const t = tx.get(id), dest = tx.box(did);
     if (!t || !dest)
         return "unknown_node";
     if (!dest.children || did === id)
@@ -524,12 +514,12 @@ function applyMove(root, p, maxD, track, tx) {
     const oi = tx.loc(opid, t);
     if (same && oi === di)
         return;
-    const src = tx.own(opid, opid === root.id ? root : tx.get(opid).node), [moved] = src.list.splice(oi, 1);
-    const dst = same ? src : tx.own(did, dest);
+    const src = tx.own(opid), [moved] = src.list.splice(oi, 1);
+    const dst = same ? src : tx.own(did);
     dst.list.splice(di, 0, moved);
     src.from = Math.min(src.from, oi);
     dst.from = Math.min(dst.from, same ? di : di + 1);
-    tx.set(id, { node: moved, parent: did, index: di, depth: nd });
+    tx.set(id, { node: moved, parent: did, index: di, depth: nd, fast: t.fast });
     tx.hit.add(id);
     if (track)
         tx.mark(did, same ? null : id);
@@ -576,7 +566,7 @@ function transact(store, patches, o, track) {
         if (op === "set" || op === "append") {
             if (!isId(p.nodeId))
                 return "invalid_input";
-            const tx = (ov ??= new Overlay(store.index, root.id)), id = p.nodeId, t = tx.get(id);
+            const tx = (ov ??= new Overlay(store.index, root)), id = p.nodeId, t = tx.get(id);
             if (!t)
                 return "unknown_node";
             const u = editProps(p, t.node, immutable);
@@ -589,11 +579,11 @@ function transact(store, patches, o, track) {
             tx.hit.add(id);
             if (track && store.index.has(id))
                 (tx.upd ??= new Set()).add(id);
-            tx.own(pid, pid === root.id ? root : tx.get(pid).node).list[pos] = n;
+            tx.own(pid).list[pos] = n;
             continue;
         }
         if (op === "move") {
-            const err = applyMove(root, p, o.maxDepth, track, ov ??= new Overlay(store.index, root.id));
+            const err = applyMove(p, o.maxDepth, track, ov ??= new Overlay(store.index, root));
             if (err)
                 return err;
             continue;
@@ -644,7 +634,7 @@ function transact(store, patches, o, track) {
                     return replaceLeaf(store, t, det, o, track);
             }
         }
-        const tx = (ov ??= new Overlay(store.index, root.id));
+        const tx = (ov ??= new Overlay(store.index, root));
         let sk, oldSub;
         if (t && next && t.node.children && next.children) {
             const so = tx.lists.get(t.node.id);
@@ -656,7 +646,7 @@ function transact(store, patches, o, track) {
             tx.remove(t.node);
         const last = i === count - 1;
         if (!next) {
-            tx.splice(pid, box, sibs, idx, last);
+            tx.splice(pid, sibs, idx, last);
         }
         else {
             const added = [];
@@ -666,7 +656,7 @@ function transact(store, patches, o, track) {
                 if (tx.size >= o.maxNodes)
                     return "max_nodes";
                 tx.size++;
-                tx.set(n.id, { node: n, parent: p0, index: j, depth: d });
+                tx.set(n.id, { node: n, parent: p0, index: j, depth: d, fast: lastFast });
                 tx.hit.add(n.id);
                 added.push(n);
             };
@@ -677,7 +667,8 @@ function transact(store, patches, o, track) {
                 for (let k = added.length - 1; k >= 1; k--) {
                     const n = added[k], e = tx.ch.get(n.id);
                     const prev = !oldSub && e.parent === next.id && e.index < sk.length && sk[e.index].id === n.id ? sk[e.index] : (oldSub ??= collectOld(sk, tx.lists)).get(n.id);
-                    if (!prev || !nodesEqual(prev, n))
+                    const s = e.fast ? store.index.get(n.id) : undefined;
+                    if (!prev || !nodesEqual(prev, n, Boolean(s?.fast && s.node === prev)))
                         continue;
                     e.node = prev;
                     (e.parent === next.id ? next : tx.ch.get(e.parent).node).children[e.index] = prev;
@@ -695,12 +686,12 @@ function transact(store, patches, o, track) {
                     if (n && !accepted(n, o))
                         return "validation_failed";
             if (t) {
-                tx.own(pid, box).list[idx] = next;
+                tx.own(pid).list[idx] = next;
                 if (track && (t.node.children || next.children))
                     tx.mark(next.id, null);
             }
             else {
-                tx.splice(pid, box, sibs, idx, last, next);
+                tx.splice(pid, sibs, idx, last, next);
                 if (track) {
                     tx.mark(pid, next.id);
                     if (store.index.has(next.id) && next.children)
@@ -728,7 +719,7 @@ function transact(store, patches, o, track) {
         if (immutable || val)
             seal(n);
         tx.set(id, { node: n, parent: e.parent, index: e.index, depth: tx.depth(id) });
-        tx.own(e.parent, e.parent === root.id ? root : tx.get(e.parent).node).list[tx.loc(e.parent, e)] = n;
+        tx.own(e.parent).list[tx.loc(e.parent, e)] = n;
     }
     let nextRoot = root;
     const ro = tx.lists.get(root.id);
@@ -815,22 +806,34 @@ function resetStore(store, nextRoot, o) {
     const copy = detach(nextRoot, store.immutable);
     if (!isRoot(copy) || copy.id !== store.root.id)
         return "invalid_input";
-    const old = store.index, next = new Map(), order = [];
-    const err = admitChildren(copy, 1, copy.id, o.maxNodes, o, store.immutable, (node, parent, index, depth) => next.has(node.id) ? "duplicate_id" : next.size >= o.maxNodes ? "max_nodes" : (next.set(node.id, { node, parent, index, depth }), order.push(node), undefined));
+    const old = store.index, next = new Map(), boxes = [], mustSeal = store.immutable || !!o.validateNode;
+    const err = admitChildren(copy, 1, copy.id, o.maxNodes, o, store.immutable, (node, parent, index, depth, out) => {
+        const prevSize = next.size, fast = lastFast, prev = !node.children ? old.get(node.id) : undefined;
+        let e;
+        if (prev && nodesEqual(prev.node, node, Boolean(fast && prev.fast))) {
+            out[index] = prev.node;
+            e = prev.parent === parent && prev.index === index && prev.depth === depth ? prev : { node: prev.node, parent, index, depth, fast: prev.fast };
+        }
+        else if (!node.children && mustSeal)
+            seal(node);
+        next.set(node.id, e ??= { node, parent, index, depth, fast });
+        if (next.size === prevSize)
+            return "duplicate_id";
+        if (node.children)
+            boxes.push([e, out]);
+    });
     if (err)
         return err;
-    for (let i = order.length - 1; i >= 0; i--) {
-        const n = order[i], prev = old.get(n.id);
-        if (prev && nodesEqual(prev.node, n)) {
-            const e = next.get(n.id);
+    for (let i = boxes.length - 1; i >= 0; i--) {
+        const [e, out] = boxes[i], prev = old.get(e.node.id);
+        if (prev && nodesEqual(prev.node, e.node)) {
             e.node = prev.node;
-            (e.parent === copy.id ? copy : next.get(e.parent).node).children[e.index] = prev.node;
+            out[e.index] = prev.node;
         }
-        else if (store.immutable || o.validateNode)
-            seal(n);
+        else if (mustSeal)
+            seal(e.node);
     }
-    const same = copy.children.length === store.root.children.length &&
-        copy.children.every((c, i) => c === store.root.children[i]) && deepEqual(store.root, copy, true);
+    const same = nodesEqual(store.root, copy);
     if (!same && store.immutable) {
         Object.freeze(copy.children);
         Object.freeze(copy);
@@ -839,10 +842,8 @@ function resetStore(store, nextRoot, o) {
         for (const { node } of next.values())
             if (!accepted(node, o))
                 return "validation_failed";
-    if (same) {
-        store.index = next;
+    if (same)
         return { changedEntries: 0, changedNodes: 0, changes: EMPTY_CHANGES };
-    }
     const rem = [], upd = [], pl = [];
     for (const id of old.keys())
         if (!next.has(id))
@@ -851,19 +852,14 @@ function resetStore(store, nextRoot, o) {
     const log = new Set(rem);
     for (const [id, e] of next) {
         const p = old.get(id);
-        if (!p) {
+        if (!p || p.node !== e.node || p.parent !== e.parent || p.index !== e.index)
             entries++;
+        if (!p)
+            log.add(id);
+        else if (p.node !== e.node && !deepEqual(p.node, e.node, true)) {
+            upd.push(id);
             log.add(id);
         }
-        else if (p.node !== e.node) {
-            if (!deepEqual(p.node, e.node, true)) {
-                upd.push(id);
-                log.add(id);
-            }
-            entries++;
-        }
-        else if (p.parent !== e.parent || p.index !== e.index)
-            entries++;
     }
     const q = [[copy.id, copy.children]];
     for (let h = 0; h < q.length; h++) {
@@ -900,7 +896,7 @@ export function createTreeSession(root, options) {
                 st.rejected++;
             rej[c] = (rej[c] ?? 0) + 1;
             st.lastRejectionCategory = c;
-            st.lastResyncReason = resyncReason(c);
+            st.lastResyncReason = resync(c);
             if (subs.size && !notifying) {
                 notifying = true;
                 try {
@@ -940,11 +936,7 @@ export function createTreeSession(root, options) {
             get size() { return store.index.size; },
             snapshot: () => store.root,
             getNode: (id) => store.index.get(id)?.node,
-            changes() {
-                if (typeof lastChanges === "string")
-                    lastChanges = Object.freeze({ placed: EMPTY_IDS, removed: EMPTY_IDS, updated: Object.freeze([lastChanges]) });
-                return lastChanges;
-            },
+            changes: () => (typeof lastChanges === "string" ? (lastChanges = packChanges(undefined, undefined, [lastChanges])) : lastChanges),
             stats: () => ({ size: store.index.size, ...st, rejectionsByCategory: { ...rej }, subscriberCount: subs.size }),
             subscribe(listener) { const s = { listener }; subs.add(s); return () => { subs.delete(s); }; },
             apply: (patches) => run(false, patches),
@@ -958,14 +950,9 @@ export function createTreeSession(root, options) {
 function writableCopy(root) {
     const result = detach(root, false), st = [result];
     while (st.length) {
-        const p = st.pop(), src = p.children, dst = new Array(src.length);
-        for (let i = 0; i < src.length; i++) {
-            const c = detach(src[i], false);
-            if (c.children)
-                st.push(c);
-            dst[i] = c;
-        }
-        p.children = dst;
+        const p = st.pop();
+        p.children = p.children.map((x) => { const c = detach(x, false); if (c.children)
+            st.push(c); return c; });
     }
     return result;
 }
