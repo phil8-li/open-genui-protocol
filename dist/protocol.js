@@ -447,7 +447,7 @@ export function readProtocolEvent(raw, options) {
     if (!read.ok)
         return { ok: false, code: read.code, message: read.message, surfaceId: read.surfaceId };
     if (read.must)
-        return { ok: false, code: "unsupported_op", message: unsupportedOp(read.must), surfaceId: read.event.data.surfaceId };
+        return { ok: false, code: "unsupported_op", message: `${unsupportedOp(read.must)}.`, surfaceId: read.event.data.surfaceId };
     return { ok: true, event: read.event, byteLength: read.byteLength, skipped: read.skipped };
 }
-export const unsupportedOp = (at) => `This version does not know the required operation at ${at}.`;
+export const unsupportedOp = (at) => `This version does not know the required operation at ${at}`;

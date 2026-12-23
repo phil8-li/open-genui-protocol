@@ -459,6 +459,7 @@ export function createSurfaceSession(options = {}) {
     function askForSnapshot(slot, reason, epoch, revision) {
         slot.cancelTimer?.();
         slot.cancelTimer = undefined;
+        slot.asked = epoch;
         setWaiting(slot, "snapshot");
         const request = Object.freeze({ surfaceId: slot.id, epoch, revision, reason });
         trace({ kind: "snapshot_request", outcome: "asked", surfaceId: slot.id, revision, code: reason });
@@ -544,10 +545,9 @@ export function createSurfaceSession(options = {}) {
         heldBytes += read.byteLength;
         return { outcome: "held", code: "revision_gap", message };
     }
-    /** Events that can never apply to this run. When the producer answered a request with this run, nothing waits for another one. */
-    function dropOld(slot, { epoch, revision, retired }, answered) {
-        dropHeld(slot, (held) => held.epoch === epoch ? held.base < revision
-            : answered || (held.epoch === null ? epoch !== null : retired.includes(held.epoch)));
+    /** Events that can never apply to this run. `over` names one more run that ended, or this one. */
+    function dropOld(slot, { epoch, revision, retired }, over) {
+        dropHeld(slot, (held) => held.epoch === epoch ? held.base < revision : held.epoch === null || held.epoch === over || retired.includes(held.epoch));
     }
     function nextHeld(slot) {
         const s = slot.surface;
@@ -605,7 +605,7 @@ export function createSurfaceSession(options = {}) {
         catch (error) {
             if (!(error instanceof Fault))
                 throw error;
-            return at(error.code, `${error.message} ${again(s)}`);
+            return at(error.code, `${error.message}. ${again(s)}`);
         }
         s.revision = event.data.nextRevision;
         s.status = "streaming";
@@ -646,19 +646,20 @@ export function createSurfaceSession(options = {}) {
         catch (error) {
             if (!(error instanceof Fault))
                 throw error;
-            return at(error.code, s ? `${error.message} ${again(s)}` : `${error.message} Send a corrected surface.started.`);
+            return at(error.code, `${error.message}. ${s ? again(s) : "Send a corrected surface.started."}`);
         }
         if (s && s.epoch !== epoch && s.epoch !== null)
             s.retired = [...s.retired, s.epoch].slice(-MAX_RETIRED);
         if (!s)
             next.retired = [...closed.get(id) ?? []];
-        const answered = slot.waiting === "snapshot" && s?.epoch === epoch;
+        // The host asked for one run and got another one, so the run that it asked for is over.
+        const over = slot.waiting === "snapshot" ? slot.asked : epoch;
         next.epoch = epoch;
         next.revision = revision;
         next.status = "streaming";
         next.error = undefined;
         readRoot(next, root);
-        dropOld(slot, next, answered);
+        dropOld(slot, next, over);
         slot.broken = false;
         slot.place = undefined;
         slot.cancelTimer?.();
@@ -744,7 +745,7 @@ export function createSurfaceSession(options = {}) {
         return Object.freeze({ outcome: code === "unsupported_event" ? "ignored" : "rejected", surfaceId, revision: s?.revision ?? null, code, message });
     }
     // ---------------------------------------------------------------- surfaces
-    const createSlot = (id) => ({ id, surface: undefined, held: new Map(), waiting: "no", broken: false, place: undefined, cancelTimer: undefined });
+    const createSlot = (id) => ({ id, surface: undefined, held: new Map(), waiting: "no", broken: false, place: undefined, asked: null, cancelTimer: undefined });
     function createSurface(slot) {
         const { id } = slot, tree = new LiveTree(id, limits, rules);
         const s = {
@@ -872,7 +873,7 @@ export function createSurfaceSession(options = {}) {
         catch (error) {
             if (!(error instanceof Fault))
                 throw error;
-            return refused("invalid_checkpoint", `The checkpoint cannot be used. ${error.message}`);
+            return refused("invalid_checkpoint", `The checkpoint cannot be used: ${error.message}`);
         }
         const unsettled = [...ledger.all(), ...actions].filter(({ record }) => !isSettled(record)).length;
         if (unsettled > limits.maxActions)
@@ -888,7 +889,7 @@ export function createSurfaceSession(options = {}) {
         // Events that came before the restore can close their gap now.
         for (const { slot } of made) {
             if (slot.surface)
-                dropOld(slot, slot.surface, false);
+                dropOld(slot, slot.surface, slot.surface.epoch);
             for (let held = nextHeld(slot); held; held = nextHeld(slot))
                 report(held.read, advance(held.read, held.read.event));
             watchGap(slot);

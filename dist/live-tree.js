@@ -1,6 +1,6 @@
 // The store of one surface: mutable child order, position hints, an undo log and lazy snapshots.
 // It runs no host code, so nobody can read it during a transaction. The cost of a change follows the change, not the list.
-import { arrayIndex, entryBytes, equal, fail, isRecord, jsonBytes, lookup, parsePointer, put, reuse } from "./protocol.js";
+import { arrayIndex, entryBytes, equal, fail, Fault, isRecord, jsonBytes, lookup, parsePointer, put, reuse } from "./protocol.js";
 const NONE = Object.freeze([]);
 export const isBinding = (value) => isRecord(value) && Object.hasOwn(value, "$bind") && typeof value.$bind === "string";
 export const isInputRef = (value) => isRecord(value) && Object.hasOwn(value, "$input") && typeof value.$input === "string";
@@ -140,8 +140,16 @@ export class LiveTree {
     // ---------------------------------------------------------------- transactions
     /** Applies every operation or none. Throws a Fault after it restored the state. */
     apply(patch, longest = 0) {
-        return this.run(longest, () => { for (let i = 0; i < patch.length; i++)
-            this.step(patch[i], i); });
+        return this.run(longest, () => {
+            for (let i = 0; i < patch.length; i++) {
+                try {
+                    this.step(patch[i]);
+                }
+                catch (error) {
+                    throw error instanceof Fault ? new Fault(error.code, `${error.message} in operation ${i}`) : error;
+                }
+            }
+        });
     }
     /** Takes a full snapshot. Nodes are matched by id, and what did not change stays the same object. */
     reset(children, data, longest = 0) {
@@ -230,13 +238,13 @@ export class LiveTree {
                 this.each(kid, visit);
     }
     // ---------------------------------------------------------------- operations
-    step(op, i) {
+    step(op) {
         if (op.op === "data")
-            return this.write(op.path, Object.hasOwn(op, "value") ? op.value : undefined, i);
+            return this.write(op.path, Object.hasOwn(op, "value") ? op.value : undefined);
         if (op.op === "insert") {
-            const parent = this.container(op.parentId, i), kids = parent.kids, at = op.index ?? kids.length;
+            const parent = this.container(op.parentId), kids = parent.kids, at = op.index ?? kids.length;
             if (at > kids.length)
-                fail("out_of_range", `Operation ${i} inserts at ${at}, but "${parent.id}" has ${kids.length} children.`);
+                fail("out_of_range", `Index ${at} is past the ${kids.length} children of "${parent.id}"`);
             const pool = { fresh: [] };
             this.log.push({ op: "swap", gone: NONE, fresh: pool.fresh });
             const entry = this.admit(op.node, parent, at, this.depth(parent) + 1, pool);
@@ -247,17 +255,17 @@ export class LiveTree {
         const entry = this.index.get(op.nodeId);
         if (!entry)
             return fail(op.nodeId === this.root.id ? "invalid_target" : "unknown_node", op.nodeId === this.root.id
-                ? `Operation ${i} (${op.op}) names the surface itself.` : `Unknown node "${op.nodeId}" in operation ${i}.`);
+                ? `The surface itself cannot be the target` : `Unknown node "${op.nodeId}"`);
         if (op.op === "set")
             this.set(entry, op.props, op.unset);
         else if (op.op === "append") {
             const prop = op.prop ?? "text", text = Object.hasOwn(entry.props, prop) ? entry.props[prop] : undefined;
             if (typeof text !== "string")
-                return fail("invalid_target", `Operation ${i} appends to "${prop}" of "${entry.id}", which is not a string.`);
+                return fail("invalid_target", `Property "${prop}" of "${entry.id}" is not a string`);
             if (!op.text)
                 return;
             if (text.length + op.text.length > this.limits.maxTextLength)
-                fail("max_text", `Operation ${i} makes "${prop}" of "${entry.id}" longer than ${this.limits.maxTextLength} characters.`);
+                fail("max_text", `Node "${entry.id}" gets text longer than ${this.limits.maxTextLength} characters`);
             const next = { ...entry.props };
             put(next, prop, text + op.text);
             this.setProps(entry, entry.type, Object.freeze(next));
@@ -272,21 +280,21 @@ export class LiveTree {
             this.log.push({ op: "remove", entry, parent, at, gone });
         }
         else if (op.op === "move")
-            this.move(entry, op.parentId, op.index, i);
+            this.move(entry, op.parentId, op.index);
         else {
             if (op.node.id !== entry.id)
-                fail("replacement_id_mismatch", `Operation ${i} replaces "${entry.id}" with a node named "${op.node.id}".`);
+                fail("replacement_id_mismatch", `The replacement of "${entry.id}" has the id "${op.node.id}"`);
             const pool = this.release([entry]);
             this.admit(op.node, entry.parent, entry.at, this.depth(entry.parent) + 1, pool);
         }
     }
-    container(id, i) {
+    container(id) {
         const parent = id === this.root.id ? this.root : this.index.get(id);
         if (!parent)
-            return fail("unknown_node", `Unknown parent "${id}" in operation ${i}.`);
+            return fail("unknown_node", `Unknown parent "${id}"`);
         if (!parent.kids) {
             if (!this.rules.container(parent.type))
-                fail("invalid_target", `Operation ${i} puts a node into "${id}", which takes no children.`);
+                fail("invalid_target", `Node "${id}" takes no children`);
             this.log.push({ op: "kids", entry: parent, kids: undefined });
             parent.kids = [];
         }
@@ -298,15 +306,15 @@ export class LiveTree {
             depth++;
         return depth;
     }
-    move(entry, parentId, index, i) {
-        const parent = this.container(parentId, i), from = entry.parent;
+    move(entry, parentId, index) {
+        const parent = this.container(parentId), from = entry.parent;
         for (let up = parent; up; up = up.parent) {
             if (up === entry)
-                fail("invalid_move", `Operation ${i} moves "${entry.id}" into itself.`);
+                fail("invalid_move", `Node "${entry.id}" cannot move into itself`);
         }
         const room = parent.kids.length - (parent === from ? 1 : 0), at = index ?? room;
         if (at > room)
-            fail("out_of_range", `Operation ${i} moves to ${at}, but "${parent.id}" has ${room} other children.`);
+            fail("out_of_range", `Index ${at} is past the ${room} other children of "${parent.id}"`);
         const was = this.position(entry);
         if (parent === from && was === at)
             return;
@@ -321,7 +329,7 @@ export class LiveTree {
     }
     checkDepth(entry, depth) {
         if (depth > this.limits.maxDepth)
-            fail("max_depth", `Node "${entry.id}" is deeper than ${this.limits.maxDepth} levels.`);
+            fail("max_depth", `Node "${entry.id}" is deeper than ${this.limits.maxDepth} levels`);
         if (entry.kids)
             for (const kid of entry.kids)
                 this.checkDepth(kid, depth + 1);
@@ -359,7 +367,7 @@ export class LiveTree {
     }
     checkText(id, value) {
         if (this.longest > this.limits.maxTextLength && hasLongText(value, this.limits.maxTextLength)) {
-            fail("max_text", `Node "${id}" has text longer than ${this.limits.maxTextLength} characters.`);
+            fail("max_text", `Node "${id}" has text longer than ${this.limits.maxTextLength} characters`);
         }
     }
     /** Takes subtrees out of the index. `admit` finds their entries again by id. */
@@ -376,11 +384,11 @@ export class LiveTree {
     admit(node, parent, at, depth, pool) {
         const { id, type, children, ...own } = node;
         if (depth > this.limits.maxDepth)
-            fail("max_depth", `Node "${id}" is deeper than ${this.limits.maxDepth} levels.`);
+            fail("max_depth", `Node "${id}" is deeper than ${this.limits.maxDepth} levels`);
         if (id === this.root.id || this.index.has(id))
-            fail("duplicate_id", `Node id "${id}" exists already.`);
+            fail("duplicate_id", `Node id "${id}" exists already`);
         if (this.index.size >= this.limits.maxNodes)
-            fail("max_nodes", `The surface has more than ${this.limits.maxNodes} nodes.`);
+            fail("max_nodes", `The surface has more than ${this.limits.maxNodes} nodes`);
         this.checkText(id, own);
         let entry = pool.entries?.get(id);
         if (entry) {
@@ -412,27 +420,27 @@ export class LiveTree {
         entry.kids = kids;
     }
     // ---------------------------------------------------------------- data
-    write(path, value, i) {
+    write(path, value) {
         const keys = parsePointer(path);
         if (!keys)
-            return fail("invalid_path", `Operation ${i} has a malformed path. Use a JSON pointer such as "/total" with at most 64 keys.`);
+            return fail("invalid_path", `The path is not a JSON pointer such as "/total" with at most 64 keys`);
         const before = this.data, bytes = this.dataBytes;
         // No data at all counts as an empty object, so a producer can start without it.
-        const next = this.place(keys.length && before === undefined ? {} : before, keys, 0, value, i);
+        const next = this.place(keys.length && before === undefined ? {} : before, keys, 0, value);
         if (before === undefined && keys.length)
             this.dataBytes += 2;
         this.log.push({ op: "data", data: before, bytes });
         this.data = next;
         this.checkData();
     }
-    place(node, keys, at, value, i) {
+    place(node, keys, at, value) {
         if (at === keys.length) {
             this.dataBytes += jsonBytes(value) - jsonBytes(node);
             this.paths.push(keys);
             return value === undefined ? undefined : reuse(node, value);
         }
         const key = keys[at], last = at === keys.length - 1;
-        const missing = () => fail("invalid_path", `Operation ${i} writes to a path whose parent "${keys[at - 1] ?? ""}" has no place "${key}".`);
+        const missing = () => fail("invalid_path", `The data has no place "/${keys.slice(0, at + 1).join("/").slice(0, 200)}"`);
         if (Array.isArray(node)) {
             const copy = node.slice();
             if (key === "-" && last && value !== undefined) {
@@ -451,13 +459,13 @@ export class LiveTree {
                     copy.splice(index, 1);
                 }
                 else
-                    copy[index] = this.place(node[index], keys, at + 1, value, i);
+                    copy[index] = this.place(node[index], keys, at + 1, value);
             }
             return Object.freeze(copy);
         }
         if (!isRecord(node))
             return missing();
-        const own = Object.hasOwn(node, key), copy = {};
+        const own = Object.hasOwn(node, key);
         if (!own && !last)
             return missing();
         if (last && value === undefined) {
@@ -465,6 +473,7 @@ export class LiveTree {
                 return node;
             this.dataBytes -= entryBytes(key, node[key]);
             this.paths.push(keys);
+            const copy = {};
             for (const name of Object.keys(node))
                 if (name !== key)
                     put(copy, name, node[name]);
@@ -472,14 +481,14 @@ export class LiveTree {
         }
         if (!own)
             this.dataBytes += entryBytes(key, undefined);
-        const child = this.place(own ? node[key] : undefined, keys, at + 1, value, i);
-        Object.assign(copy, node);
-        put(copy, key, child);
-        return Object.freeze(copy);
+        // Spread, not Object.assign: an own "__proto__" key must stay a key.
+        const next = { ...node };
+        put(next, key, this.place(own ? node[key] : undefined, keys, at + 1, value));
+        return Object.freeze(next);
     }
     checkData() {
         if (this.dataBytes > this.limits.maxDataBytes)
-            fail("max_data", `The surface data is larger than ${this.limits.maxDataBytes} bytes.`);
+            fail("max_data", `The surface data is larger than ${this.limits.maxDataBytes} bytes`);
     }
     // ---------------------------------------------------------------- commit
     attached(entry) { return this.index.get(entry.id) === entry; }
