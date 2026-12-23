@@ -1,0 +1,354 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Open GenUI Protocol — Protocol Inspector</title>
+  <link rel="canonical" href="https://phil8-li.github.io/open-genui-protocol/inspector.html" />
+  <meta name="description" content="Step through protocol 2 interfaces or a pasted recording locally. Inspect the rendered surface, outline, and trace." />
+  <style>
+    :root {
+      color-scheme: light dark;
+      --line: #8884;
+      --field: #8888;
+      --error-bg: #d1242f18;
+      --error: #d1242f;
+      --code: #8881;
+      --badge: #8886;
+    }
+    button, input, select, textarea { text-rendering: inherit; font: inherit; }
+    button { min-height: 36px; padding: 0.35rem 0.75rem; }
+    button:enabled { cursor: pointer; }
+    h1 { font-size: clamp(1.5rem, 4vw, 2rem); }
+    body {
+      text-rendering: geometricPrecision;
+      overflow-wrap: anywhere;
+      font-family: system-ui, -apple-system, sans-serif;
+      max-width: 960px;
+      margin: 2rem auto;
+      padding: 0 1rem 3rem;
+      line-height: 1.5;
+    }
+    header { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; flex-wrap: wrap; }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      align-items: center;
+      margin: 1rem 0;
+      padding: 0.75rem;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+    }
+    .controls select {
+      min-height: 36px;
+      padding: 0.25rem 0.5rem;
+      border: 1px solid var(--field);
+      border-radius: 6px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
+      gap: 1rem;
+      margin-top: 1rem;
+    }
+    .panel {
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 1rem;
+    }
+    .panel > h2 { margin-top: 0; font-size: 1rem; }
+    textarea {
+      width: 100%;
+      box-sizing: border-box;
+      min-height: 6rem;
+      padding: 0.5rem;
+      border: 1px solid var(--field);
+      border-radius: 6px;
+      font-family: ui-monospace, SFMono-Regular, monospace;
+      font-size: 0.85rem;
+    }
+    .row { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.5rem; align-items: center; }
+    pre {
+      margin: 0;
+      padding: 0.75rem;
+      border-radius: 6px;
+      background: var(--code);
+      white-space: pre-wrap;
+      overflow-x: auto;
+      font-size: 0.85rem;
+    }
+    .badge {
+      display: inline-block;
+      padding: 0.15rem 0.5rem;
+      border-radius: 999px;
+      font-size: 0.85rem;
+      border: 1px solid var(--badge);
+    }
+    .error-msg {
+      margin-top: 0.5rem;
+      padding: 0.5rem 0.75rem;
+      border-radius: 6px;
+      border: 1px solid var(--error);
+      background: var(--error-bg);
+    }
+    .log { margin-top: 0.75rem; font-size: 0.9rem; min-height: 1.5rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>GenUI Protocol Inspector</h1>
+    <a href="./index.html">&larr; Home</a>
+  </header>
+  <p>
+    Choose a built-in interface or paste a JSON recording, then step through events locally.
+    No network calls are made.
+  </p>
+
+  <noscript>JavaScript is required to run the local protocol inspector. <a href="./index.html">Return home</a>.</noscript>
+  <p id="unavailable" class="error-msg" role="alert" hidden>Inspector modules are unavailable. Build the package with <code>npm run build</code> and open this page from a local server.</p>
+
+  <div class="controls" inert>
+    <label>
+      Interface
+      <select id="interface-select"></select>
+    </label>
+    <label>
+      Surface
+      <select id="surface-select"></select>
+    </label>
+    <button id="prev" type="button">Prev</button>
+    <button id="next" type="button">Next</button>
+    <label>
+      Event <input id="slider" type="range" min="0" max="0" value="0" />
+      <span id="step-label">0 / 0</span>
+    </label>
+    <label>
+      <input id="apply-steps" type="checkbox" checked /> Run fixture inputs &amp; actions
+    </label>
+  </div>
+
+  <section class="panel">
+    <h2>Paste Recording (<code>open-genui-recording</code> v1 or JSON event array)</h2>
+    <textarea id="recording-input" placeholder='{"format":"open-genui-recording","version":1,"dropped":0,"events":[...]}'></textarea>
+    <div class="row">
+      <button id="load-recording" type="button">Load pasted recording</button>
+      <button id="export-redacted" type="button">Copy redacted recording JSON</button>
+      <span id="recording-status"></span>
+    </div>
+    <p id="parse-error" class="error-msg" role="alert" hidden></p>
+  </section>
+
+  <div class="grid">
+    <section class="panel">
+      <h2>Rendered Surface <span id="status-badge" class="badge"></span></h2>
+      <div id="surface"></div>
+      <div id="action-log" class="log"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Surface Outline (<code>outline</code>)</h2>
+      <pre id="outline-output"></pre>
+    </section>
+  </div>
+
+  <div class="grid">
+    <section class="panel">
+      <h2>Trace &amp; Explanations (<code>createInspector</code>)</h2>
+      <pre id="trace-output"></pre>
+    </section>
+
+    <section class="panel">
+      <h2>Last Replayed Event</h2>
+      <pre id="event-json"></pre>
+    </section>
+  </div>
+
+  <script type="module">
+    const [surfaceMod, domMod, inspectMod, fixtureMod] = await Promise.all([
+      import("./dist/surface.js"),
+      import("./dist/dom.js"),
+      import("./dist/inspect.js"),
+      import("./fixtures/interfaces.mjs"),
+    ]).catch((error) => {
+      document.querySelector("#unavailable").hidden = false
+      throw error
+    })
+
+    const { createSurfaceSession } = surfaceMod
+    const { mountSurface } = domMod
+    const { createInspector, createRecorder, outline, replayInto } = inspectMod
+    const { interfaces } = fixtureMod
+
+    const controls = document.querySelector(".controls")
+    const ifaceSelect = document.querySelector("#interface-select")
+    const surfaceSelect = document.querySelector("#surface-select")
+    const prevBtn = document.querySelector("#prev")
+    const nextBtn = document.querySelector("#next")
+    const slider = document.querySelector("#slider")
+    const stepLabel = document.querySelector("#step-label")
+    const applyStepsBox = document.querySelector("#apply-steps")
+    const recordingInput = document.querySelector("#recording-input")
+    const loadBtn = document.querySelector("#load-recording")
+    const exportBtn = document.querySelector("#export-redacted")
+    const recordingStatus = document.querySelector("#recording-status")
+    const parseError = document.querySelector("#parse-error")
+    const surfaceRoot = document.querySelector("#surface")
+    const statusBadge = document.querySelector("#status-badge")
+    const actionLog = document.querySelector("#action-log")
+    const outlineOutput = document.querySelector("#outline-output")
+    const traceOutput = document.querySelector("#trace-output")
+    const eventJson = document.querySelector("#event-json")
+
+    for (const item of interfaces) {
+      const opt = document.createElement("option")
+      opt.value = item.id
+      opt.textContent = item.title
+      ifaceSelect.append(opt)
+    }
+
+    let currentRecording = null
+    let currentSteps = []
+    let currentSession = null
+    let currentMount = null
+    let activeSurfaceId = ""
+
+    function makeRecordingFromEvents(events) {
+      const rec = createRecorder({ redact: false, now: () => 0 })
+      for (const ev of events) rec.record(ev)
+      return rec.recording()
+    }
+
+    function selectInterface(id) {
+      const item = interfaces.find((x) => x.id === id) ?? interfaces[0]
+      currentRecording = makeRecordingFromEvents(item.events)
+      currentSteps = item.steps
+      activeSurfaceId = item.id
+      parseError.hidden = true
+      recordingStatus.textContent = `Loaded fixture "${item.title}" (${item.events.length} events).`
+      slider.max = String(currentRecording.events.length)
+      slider.value = String(currentRecording.events.length)
+      renderAt(currentRecording.events.length)
+    }
+
+    function renderAt(stepCount) {
+      const total = currentRecording ? currentRecording.events.length : 0
+      const clamped = Math.max(0, Math.min(total, stepCount))
+      slider.value = String(clamped)
+      stepLabel.textContent = `${clamped} / ${total}`
+      prevBtn.disabled = clamped <= 0
+      nextBtn.disabled = clamped >= total
+
+      if (currentMount) { currentMount.dispose(); currentMount = null }
+      if (currentSession) { currentSession.dispose(); currentSession = null }
+      surfaceRoot.replaceChildren()
+      actionLog.textContent = ""
+
+      const inspector = createInspector()
+      const session = createSurfaceSession({
+        onTrace: (entry) => inspector.onTrace(entry),
+        onAction: (request) => {
+          actionLog.textContent = `Action ${request.name} (${request.id}) at rev ${request.revision}`
+          return { status: "succeeded" }
+        },
+      })
+      currentSession = session
+
+      if (currentSteps.length && applyStepsBox.checked) {
+        for (let i = 0; i < clamped; i++) {
+          session.receive(currentRecording.events[i].event)
+          const view = session.surface(activeSurfaceId)
+          if (!view) continue
+          for (const step of currentSteps) {
+            if (step.after !== i) continue
+            if (step.input) view.setInput(step.input[0], step.input[1])
+            if (step.act) view.act(step.act)
+          }
+        }
+      } else if (currentRecording) {
+        replayInto(session, currentRecording, { until: clamped })
+      }
+
+      const ids = session.surfaceIds()
+      surfaceSelect.replaceChildren()
+      for (const sid of ids) {
+        const opt = document.createElement("option")
+        opt.value = sid
+        opt.textContent = sid
+        surfaceSelect.append(opt)
+      }
+      if (!ids.includes(activeSurfaceId)) activeSurfaceId = ids[0] ?? ""
+      if (activeSurfaceId) surfaceSelect.value = activeSurfaceId
+
+      const view = activeSurfaceId ? session.surface(activeSurfaceId) : undefined
+      if (view) {
+        const info = view.info()
+        statusBadge.textContent = `${info.status} · rev ${info.revision}`
+        currentMount = mountSurface(surfaceRoot, session, activeSurfaceId)
+        outlineOutput.textContent = outline(view)
+      } else {
+        statusBadge.textContent = "empty"
+        outlineOutput.textContent = "(no surface open at this step)"
+      }
+
+      const counts = inspector.counts()
+      const lines = [
+        `Counts: ${JSON.stringify(counts)}`,
+        "",
+        ...inspector.entries().map((entry, idx) =>
+          `${idx + 1}. [${entry.kind}:${entry.outcome}] ${entry.surfaceId ?? "-"} ${entry.code ?? entry.eventType ?? ""} — ${inspector.explain(entry)}`,
+        ),
+      ]
+      traceOutput.textContent = lines.join("\n")
+      eventJson.textContent = clamped > 0
+        ? JSON.stringify(currentRecording.events[clamped - 1].event, null, 2)
+        : "(before first event)"
+    }
+
+    ifaceSelect.addEventListener("change", () => selectInterface(ifaceSelect.value))
+    surfaceSelect.addEventListener("change", () => {
+      activeSurfaceId = surfaceSelect.value
+      renderAt(Number(slider.value))
+    })
+    slider.addEventListener("input", () => renderAt(Number(slider.value)))
+    prevBtn.addEventListener("click", () => renderAt(Number(slider.value) - 1))
+    nextBtn.addEventListener("click", () => renderAt(Number(slider.value) + 1))
+    applyStepsBox.addEventListener("change", () => renderAt(Number(slider.value)))
+
+    loadBtn.addEventListener("click", () => {
+      parseError.hidden = true
+      try {
+        const parsed = JSON.parse(recordingInput.value)
+        if (Array.isArray(parsed)) {
+          currentRecording = makeRecordingFromEvents(parsed)
+        } else if (parsed && parsed.format === "open-genui-recording" && parsed.version === 1 && Array.isArray(parsed.events)) {
+          currentRecording = parsed
+        } else {
+          throw new Error('Expected an open-genui-recording v1 object or a JSON array of events.')
+        }
+        currentSteps = []
+        activeSurfaceId = ""
+        slider.max = String(currentRecording.events.length)
+        slider.value = String(currentRecording.events.length)
+        recordingStatus.textContent = `Loaded pasted recording (${currentRecording.events.length} events, ${currentRecording.dropped} dropped).`
+        renderAt(currentRecording.events.length)
+      } catch (error) {
+        parseError.textContent = error instanceof Error ? error.message : "Invalid recording JSON."
+        parseError.hidden = false
+      }
+    })
+
+    exportBtn.addEventListener("click", () => {
+      if (!currentRecording) return
+      const rec = createRecorder({ redact: true, now: () => 0 })
+      for (const item of currentRecording.events) rec.record(item.event)
+      const json = JSON.stringify(rec.recording(), null, 2)
+      recordingInput.value = json
+      recordingStatus.textContent = "Wrote redacted recording JSON into the text box."
+    })
+
+    controls.inert = false
+    selectInterface(interfaces[0].id)
+  </script>
+</body>
+</html>
