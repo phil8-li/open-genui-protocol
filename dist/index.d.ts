@@ -129,19 +129,41 @@ export type DraftScope = {
 };
 /** Host helper to scope user input drafts cleanly per surfaceId. */
 export declare function createDraftScope(): DraftScope;
-export type RenderKeyedOptions = {
+/** What happened to a value that the user gave a field, when an update took away its option. */
+export type DraftNotice = Readonly<{
+    surfaceId: string;
+    nodeId: string;
+    /** held: the control shows something else now; the value waits. restored: it is
+     * back. off_list: the control still shows it, but it is not an option. */
+    kind: "held" | "restored" | "off_list";
+    value: string;
+    shown: string | undefined;
+}>;
+type SelectMode = {
+    /** What a select does with a user's value that is not an enabled option. "hold"
+     * (default) shows the producer's choice and keeps the value for later. "show"
+     * keeps it selected in an extra last option, and the draft stays in the map. */
+    offList?: "hold" | "show";
+    /** What a select shows when nobody chose a value. "first" (default) shows the
+     * first enabled option. "placeholder" shows the placeholder and has no value. */
+    emptySelect?: "first" | "placeholder";
+};
+export type RenderKeyedOptions = SelectMode & {
     onSelect?: (id: string) => void;
     /** Optional host-owned session set. Claim each (surface ID, button ID) once,
      * before onSelect, including across remounts. Not authorization or durable dedup. */
     actionKeys?: Set<string>;
     drafts?: Map<string, string>;
     onDraft?: (id: string, value: string) => void;
+    /** Called after the DOM is up to date, once for each change. At most 1,000 values
+     * wait for one drafts map; the oldest goes first. */
+    onDraftNotice?: (notice: DraftNotice) => void;
     draftKey?: (surfaceId: string, nodeId: string) => string;
     onComposition?: (id: string, phase: "start" | "update" | "end", data: string) => void;
     onMetrics?: (metrics: RenderMetrics) => void;
     observer?: SurfaceObserver;
 };
-export type RenderTextOptions = {
+export type RenderTextOptions = SelectMode & {
     drafts?: Map<string, string>;
     draftKey?: (surfaceId: string, nodeId: string) => string;
 };
@@ -192,6 +214,20 @@ export declare function replay(events: Iterable<unknown>, options?: ReplayOption
 export declare function replaySurfaces(events: Iterable<unknown>, options?: Omit<ReplayOptions, "initialState" | "checkpoint"> & {
     resume?: ReadonlyMap<string, ReplayResult>;
 }): ReadonlyMap<string, ReplayResult>;
+export type FieldReading = Readonly<{
+    id: string;
+    label: string;
+    value: string | undefined;
+    /** default: a select shows its first enabled option and nobody chose it. */
+    source: "draft" | "server" | "default" | "none";
+    /** A value of the user that the control does not show. */
+    held?: string;
+}>;
+/** Every field in document order, with the value that `renderKeyed` shows for the same options. */
+export declare function readFields(state: State, options?: SelectMode & {
+    drafts?: Map<string, string>;
+    draftKey?: (surfaceId: string, nodeId: string) => string;
+}): readonly FieldReading[];
 /** Render a surface state as plain text without requiring a DOM. */
 export declare function renderText(state: State, options?: RenderTextOptions): string;
 /** Use a persistent, host-owned sibling region. Failures retain role=alert. */

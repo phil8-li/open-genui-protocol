@@ -177,10 +177,17 @@ export function createDraftScope() {
             return map;
         },
         clear(surfaceId) {
-            if (surfaceId === undefined)
+            if (surfaceId === undefined) {
+                for (const map of scopes.values())
+                    heldDrafts.delete(map);
                 scopes.clear();
-            else
+            }
+            else {
+                const map = scopes.get(surfaceId);
+                if (map)
+                    heldDrafts.delete(map);
                 scopes.delete(surfaceId);
+            }
         },
     };
 }
@@ -1312,39 +1319,81 @@ function failureAlertText(state) {
     return state.error ? `${state.error.message} (${state.error.code})` : "Surface failed.";
 }
 const defaultDraftKey = (_surfaceId, nodeId) => nodeId;
-function resolveSelectValue(options, serverValue, draftValue) {
+const MAX_HELD_DRAFTS = 1000;
+const heldDrafts = new WeakMap();
+/** The user's value for a field: the draft, else a value that waits for its option. */
+function userValueOf(drafts, key) {
+    if (!drafts)
+        return undefined;
+    const draft = drafts.get(key);
+    if (draft !== undefined)
+        return draft;
+    const held = heldDrafts.get(drafts)?.get(key);
+    return held?.parked ? held.value : undefined;
+}
+/** The one place that decides what a select shows. Renderers and readFields share it. */
+function resolveSelectValue(options, serverValue, userValue, mode) {
     const enabledValues = new Set();
-    let firstEnabled = undefined;
-    let firstEnabledLabel = undefined;
-    let serverValid = false;
-    let serverLabel = undefined;
-    let draftValid = false;
-    let draftLabel = undefined;
+    let first;
+    let server;
+    let user;
+    let disabledUser;
     for (let i = 0; i < options.length; i += 1) {
         const opt = options[i];
-        if (opt.disabled === true)
+        if (opt.disabled === true) {
+            if (userValue !== undefined && opt.value === userValue)
+                disabledUser = opt;
             continue;
+        }
         enabledValues.add(opt.value);
-        if (firstEnabled === undefined) {
-            firstEnabled = opt.value;
-            firstEnabledLabel = opt.label;
-        }
-        if (serverValue !== undefined && opt.value === serverValue) {
-            serverValid = true;
-            serverLabel = opt.label;
-        }
-        if (draftValue !== undefined && opt.value === draftValue) {
-            draftValid = true;
-            draftLabel = opt.label;
-        }
+        if (first === undefined)
+            first = opt;
+        if (serverValue !== undefined && opt.value === serverValue)
+            server = opt;
+        if (userValue !== undefined && opt.value === userValue)
+            user = opt;
     }
-    if (draftValid) {
-        return { value: draftValue, label: draftLabel, draftValid: true, enabledValues, firstEnabled };
+    if (user) {
+        return { value: user.value, label: user.label, source: "draft", offList: false, enabledValues };
     }
-    if (serverValid) {
-        return { value: serverValue, label: serverLabel, draftValid: false, enabledValues, firstEnabled };
+    if (userValue !== undefined && mode?.offList === "show") {
+        return { value: userValue, label: disabledUser?.label ?? userValue, source: "draft", offList: true, enabledValues };
     }
-    return { value: firstEnabled, label: firstEnabledLabel, draftValid: false, enabledValues, firstEnabled };
+    if (server) {
+        return { value: server.value, label: server.label, source: "server", offList: false, enabledValues };
+    }
+    if (first && mode?.emptySelect !== "placeholder") {
+        return { value: first.value, label: first.label, source: "default", offList: false, enabledValues };
+    }
+    return { value: undefined, label: undefined, source: "none", offList: false, enabledValues };
+}
+/** Every field in document order, with the value that `renderKeyed` shows for the same options. */
+export function readFields(state, options) {
+    const draftKey = options?.draftKey ?? defaultDraftKey;
+    const readings = [];
+    for (const rawNode of state.items) {
+        if (rawNode.type !== "field")
+            continue;
+        const id = typeof rawNode.id === "string" ? rawNode.id : "";
+        const label = typeof rawNode.label === "string" ? rawNode.label : "";
+        const serverValue = typeof rawNode.value === "string" ? rawNode.value : undefined;
+        const key = draftKey(state.id, id);
+        const userValue = userValueOf(options?.drafts, key);
+        let value;
+        let source;
+        if (Array.isArray(rawNode.options)) {
+            ({ value, source } = resolveSelectValue(extractSafeOptions(rawNode.options), serverValue, userValue, options));
+        }
+        else {
+            const draft = options?.drafts?.get(key);
+            value = draft ?? serverValue;
+            source = draft !== undefined ? "draft" : serverValue !== undefined ? "server" : "none";
+        }
+        readings.push(userValue !== undefined && source !== "draft"
+            ? { id, label, value, source, held: userValue }
+            : { id, label, value, source });
+    }
+    return readings;
 }
 /** Render a surface state as plain text without requiring a DOM. */
 export function renderText(state, options) {
@@ -1371,7 +1420,7 @@ export function renderText(state, options) {
                 const optLabels = [];
                 for (let i = 0; i < opts.length; i += 1)
                     optLabels.push(opts[i].label);
-                const resolved = resolveSelectValue(opts, rawServerValue, draftValue);
+                const resolved = resolveSelectValue(opts, rawServerValue, userValueOf(options?.drafts, key), options);
                 const suffix = optLabels.length > 0 ? ` [${optLabels.join(", ")}]` : "";
                 if (resolved.label !== undefined && resolved.label.length > 0) {
                     lines.push(`${rawNode.label}: ${resolved.label}${suffix}`);
@@ -1410,6 +1459,114 @@ export function renderText(state, options) {
 }
 const fieldBindings = new WeakMap();
 const buttonBindings = new WeakMap();
+function heldDraftOf(binding, key) {
+    return binding.drafts ? heldDrafts.get(binding.drafts)?.get(key) : binding.held;
+}
+function setHeldDraft(binding, key, held) {
+    const { drafts } = binding;
+    if (!drafts) {
+        binding.held = held;
+        return;
+    }
+    let byKey = heldDrafts.get(drafts);
+    if (!held) {
+        byKey?.delete(key);
+        return;
+    }
+    if (!byKey)
+        heldDrafts.set(drafts, (byKey = new Map()));
+    byKey.delete(key);
+    if (byKey.size >= MAX_HELD_DRAFTS)
+        byKey.delete(byKey.keys().next().value);
+    byKey.set(key, held);
+}
+/** The user made a newer choice, so nothing waits any more. */
+function forgetHeldDraft(binding, key) {
+    binding.kept = undefined;
+    if (heldDraftOf(binding, key))
+        setHeldDraft(binding, key, undefined);
+}
+// Notices of the current pass. renderKeyed sends them after the DOM is up to date.
+let passNotices;
+function swapNotices(next) {
+    const prior = passNotices;
+    passNotices = next;
+    return prior;
+}
+function notice(binding, kind, value, shown) {
+    const { surfaceId, nodeId } = binding;
+    (passNotices ??= []).push({ surfaceId, nodeId, kind, value, shown });
+}
+/** A text field shows every draft, so a value that waited in the map is back. */
+function syncInputRecord(binding, key, userValue) {
+    const held = heldDraftOf(binding, key);
+    if (!held || (userValue === undefined && held.parked))
+        return;
+    setHeldDraft(binding, key, undefined);
+    if (held.value === userValue)
+        notice(binding, "restored", held.value, userValue);
+}
+// A claimed button that has focus is only aria-disabled until it loses focus:
+// `disabled` would send a keyboard user back to <body>.
+const claimedButtons = new WeakMap();
+const hasFocus = (el) => getActiveElement(el, el.ownerDocument) === el;
+function disableClaimed(button) {
+    if (button.disabled || !hasFocus(button) || typeof button.addEventListener !== "function") {
+        const mutated = enableClaimed(button);
+        if (button.disabled)
+            return mutated;
+        button.disabled = true;
+        return true;
+    }
+    let onBlur = claimedButtons.get(button);
+    if (!onBlur) {
+        onBlur = () => {
+            if (hasFocus(button))
+                return; // only the window lost focus
+            enableClaimed(button);
+            button.disabled = true;
+        };
+        claimedButtons.set(button, onBlur);
+    }
+    button.addEventListener("blur", onBlur);
+    return setAttr(button, "aria-disabled", "true");
+}
+/** Undo the aria-disabled state. */
+function enableClaimed(button) {
+    const onBlur = claimedButtons.get(button);
+    if (!onBlur)
+        return false;
+    button.removeEventListener("blur", onBlur);
+    button.removeAttribute("aria-disabled");
+    claimedButtons.delete(button);
+    return true;
+}
+/** Set text. When it only grows, keep the text node, so a reader's selection stays. */
+function writeText(el, text) {
+    const old = el.textContent ?? "";
+    if (old === text)
+        return false;
+    const node = el.firstChild;
+    if (old.length > 0 && node && node === el.lastChild && node.nodeType === 3 &&
+        typeof node.appendData === "function" && text.startsWith(old)) {
+        node.appendData(text.slice(old.length));
+    }
+    else {
+        el.textContent = text;
+    }
+    return true;
+}
+let nextFieldId = 0;
+/** Connect label and control. The id is the same for each mount of a surface, unless
+ * another root of the page already shows it: then a counter keeps them apart. */
+function bindLabel(root, labelEl, control, surfaceId, nodeId) {
+    const base = `genui-field-${surfaceId.length}-${surfaceId}-${nodeId}`;
+    const scope = typeof root.getRootNode === "function" ? root.getRootNode() : undefined;
+    const other = typeof scope?.getElementById === "function" ? scope.getElementById(base) : null;
+    const id = other && !isDescendantOrSelf(root, other) ? `${base}-${++nextFieldId}` : base;
+    setAttr(control, "id", id);
+    setAttr(labelEl, "for", id);
+}
 function setAttr(el, name, value) {
     if (typeof el.setAttribute !== "function")
         return false;
@@ -1482,13 +1639,27 @@ function compositionData(ev) {
     }
     return "";
 }
-function getCurrentSelectValue(selectEl) {
+function getCurrentSelectValue(selectEl, binding) {
+    if (binding.placeholderEl?.selected)
+        return undefined;
     if (typeof selectEl.selectedIndex === "number") {
         return selectEl.selectedIndex < 0 ? undefined : selectEl.value;
     }
     return selectEl.value;
 }
-function applySelectTarget(selectEl, targetValue) {
+function applySelectTarget(selectEl, binding, targetValue, offList) {
+    if (binding.placeholderEl || binding.offListEl) {
+        // The extra option can share its value with a real one, so choose the element.
+        const optEl = targetValue === undefined
+            ? binding.placeholderEl
+            : offList ? binding.offListEl : binding.optionMap?.get(targetValue);
+        if (optEl) {
+            if (optEl.selected)
+                return false;
+            optEl.selected = true;
+            return true;
+        }
+    }
     if (targetValue === undefined) {
         if (typeof selectEl.selectedIndex === "number") {
             if (selectEl.selectedIndex !== -1) {
@@ -1503,18 +1674,61 @@ function applySelectTarget(selectEl, targetValue) {
         }
         return false;
     }
-    if (getCurrentSelectValue(selectEl) !== targetValue) {
+    if (getCurrentSelectValue(selectEl, binding) !== targetValue) {
         selectEl.value = targetValue;
         return true;
     }
     return false;
 }
+/** Add, change or remove one of the two options that are not in the item. */
+function syncExtraOption(doc, selectEl, binding, kind, value, label) {
+    const slot = kind === "placeholder" ? "placeholderEl" : "offListEl";
+    let optEl = binding[slot];
+    if (value === undefined) {
+        if (!optEl)
+            return false;
+        if (optEl.parentNode === selectEl)
+            selectEl.removeChild(optEl);
+        binding[slot] = undefined;
+        return true;
+    }
+    let mutated = false;
+    if (!optEl) {
+        optEl = doc.createElement("option");
+        setAttr(optEl, `data-${kind}`, "true");
+        if (kind === "placeholder") {
+            optEl.disabled = true;
+            optEl.hidden = true;
+        }
+        binding[slot] = optEl;
+    }
+    if (optEl.value !== value)
+        optEl.value = value;
+    if (setAttr(optEl, "value", value))
+        mutated = true;
+    if (optEl.textContent !== label) {
+        optEl.textContent = label;
+        mutated = true;
+    }
+    if (optEl.parentNode !== selectEl) {
+        const before = kind === "placeholder" ? selectEl.children[0] : undefined;
+        if (before && typeof selectEl.insertBefore === "function")
+            selectEl.insertBefore(optEl, before);
+        else
+            selectEl.appendChild(optEl);
+        mutated = true;
+    }
+    return mutated;
+}
 function reconcileSelectOptions(doc, selectEl, binding, opts) {
     let mutated = false;
     const prevMap = binding.optionMap ?? new Map();
     const nextMap = new Map();
-    const desiredOpts = new Array(opts.length);
+    const desiredOpts = [];
     const desiredSet = new Set();
+    // syncSelectValue owns the two extra options. Leave them where they are.
+    if (binding.placeholderEl?.parentNode === selectEl)
+        desiredOpts.push(binding.placeholderEl);
     for (let i = 0; i < opts.length; i += 1) {
         const opt = opts[i];
         const disabled = opt.disabled === true;
@@ -1544,9 +1758,12 @@ function reconcileSelectOptions(doc, selectEl, binding, opts) {
             }
         }
         nextMap.set(opt.value, optEl);
-        desiredOpts[i] = optEl;
-        desiredSet.add(optEl);
+        desiredOpts.push(optEl);
     }
+    if (binding.offListEl?.parentNode === selectEl)
+        desiredOpts.push(binding.offListEl);
+    for (let i = 0; i < desiredOpts.length; i += 1)
+        desiredSet.add(desiredOpts[i]);
     const canReorder = canReconcileInPlace(selectEl);
     if (canReorder) {
         for (let i = selectEl.children.length - 1; i >= 0; i -= 1) {
@@ -1576,52 +1793,73 @@ function reconcileSelectOptions(doc, selectEl, binding, opts) {
     binding.optionMap = nextMap;
     return mutated;
 }
-function syncSelectValue(selectEl, binding, isFocused, hasDraft, draftValue, serverValue, drafts, key, opts, prevSelected, isInitial) {
-    const resolved = resolveSelectValue(opts, serverValue, hasDraft ? draftValue : undefined);
-    const fallback = resolveSelectValue(opts, serverValue, undefined).value;
-    let targetValue;
-    if (isInitial) {
-        if (hasDraft && draftValue !== undefined && !resolved.draftValid) {
-            drafts?.delete(key);
-        }
-        targetValue = resolved.value;
-    }
-    else if (hasDraft && draftValue !== undefined) {
-        if (resolved.draftValid) {
-            targetValue = resolved.value;
+function syncSelectValue(doc, selectEl, binding, options, opts, serverValue, placeholder, isFocused, prevSelected) {
+    const { drafts } = binding;
+    const key = binding.draftKey(binding.surfaceId, binding.nodeId);
+    let held = heldDraftOf(binding, key);
+    // Without a map, the control itself holds the value of a user who changed it.
+    let userValue = drafts ? drafts.get(key) : binding.dirty ? prevSelected : binding.kept;
+    if (userValue === undefined && held) {
+        if (held.parked) {
+            userValue = held.value;
         }
         else {
-            // Previously selected option was removed or disabled; reconcile cleanly.
-            drafts?.delete(key);
-            binding.dirty = false;
-            targetValue = fallback;
+            // The host removed the draft, so nothing waits any more.
+            setHeldDraft(binding, key, undefined);
+            held = undefined;
         }
     }
-    else if (drafts !== undefined) {
-        if (!isFocused) {
-            binding.dirty = false;
-            targetValue = fallback;
-        }
-        else if (prevSelected !== undefined && resolved.enabledValues.has(prevSelected)) {
+    const resolved = resolveSelectValue(opts, serverValue, userValue, options);
+    let targetValue = resolved.value;
+    if (resolved.source !== "draft") {
+        // Do not move the selection of a user who is at the control, if it is still valid.
+        if (isFocused && prevSelected !== undefined && resolved.enabledValues.has(prevSelected)) {
             targetValue = prevSelected;
         }
         else {
             binding.dirty = false;
-            targetValue = fallback;
         }
     }
-    else if (!isFocused && !binding.dirty) {
-        targetValue = fallback;
+    if (userValue !== undefined) {
+        if (resolved.source !== "draft") {
+            if (!held?.parked) {
+                // A value that was on screen leaves the map with its option. One that this
+                // control never showed, such as text from before the field had options, stays.
+                const parked = binding.selectedValue === userValue;
+                if (parked)
+                    drafts?.delete(key);
+                binding.kept = drafts || parked ? undefined : userValue;
+                setHeldDraft(binding, key, { value: userValue, kind: "held", parked });
+                if (held?.kind !== "held" || held.value !== userValue) {
+                    notice(binding, "held", userValue, targetValue);
+                }
+            }
+        }
+        else {
+            if (held?.parked)
+                drafts?.set(key, userValue);
+            if (!drafts) {
+                binding.dirty = true;
+                binding.kept = undefined;
+            }
+            if (resolved.offList) {
+                if (held?.kind !== "off_list" || held.value !== userValue) {
+                    setHeldDraft(binding, key, { value: userValue, kind: "off_list", parked: false });
+                    notice(binding, "off_list", userValue, userValue);
+                }
+            }
+            else if (held) {
+                setHeldDraft(binding, key, undefined);
+                if (held.value === userValue)
+                    notice(binding, "restored", userValue, userValue);
+            }
+        }
     }
-    else if (prevSelected !== undefined && resolved.enabledValues.has(prevSelected)) {
-        targetValue = prevSelected;
-    }
-    else {
-        binding.dirty = false;
-        targetValue = fallback;
-    }
+    let mutated = syncExtraOption(doc, selectEl, binding, "placeholder", options.emptySelect === "placeholder" ? "" : undefined, placeholder);
+    if (syncExtraOption(doc, selectEl, binding, "off-list", resolved.offList ? targetValue : undefined, resolved.label ?? ""))
+        mutated = true;
     binding.selectedValue = targetValue;
-    return applySelectTarget(selectEl, targetValue);
+    return applySelectTarget(selectEl, binding, targetValue, resolved.offList) || mutated;
 }
 let lastNodeMutated = false;
 function buildOrUpdateNode(root, doc, existing, rawNode, state, options) {
@@ -1660,10 +1898,19 @@ function reconcileNode(root, doc, existing, rawNode, state, options) {
         }
         const { actionKeys } = options;
         const actionKey = actionKeys ? JSON.stringify([state.id, nodeId]) : undefined;
-        const nextDisabled = state.status !== "completed" || (actionKeys !== undefined && actionKeys.has(actionKey));
-        if (button.disabled !== nextDisabled) {
-            button.disabled = nextDisabled;
-            lastNodeMutated = true;
+        const claimed = actionKeys !== undefined && actionKeys.has(actionKey);
+        const nextDisabled = state.status !== "completed" || claimed;
+        if (claimed) {
+            if (disableClaimed(button))
+                lastNodeMutated = true;
+        }
+        else {
+            if (enableClaimed(button))
+                lastNodeMutated = true;
+            if (button.disabled !== nextDisabled) {
+                button.disabled = nextDisabled;
+                lastNodeMutated = true;
+            }
         }
         if (!nextDisabled && options.onSelect) {
             let btnBinding = buttonBindings.get(button);
@@ -1680,7 +1927,7 @@ function reconcileNode(root, doc, existing, rawNode, state, options) {
                         handler: () => {
                             if (button.onclick !== created.handler)
                                 return; // stale handler after disposal or replay
-                            button.disabled = true;
+                            disableClaimed(button);
                             button.onclick = null;
                             buttonBindings.delete(button);
                             // Another mount may have claimed the key since the last render.
@@ -1728,13 +1975,25 @@ function reconcileNode(root, doc, existing, rawNode, state, options) {
         const serverValue = rawServerValue ?? "";
         const placeholder = typeof rawNode.placeholder === "string" ? rawNode.placeholder : "";
         const isSelect = Array.isArray(rawNode.options);
-        const desiredControl = isSelect ? "select" : "input";
         const key = draftKey(state.id, nodeId);
         const hasDraft = options.drafts?.has(key) ?? false;
         const draftValue = hasDraft ? options.drafts.get(key) : undefined;
         let container = existing;
         let binding = container ? fieldBindings.get(container) : undefined;
+        // A composition ends with its element. Keep the control until the next render after it.
+        const desiredControl = binding?.composing ? binding.controlKind : isSelect ? "select" : "input";
+        // Without a map, a value of the user goes from the old control to the new one.
+        let kept;
+        let held;
         if (container && binding && binding.controlKind !== desiredControl) {
+            if (!options.drafts) {
+                held = binding.held;
+                kept = !binding.dirty
+                    ? binding.kept
+                    : binding.controlKind === "select"
+                        ? getCurrentSelectValue(binding.inputEl, binding)
+                        : binding.inputEl.value;
+            }
             release(container);
             container = undefined;
             binding = undefined;
@@ -1753,6 +2012,7 @@ function reconcileNode(root, doc, existing, rawNode, state, options) {
                 const selectEl = doc.createElement("select");
                 setAttr(selectEl, "data-field-input", nodeId);
                 setAttr(selectEl, "aria-label", labelText);
+                bindLabel(root, labelEl, selectEl, state.id, nodeId);
                 if (typeof container.appendChild === "function") {
                     container.appendChild(labelEl);
                     container.appendChild(selectEl);
@@ -1778,13 +2038,20 @@ function reconcileNode(root, doc, existing, rawNode, state, options) {
                     labelEl,
                     inputEl: selectEl,
                     optionMap: new Map(),
+                    emptySelect: options.emptySelect,
+                    kept,
+                    held,
                     listenerCount: canAddListener ? 2 : 1,
                 };
                 const onChange = () => {
                     createdBinding.dirty = true;
-                    const val = getCurrentSelectValue(selectEl);
+                    const val = getCurrentSelectValue(selectEl, createdBinding);
                     createdBinding.selectedValue = val;
                     const currentKey = createdBinding.draftKey(createdBinding.surfaceId, createdBinding.nodeId);
+                    if (!createdBinding.offListEl?.selected) {
+                        forgetHeldDraft(createdBinding, currentKey);
+                        syncExtraOption(doc, selectEl, createdBinding, "off-list", undefined, "");
+                    }
                     if (val !== undefined) {
                         createdBinding.drafts?.set(currentKey, val);
                         createdBinding.onDraft?.(createdBinding.nodeId, val);
@@ -1804,9 +2071,10 @@ function reconcileNode(root, doc, existing, rawNode, state, options) {
                     if (createdBinding.dirty && createdBinding.drafts === undefined)
                         return;
                     createdBinding.dirty = false;
-                    const resolved = resolveSelectValue(createdBinding.selectOptions ?? [], createdBinding.serverValue, undefined);
+                    const resolved = resolveSelectValue(createdBinding.selectOptions ?? [], createdBinding.serverValue, undefined, createdBinding);
                     createdBinding.selectedValue = resolved.value;
-                    applySelectTarget(selectEl, resolved.value);
+                    syncExtraOption(doc, selectEl, createdBinding, "off-list", undefined, "");
+                    applySelectTarget(selectEl, createdBinding, resolved.value, false);
                 };
                 createdBinding.onChange = onChange;
                 createdBinding.onBlur = onBlur;
@@ -1819,7 +2087,7 @@ function reconcileNode(root, doc, existing, rawNode, state, options) {
                     selectEl.onblur = onBlur;
                 }
                 reconcileSelectOptions(doc, selectEl, createdBinding, opts);
-                syncSelectValue(selectEl, createdBinding, false, hasDraft, draftValue, rawServerValue, options.drafts, key, opts, undefined, true);
+                syncSelectValue(doc, selectEl, createdBinding, options, opts, rawServerValue, placeholder, false, undefined);
                 fieldBindings.set(container, createdBinding);
                 return container;
             }
@@ -1827,8 +2095,9 @@ function reconcileNode(root, doc, existing, rawNode, state, options) {
             inputEl.type = "text";
             setAttr(inputEl, "data-field-input", nodeId);
             setAttr(inputEl, "aria-label", labelText);
+            bindLabel(root, labelEl, inputEl, state.id, nodeId);
             inputEl.placeholder = placeholder;
-            inputEl.value = hasDraft ? draftValue : serverValue;
+            inputEl.value = hasDraft ? draftValue : (kept ?? serverValue);
             if (typeof container.appendChild === "function") {
                 container.appendChild(labelEl);
                 container.appendChild(inputEl);
@@ -1843,7 +2112,7 @@ function reconcileNode(root, doc, existing, rawNode, state, options) {
                 onDraft: options.onDraft,
                 onComposition: options.onComposition,
                 draftKey,
-                dirty: false,
+                dirty: kept !== undefined,
                 composing: false,
                 justEndedComposition: false,
                 lastEmittedValue: undefined,
@@ -1851,6 +2120,7 @@ function reconcileNode(root, doc, existing, rawNode, state, options) {
                 serverValue: rawServerValue,
                 labelEl,
                 inputEl,
+                held,
                 listenerCount: canAddListener ? 5 : 1,
             };
             const onInput = () => {
@@ -1865,6 +2135,7 @@ function reconcileNode(root, doc, existing, rawNode, state, options) {
                         return;
                 }
                 const currentKey = createdBinding.draftKey(createdBinding.surfaceId, createdBinding.nodeId);
+                forgetHeldDraft(createdBinding, currentKey);
                 createdBinding.drafts?.set(currentKey, val);
                 createdBinding.onDraft?.(createdBinding.nodeId, val);
                 createdBinding.lastEmittedValue = val;
@@ -1884,6 +2155,7 @@ function reconcileNode(root, doc, existing, rawNode, state, options) {
                 createdBinding.onComposition?.(createdBinding.nodeId, "end", compositionData(ev));
                 const finalVal = inputEl.value;
                 const currentKey = createdBinding.draftKey(createdBinding.surfaceId, createdBinding.nodeId);
+                forgetHeldDraft(createdBinding, currentKey);
                 createdBinding.drafts?.set(currentKey, finalVal);
                 createdBinding.onDraft?.(createdBinding.nodeId, finalVal);
                 createdBinding.lastEmittedValue = finalVal;
@@ -1919,6 +2191,7 @@ function reconcileNode(root, doc, existing, rawNode, state, options) {
                 inputEl.oninput = onInput;
                 inputEl.onblur = onBlur;
             }
+            syncInputRecord(createdBinding, key, draftValue ?? kept);
             fieldBindings.set(container, createdBinding);
             return container;
         }
@@ -1929,6 +2202,7 @@ function reconcileNode(root, doc, existing, rawNode, state, options) {
         binding.onComposition = options.onComposition;
         binding.draftKey = draftKey;
         binding.serverValue = rawServerValue;
+        binding.emptySelect = options.emptySelect;
         if (binding.labelEl.textContent !== labelText) {
             binding.labelEl.textContent = labelText;
             lastNodeMutated = true;
@@ -1937,14 +2211,14 @@ function reconcileNode(root, doc, existing, rawNode, state, options) {
             lastNodeMutated = true;
         if (binding.controlKind === "select") {
             const selectEl = binding.inputEl;
-            const prevSelected = getCurrentSelectValue(selectEl);
+            const prevSelected = getCurrentSelectValue(selectEl, binding);
             const opts = extractSafeOptions(rawNode.options);
             binding.selectOptions = opts;
             const optsMutated = reconcileSelectOptions(doc, selectEl, binding, opts);
             if (optsMutated)
                 lastNodeMutated = true;
             const isFocused = getActiveElement(root, doc) === selectEl;
-            const valMutated = syncSelectValue(selectEl, binding, isFocused, hasDraft, draftValue, rawServerValue, options.drafts, key, opts, prevSelected, false);
+            const valMutated = syncSelectValue(doc, selectEl, binding, options, opts, rawServerValue, placeholder, isFocused, prevSelected);
             if (valMutated)
                 lastNodeMutated = true;
             return container;
@@ -1957,6 +2231,8 @@ function reconcileNode(root, doc, existing, rawNode, state, options) {
         if (binding.composing) {
             return container;
         }
+        if (hasDraft)
+            syncInputRecord(binding, key, draftValue);
         const isFocused = getActiveElement(root, doc) === inputEl;
         if (hasDraft) {
             if (!isFocused && inputEl.value !== draftValue) {
@@ -1990,10 +2266,8 @@ function reconcileNode(root, doc, existing, rawNode, state, options) {
         if (setAttr(element, "data-node-type", kind))
             lastNodeMutated = true;
         const text = typeof rawNode.text === "string" ? rawNode.text : "";
-        if (element.textContent !== text) {
-            element.textContent = text;
+        if (writeText(element, text))
             lastNodeMutated = true;
-        }
         return element;
     }
     const fallback = existing ?? doc.createElement("p");
@@ -2065,6 +2339,9 @@ function release(element) {
     if (element.onclick)
         element.onclick = null;
     buttonBindings.delete(element);
+    const onButtonBlur = claimedButtons.get(element);
+    if (onButtonBlur)
+        element.removeEventListener("blur", onButtonBlur);
 }
 /** Disconnect handlers before the host discards or repurposes a container. */
 export function disposeKeyed(root) {
@@ -2085,7 +2362,7 @@ function remember(root, state, options, elements) {
             fields.push(i);
             activeListeners += binding.listenerCount;
         }
-        if (el.onclick)
+        if (el.onclick || claimedButtons.has(el))
             activeListeners += 1;
     }
     const layout = layouts.get(state.items);
@@ -2110,6 +2387,8 @@ function remember(root, state, options, elements) {
             onDraft: options.onDraft,
             draftKey: options.draftKey,
             onComposition: options.onComposition,
+            offList: options.offList,
+            emptySelect: options.emptySelect,
         },
         token: layout ? layout.token : 0,
         id: state.id,
@@ -2254,11 +2533,7 @@ function applyDeltaNode(root, doc, mount, layout, state, options, i) {
     const old = mount.rendered[i];
     const el = mount.elements[i];
     if (item.type === "text" || item.type === "heading") {
-        let mutated = false;
-        if (el.textContent !== item.text) {
-            el.textContent = item.text;
-            mutated = true;
-        }
+        let mutated = writeText(el, item.text);
         if (old.transition !== item.transition) {
             if (item.transition !== undefined)
                 setAttr(el, "data-transition", item.transition);
@@ -2305,6 +2580,8 @@ function renderDelta(root, mount, state, options, trackMetrics) {
         prior.drafts !== options.drafts ||
         prior.draftKey !== options.draftKey ||
         prior.onComposition !== options.onComposition ||
+        prior.offList !== options.offList ||
+        prior.emptySelect !== options.emptySelect ||
         root.children.length !== len) {
         return -1;
     }
@@ -2328,19 +2605,22 @@ function renderDelta(root, mount, state, options, trackMetrics) {
     const mountFields = mount.fields;
     for (let k = 0; k < mountFields.length; k += 1) {
         const i = mountFields[k];
-        if (i === dirtyIdx || (dirtyList !== undefined && dirtyList.includes(i)))
-            continue;
-        // Draft maps are host-mutable. An unfocused, non-composing field may need a
-        // deferred server value after blur, even if its Item reference has not changed.
         const element = elements[i];
         const binding = fieldBindings.get(element);
         if (!binding)
             return -1;
-        if (binding.composing)
-            continue;
-        if (activeEl === binding.inputEl)
+        if (binding.composing && i !== dirtyIdx && !dirtyList?.includes(i))
             continue;
         const item = items[i];
+        // The control kept its kind for a composition that has ended. Replace it now.
+        if (!binding.composing && binding.controlKind !== (item.options ? "select" : "input"))
+            return -1;
+        if (i === dirtyIdx || (dirtyList !== undefined && dirtyList.includes(i)))
+            continue;
+        // Draft maps are host-mutable. An unfocused, non-composing field may need a
+        // deferred server value after blur, even if its Item reference has not changed.
+        if (activeEl === binding.inputEl)
+            continue;
         const key = binding.draftKey(state.id, item.id);
         const hasDraft = options.drafts?.has(key) ?? false;
         const draft = hasDraft ? options.drafts.get(key) : undefined;
@@ -2349,7 +2629,7 @@ function renderDelta(root, mount, state, options, trackMetrics) {
             const opts = item.options ?? [];
             binding.serverValue = item.value;
             binding.selectOptions = opts;
-            const mutated = syncSelectValue(selectEl, binding, false, hasDraft, draft, item.value, options.drafts, key, opts, getCurrentSelectValue(selectEl), false);
+            const mutated = syncSelectValue(doc, selectEl, binding, options, opts, item.value, item.placeholder ?? "", false, getCurrentSelectValue(selectEl, binding));
             if (mutated && trackMetrics)
                 updatedNodes += 1;
         }
@@ -2389,6 +2669,30 @@ function renderDelta(root, mount, state, options, trackMetrics) {
  * survive unrelated updates and sibling reordering.
  */
 export function renderKeyed(root, state, options = {}) {
+    // A handler or a host listener may render again, so each pass owns its list.
+    const outer = swapNotices(undefined);
+    const errors = [];
+    try {
+        renderPass(root, state, options);
+    }
+    catch (err) {
+        errors.push(err);
+    }
+    const notices = swapNotices(outer);
+    if (notices && options.onDraftNotice) {
+        for (const entry of notices) {
+            try {
+                options.onDraftNotice(entry);
+            }
+            catch (err) {
+                errors.push(err);
+            }
+        }
+    }
+    if (errors.length > 0)
+        throw errors[0];
+}
+function renderPass(root, state, options) {
     const doc = root.ownerDocument;
     const trackMetrics = options.onMetrics !== undefined || options.observer !== undefined;
     const focusSnap = trackMetrics ? captureFocusSnapshot(doc, root) : undefined;
@@ -2477,19 +2781,18 @@ export function renderKeyed(root, state, options = {}) {
         const rawNode = rawItems[i];
         const nodeId = typeof rawNode.id === "string" ? rawNode.id : "";
         const kind = nodeRenderType(rawNode);
-        const desiredControl = kind === "field" ? (Array.isArray(rawNode.options) ? "select" : "input") : null;
         const candidate = nodeId ? existingById.get(nodeId) : undefined;
         const reusable = candidate &&
             getAttr(candidate, "data-surface-id") === state.id &&
-            getAttr(candidate, "data-node-type") === kind &&
-            (desiredControl === null || getAttr(candidate, "data-field-control") === desiredControl)
+            getAttr(candidate, "data-node-type") === kind
             ? candidate
             : undefined;
         if (reusable && nodeId)
             existingById.delete(nodeId);
         const el = buildOrUpdateNode(root, doc, reusable, rawNode, state, options);
         if (trackMetrics) {
-            if (!reusable) {
+            // A field that changes between text and options gets a new element.
+            if (!reusable || getAttr(el, "data-field-control") !== getAttr(reusable, "data-field-control")) {
                 createdNodes += 1;
                 changedElements.add(el);
             }
