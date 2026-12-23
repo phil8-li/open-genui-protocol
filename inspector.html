@@ -301,7 +301,7 @@
       ]
       traceOutput.textContent = lines.join("\n")
       eventJson.textContent = clamped > 0
-        ? JSON.stringify(currentRecording.events[clamped - 1].event, null, 2)
+        ? JSON.stringify(currentRecording.events[clamped - 1]?.event ?? null, null, 2)
         : "(before first event)"
     }
 
@@ -319,18 +319,25 @@
       parseError.hidden = true
       try {
         const parsed = JSON.parse(recordingInput.value)
+        let nextRecording
         if (Array.isArray(parsed)) {
-          currentRecording = makeRecordingFromEvents(parsed)
-        } else if (parsed && parsed.format === "open-genui-recording" && parsed.version === 1 && Array.isArray(parsed.events)) {
-          currentRecording = parsed
+          nextRecording = makeRecordingFromEvents(parsed)
+        } else if (
+          parsed && typeof parsed === "object" &&
+          parsed.format === "open-genui-recording" && parsed.version === 1 &&
+          Array.isArray(parsed.events) &&
+          parsed.events.every((item) => item && typeof item === "object" && !Array.isArray(item) && Object.hasOwn(item, "event"))
+        ) {
+          nextRecording = parsed
         } else {
-          throw new Error('Expected an open-genui-recording v1 object or a JSON array of events.')
+          throw new Error('Expected an open-genui-recording v1 object with valid event entries or a JSON array of events.')
         }
+        currentRecording = nextRecording
         currentSteps = []
         activeSurfaceId = ""
         slider.max = String(currentRecording.events.length)
         slider.value = String(currentRecording.events.length)
-        recordingStatus.textContent = `Loaded pasted recording (${currentRecording.events.length} events, ${currentRecording.dropped} dropped).`
+        recordingStatus.textContent = `Loaded pasted recording (${currentRecording.events.length} events, ${currentRecording.dropped ?? 0} dropped).`
         renderAt(currentRecording.events.length)
       } catch (error) {
         parseError.textContent = error instanceof Error ? error.message : "Invalid recording JSON."

@@ -24,7 +24,7 @@ const snapshot = recorder.recording()
 // { format: "open-genui-recording", version: 1, dropped: 0, events: [...] }
 ```
 
-When either `maxEvents` or `maxBytes` is reached, the oldest recorded event is removed first and `dropped` increments. An event larger than `maxBytes`, or an unserializable value, is dropped without throwing. Call `recorder.clear()` to reset the buffer and `dropped` count.
+When either `maxEvents` or `maxBytes` is reached, the oldest recorded event is removed first and `dropped` increments. An event larger than `maxBytes`, or an unserializable or overly deep value, is dropped without throwing. Call `recorder.clear()` to reset the buffer and `dropped` count.
 
 ## Redaction and Privacy
 
@@ -35,7 +35,7 @@ What redaction changes:
 - Content numbers become `0`.
 - Booleans and `null` stay unchanged.
 
-What redaction keeps so traces stay debuggable:
+What redaction keeps so traces stay debuggable (only at their protocol positions; custom properties and nested objects are redacted):
 - Object keys, ids (`surfaceId`, `id`, `nodeId`, `parentId`, `actionId`), `epoch`, `meta` (`source`, `task`, `cause`), `type`, operation names (`op`), `prop`, `unset`, `path`, `requires`, `$bind` / `$input` references, `v`, `revision`, `baseRevision`, `nextRevision`, `index`, `action.name`, `action.key`, table column `key`, error `code`, and enum values defined in the core catalog.
 
 WARNING: Setting `redact: false` stores raw event text and numbers in the recording, which can include private user content, names, or secrets. Use `redact: false` only in local development or on synthetic fixtures.

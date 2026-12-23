@@ -54,6 +54,15 @@ test("createRecorder enforces maxEvents, maxBytes, clear(), and drops non-serial
   rec.clear()
   assert.equal(rec.recording().dropped, 0)
   assert.equal(rec.recording().events.length, 0)
+
+  // Deeply nested JSON never throws whether redact is true or false (either kept or dropped).
+  const deep = "[".repeat(20_000) + "]".repeat(20_000)
+  for (const redact of [true, false]) {
+    const dr = createRecorder({ redact })
+    assert.doesNotThrow(() => dr.record(deep))
+    const snap = dr.recording()
+    assert.equal(snap.events.length + snap.dropped, 1)
+  }
 })
 
 test("redactEvent preserves structural metadata and core catalog enums while redacting all private content", () => {
@@ -136,6 +145,18 @@ test("redactEvent preserves structural metadata and core catalog enums while red
   for (const def of Object.values(coreCatalog.components)) {
     for (const [k, r] of Object.entries(def.props)) checkRule(k, r)
   }
+
+  // Private strings in custom node properties, nested objects, and unknown event bodies are redacted.
+  const secret = "PRIVATE-7781"
+  const up = (patch) => ({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: 0, nextRevision: 1, patch: [patch] } })
+  for (const ev of [
+    up({ op: "insert", parentId: "s", node: { id: "c", type: "patient-card", patient: { id: secret, code: secret, path: secret } } }),
+    up({ op: "set", nodeId: "c", props: { code: secret } }),
+    up({ op: "set", nodeId: "c", props: { path: secret } }),
+    { v: 3, type: "surface.note", data: { surfaceId: "s", body: { code: secret } } },
+  ]) {
+    assert.equal(JSON.stringify(redactEvent(ev)).includes(secret), false, `must redact ${JSON.stringify(ev)}`)
+  }
 })
 
 test("redaction removes every private content string from all nine interface fixtures", () => {
@@ -196,6 +217,8 @@ test("replayInto calls receive only, supports until, and gives identical results
   assert.deepEqual(s3.calls, ["surface.started", "surface.updated"])
 
   assert.deepEqual(replayInto(s3, { format: "bad", version: 1, dropped: 0, events: [] }), [])
+  // Malformed entries in a recording are skipped without throwing.
+  assert.deepEqual(replayInto(s3, { format: "open-genui-recording", version: 1, dropped: 0, events: [null, 5, {}] }), [])
 })
 
 test("createInspector bounds entries, filters, counts, and explains every SurfaceCode", () => {
@@ -224,6 +247,16 @@ test("createInspector bounds entries, filters, counts, and explains every Surfac
   }
   assert.ok(insp.explain({ at: 10, kind: "snapshot_request", outcome: "requested", surfaceId: "s" }).includes("surface.started"))
   assert.ok(insp.explain({ at: 10, kind: "event", outcome: "applied", surfaceId: "s" }).includes("no repair"))
+  for (const failed of [
+    { at: 10, kind: "action", outcome: "refused", surfaceId: "s", code: "outcome_unknown" },
+    { at: 10, kind: "action", outcome: "refused", surfaceId: "s", code: "invalid_input" },
+    { at: 10, kind: "restore", outcome: "rejected", surfaceId: null, code: "unsupported_checkpoint" },
+    { at: 10, kind: "action", outcome: "failed", surfaceId: "s" },
+  ]) {
+    const text = insp.explain(failed)
+    assert.equal(/no repair needed/.test(text), false, `failure must not say no repair needed: ${text}`)
+    if (failed.code) assert.ok(text.includes(failed.code), `explanation should include code ${failed.code}: ${text}`)
+  }
 
   insp.clear()
   assert.equal(insp.entries().length, 0)

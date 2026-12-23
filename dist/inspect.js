@@ -1,8 +1,8 @@
 const enc = new TextEncoder(), freeze = Object.freeze;
+const cap = (n, d) => Math.max(0, Math.floor(n ?? d));
+const isStr = (v) => typeof v === "string";
+const isObj = (v) => Boolean(v && typeof v === "object" && !Array.isArray(v));
 const has = (s, v) => Boolean(s && !v.includes(" ") && s.includes(` ${v} `));
-const KEPT_STR = " type surfaceId id nodeId parentId actionId epoch op prop path code $bind $input ";
-const KEPT_NUM = " v revision baseRevision nextRevision index ";
-const CONTENT = " cells value options series points ";
 const ENUMS = {
     live: " off polite assertive ", transition: " none fade slide morph ", layout: " stack row grid ",
     gap: " none small medium large ", role: " group form list region ", align: " start end ",
@@ -10,26 +10,32 @@ const ENUMS = {
     kind: " text multiline number email url date password bar line ",
     status: " waiting running done failed succeeded rejected pending unknown ",
 };
+const KEPT = " v.type d.surfaceId d.epoch d.actionId r.id o.op o.nodeId o.parentId o.prop o.path n.id n.type e.code a.name a.key c.key ";
+const SUB = " v.meta:m v.data:d d.root:r d.error:e d.patch:o d.items:n r.children:n o.node:n o.props:p n.children:n n.action:a n.columns:c n.fallback:n ";
+const sub = (c, k) => {
+    const tag = ` ${c === "p" && k !== "children" ? "n" : c}.${k}:`, i = SUB.indexOf(tag);
+    return (i < 0 ? "x" : SUB[i + tag.length]);
+};
+// Keep protocol identifiers and catalog enums only at their protocol positions; redact all content.
 function redact(v, ctx, k = "") {
     if (v === null || typeof v === "boolean")
         return v;
+    const ck = `${ctx}.${k}`;
     if (typeof v === "number")
-        return ctx === "s" && has(KEPT_NUM, k) ? v : 0;
-    if (typeof v === "string") {
-        return k === "$bind" || k === "$input" || ctx === "m" || (ctx === "a" && (k === "name" || k === "key")) || (ctx === "c" && k === "key") ||
-            ((ctx === "s" || ctx === "c") && (has(KEPT_STR, k) || has(ENUMS[k], v))) ? v : "x".repeat(v.length);
+        return has(" v.v d.revision d.baseRevision d.nextRevision o.index ", ck) ? v : 0;
+    if (isStr(v)) {
+        const en = ctx === "n" || ctx === "p" || has(" d.status o.transition c.align ", ck);
+        return k === "$bind" || k === "$input" || ctx === "m" || has(KEPT, ck) || (en && has(ENUMS[k], v)) ? v : "x".repeat(v.length);
     }
     if (Array.isArray(v)) {
-        if (ctx === "s" && (k === "requires" || k === "unset"))
-            return v.map((e) => typeof e === "string" ? e : redact(e, "x"));
-        return v.map((e) => redact(e, ctx !== "s" ? "x" : k === "columns" ? "c" : k === "children" || k === "patch" ? "s" : "x"));
+        if ((k === "requires" && has(" r n p ", ctx)) || ck === "o.unset")
+            return v.map((e) => isStr(e) ? e : redact(e, "x"));
+        const ch = sub(ctx, k);
+        return v.map((e) => redact(e, ch));
     }
     const obj = v, out = {};
     for (const key of Object.keys(obj)) {
-        const next = ctx === "s"
-            ? (key === "meta" ? "m" : key === "action" ? "a" : has(CONTENT, key) || (key === "data" && k === "root") ? "x" : "s")
-            : (ctx === "a" && key === "args" ? "x" : ctx);
-        const r = redact(obj[key], next, key);
+        const val = obj[key], r = redact(val, isObj(val) ? sub(ctx, key) : ctx, key);
         if (key === "__proto__")
             Object.defineProperty(out, key, { value: r, enumerable: true, writable: true, configurable: true });
         else
@@ -37,17 +43,17 @@ function redact(v, ctx, k = "") {
     }
     return out;
 }
-export function redactEvent(event) { return redact(event, "s"); }
+export function redactEvent(event) { return redact(event, "v"); }
 export function createRecorder(options) {
-    const maxE = Math.max(0, Math.floor(options?.maxEvents ?? 1000));
-    const maxB = Math.max(0, Math.floor(options?.maxBytes ?? 4 * 1024 * 1024));
+    const maxE = cap(options?.maxEvents, 1000), maxB = cap(options?.maxBytes, 4 * 1024 * 1024);
     const doRedact = options?.redact ?? true, now = options?.now ?? Date.now;
     let list = [], total = 0, dropped = 0;
     return {
         record(raw) {
-            let val;
+            let entry, bytes;
             try {
-                if (typeof raw === "string") {
+                let val;
+                if (isStr(raw)) {
                     try {
                         val = JSON.parse(raw);
                     }
@@ -57,13 +63,13 @@ export function createRecorder(options) {
                 }
                 else
                     val = JSON.parse(JSON.stringify(raw));
+                entry = freeze({ at: now(), event: doRedact ? redact(val, "v") : val });
+                bytes = enc.encode(JSON.stringify(entry)).byteLength;
             }
             catch {
                 dropped++;
                 return;
             }
-            const entry = freeze({ at: now(), event: doRedact ? redact(val, "s") : val });
-            const bytes = enc.encode(JSON.stringify(entry)).byteLength;
             if (!maxE || bytes > maxB) {
                 dropped++;
                 return;
@@ -82,29 +88,31 @@ export function createRecorder(options) {
 export function replayInto(session, recording, options) {
     if (recording?.format !== "open-genui-recording" || recording.version !== 1 || !Array.isArray(recording.events))
         return freeze([]);
-    const n = options?.until === undefined ? recording.events.length : Math.max(0, Math.min(recording.events.length, Math.floor(options.until)));
-    const out = [];
-    for (let i = 0; i < n; i++)
-        out.push(session.receive(recording.events[i].event));
+    const n = Math.min(recording.events.length, cap(options?.until, recording.events.length)), out = [];
+    for (let i = 0; i < n; i++) {
+        const item = recording.events[i];
+        if (isObj(item) && Object.hasOwn(item, "event"))
+            out.push(session.receive(item.event));
+    }
     return freeze(out);
 }
-const RESYNC = "; send surface.started.", LIM = " limit reached; trim or raise limit.";
+const RESYNC = "; send surface.started.", LIM = " limit; trim or raise.";
 const EXPLAIN = {
-    event_too_large: `Byte${LIM}`, invalid_json: "Invalid JSON; fix framing and resend.",
-    invalid_event: "Invalid event; validate fields and depth.", unsupported_event: "Unknown event; ignore or upgrade.",
-    unsupported_op: "Unknown required op; send supported op.", stale_revision: "Stale revision; drop or advance.",
-    retired_epoch: "Retired epoch; send active epoch.", missing_epoch: "Missing epoch; include active epoch.",
-    revision_gap: `Revision gap${RESYNC}`, inactive_surface: `Surface inactive${RESYNC}`,
-    unknown_node: `Unknown node${RESYNC}`, duplicate_id: "Duplicate id; use unique id or replace.",
-    replacement_id_mismatch: "Replacement id mismatch; match nodeId.", out_of_range: "Index out of range; clamp to child count.",
-    invalid_move: "Move into own subtree; pick another parent.", invalid_target: "Invalid op target; use valid container or prop.",
-    invalid_path: "Invalid JSON Pointer; fix or create parent.", max_surfaces: `Surface${LIM}`,
+    event_too_large: `Byte${LIM}`, invalid_json: "Invalid JSON; fix framing.",
+    invalid_event: "Invalid event; check fields.", unsupported_event: "Unknown event; ignore.",
+    unsupported_op: "Unknown op; send supported.", stale_revision: "Stale revision; drop.",
+    retired_epoch: "Retired epoch; send active.", missing_epoch: "Missing epoch; send active.",
+    revision_gap: `Revision gap${RESYNC}`, inactive_surface: `Inactive surface${RESYNC}`,
+    unknown_node: `Unknown node${RESYNC}`, duplicate_id: "Duplicate id; rename or replace.",
+    replacement_id_mismatch: "Id mismatch; match nodeId.", out_of_range: "Index out of range; clamp.",
+    invalid_move: "Move into subtree; change parent.", invalid_target: "Invalid target; check node.",
+    invalid_path: "Invalid pointer; fix path.", max_surfaces: `Surface${LIM}`,
     max_nodes: `Node${LIM}`, max_depth: `Depth${LIM}`, max_text: `Text${LIM}`, max_data: `Data${LIM}`,
-    max_held: `Buffer full${RESYNC}`, unknown_action: "Unknown action id; ignore stale outcome.",
-    disposed: "Session disposed; create a new session.",
+    max_held: `Buffer full${RESYNC}`, unknown_action: "Unknown action; ignore.",
+    disposed: "Disposed; new session.",
 };
 export function createInspector(options) {
-    const limit = Math.max(0, Math.floor(options?.limit ?? 500));
+    const limit = cap(options?.limit, 500);
     let buf = [], tally = {};
     return {
         onTrace(e) {
@@ -118,9 +126,8 @@ export function createInspector(options) {
         },
         entries: (f) => freeze(!f ? buf.slice() : buf.filter((e) => (f.surfaceId === undefined || e.surfaceId === f.surfaceId) && (f.kind === undefined || e.kind === f.kind))),
         counts: () => freeze({ ...tally }),
-        explain: (e) => e.code && Object.hasOwn(EXPLAIN, e.code)
-            ? EXPLAIN[e.code]
-            : `${e.kind} ${e.outcome}${e.kind === "snapshot_request" ? RESYNC : "; no repair needed."}`,
+        explain: (e) => e.code && Object.hasOwn(EXPLAIN, e.code) ? EXPLAIN[e.code]
+            : `${e.kind} ${e.outcome}${e.kind === "snapshot_request" ? RESYNC : !e.code && !has(" rejected refused failed unknown error ", e.outcome) ? "; no repair needed." : `${e.code ? ` (${e.code})` : ""}; check and retry.`}`,
         clear() { buf = []; tally = {}; },
     };
 }
@@ -139,12 +146,12 @@ export function outline(view) {
         const p = n.props;
         let t = "";
         for (const k of ["text", "label", "title", "summary"])
-            if (typeof p[k] === "string" && p[k]) {
+            if (isStr(p[k]) && p[k]) {
                 t = p[k];
                 break;
             }
-        if (!t && n.type === "row" && p.cells && typeof p.cells === "object" && !Array.isArray(p.cells)) {
-            t = Object.values(p.cells).filter((v) => v != null).map((v) => typeof v === "string" ? v : JSON.stringify(v)).join(" | ");
+        if (!t && n.type === "row" && isObj(p.cells)) {
+            t = Object.values(p.cells).filter((v) => v != null).map((v) => isStr(v) ? v : JSON.stringify(v)).join(" | ");
         }
         let line = `${"  ".repeat(d)}${n.type}${n.degraded ? ` [degraded:${n.degraded.type}]` : ""} #${n.id}${t ? ` "${t.replace(/\r?\n/g, "\\n")}"` : ""}`;
         if (n.input) {
