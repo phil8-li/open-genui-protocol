@@ -367,7 +367,8 @@ export function readEvent(raw, limits) {
             const revision = type === "surface.updated" ? data.baseRevision : data.revision;
             if (!isWhole(revision))
                 return fail("invalid_event", "The revision is not a whole number of 0 or more. Count revisions from the start event.");
-            base = revision;
+            // Only these events continue a run. An unreadable start leaves the surface as it is.
+            base = type === "surface.started" ? undefined : revision;
         }
         if (type === "surface.started") {
             const root = data.root;
@@ -387,7 +388,7 @@ export function readEvent(raw, limits) {
                 checkNode(node, limits.maxDepth);
         }
         else if (type === "surface.updated") {
-            if (data.nextRevision !== base + 1)
+            if (data.nextRevision !== data.baseRevision + 1)
                 return fail("invalid_event", "nextRevision is not baseRevision + 1. Raise the revision by 1 for each event.");
             const patch = data.patch;
             if (!Array.isArray(patch) || !patch.length || patch.length > limits.maxOps)

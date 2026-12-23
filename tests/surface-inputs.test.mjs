@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { createSurfaceSession } from "../dist/surface.js"
+import { coreCatalog, createSurfaceSession } from "../dist/surface.js"
 import { group, list, open, stream, text } from "./surface-fixtures.mjs"
 
 const s = stream()
@@ -207,4 +207,25 @@ test("maxInputs, long values, and values that another component owns", () => {
   const { view } = open([...list(3, (i) => ({ id: `f${i}`, type: "field", label: "F" })), { id: "d", type: "disclosure", label: "More", children: [] }], { limits: { maxInputs: 2, maxTextLength: 10 } })
   assert.deepEqual([view.setInput("f0", "a"), view.setInput("d", true), view.setInput("f1", "b"), view.setInput("f0", "c"), view.setInput("f0", "x".repeat(11))], [true, true, false, true, false])
   assert.deepEqual(view.inputs().map(({ nodeId, value, source }) => [nodeId, value, source]), [["f0", "c", "user"], ["f1", null, "none"], ["f2", null, "none"], ["d", true, "user"]])
+})
+
+test("a delivered value of a node that is gone makes room, any other one stays", () => {
+  const { view, send } = open([field({ value: "" }), { id: "g", type: "field", label: "G" }, sendButton], { onAction: () => ({ status: "succeeded" }), limits: { maxInputs: 1 } })
+  view.setInput("f", "sent")
+  assert.equal(view.setInput("g", "x"), false)
+  assert.equal(view.act("send").ok, true)
+  assert.equal(view.setInput("g", "x"), false)
+  send({ op: "remove", nodeId: "f" })
+  assert.equal(view.setInput("g", "x"), true)
+})
+
+test("a component that owns the same property with another type does not see the value", () => {
+  const catalog = { ...coreCatalog, components: { ...coreCatalog.components, toggle: { owns: "value", props: { value: { type: "boolean" } } } } }
+  const { view, send } = open([field()], { catalog })
+  view.setInput("f", "mine")
+  send({ op: "replace", nodeId: "f", node: { id: "f", type: "toggle", value: true } })
+  assert.deepEqual(view.getNode("f").input, { value: true, source: "server" })
+  assert.deepEqual([view.clearInput("f"), view.setInput("f", "x")], [false, false])
+  send({ op: "replace", nodeId: "f", node: field() })
+  assert.equal(view.getNode("f").input.value, "mine")
 })

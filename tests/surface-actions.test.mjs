@@ -202,3 +202,15 @@ test("receive, restore and every producer event never call onAction", () => {
   const later = createSurfaceSession({ clock: fakeClock(), onAction: () => assert.fail("restore ran an action") })
   assert.equal(later.restore(session.checkpoint()).ok, true)
 })
+
+test("a button follows the fields that it sends, also when they come and go", () => {
+  const plan = (value) => ({ id: "plan", type: "field", label: "Plan", value }), { view, send, changes } = open([plan("a"), pay({}, { args: { plan: { $input: "plan" } } })], { onAction: () => ({ status: "succeeded" }) })
+  view.act("pay")
+  assert.equal(state(view), "done")
+  send({ op: "remove", nodeId: "plan" })
+  assert.deepEqual([state(view), changes.at(-1).updated], ["ready", ["pay"]])
+  send({ op: "insert", parentId: "s", node: plan("a") })
+  assert.deepEqual([state(view), changes.at(-1).updated], ["done", ["pay"]])
+  view.setInput("plan", "b")
+  assert.deepEqual([state(view), changes.at(-1).updated], ["ready", ["plan", "pay"]])
+})

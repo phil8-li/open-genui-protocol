@@ -63,12 +63,21 @@ export function createSurfaceSession(options = {}) {
     /** Host code runs after the commit and never inside another delivery. A failure of an observer changes nothing. */
     function later(job) {
         jobs.push(job);
+        together(() => { });
+    }
+    /** Everything that `work` reports goes out after it, in order. */
+    function together(work) {
         if (running)
-            return;
+            return work();
         running = true;
-        for (let next = jobs.shift(); next; next = jobs.shift())
-            next();
-        running = false;
+        try {
+            work();
+            for (let next = jobs.shift(); next; next = jobs.shift())
+                next();
+        }
+        finally {
+            running = false;
+        }
     }
     function deliver(change) {
         if (!change || !listeners.length)
@@ -88,10 +97,11 @@ export function createSurfaceSession(options = {}) {
     function trace(entry) {
         if (!onTrace)
             return;
-        try {
-            onTrace(Object.freeze({ at: clock.now(), ...entry }));
+        const stamped = Object.freeze({ at: clock.now(), ...entry });
+        later(() => { try {
+            onTrace(stamped);
         }
-        catch { /* isolate host callbacks */ }
+        catch { /* isolate host callbacks */ } });
     }
     function changed(s, cause, updated, info, commit, meta) {
         if (info)
@@ -105,11 +115,16 @@ export function createSurfaceSession(options = {}) {
     const shown = (s, entry) => show(entry.type, entry.props, !!entry.kids, s.tree.data, components);
     /** A degraded node or surface offers nothing. */
     const offers = (s, { degraded }) => !degraded && !s.missing.length;
+    /** The user's value for what the node is now. Two components can own a property of the same name with another type. */
+    function userValue(s, nodeId, component) {
+        const owns = component?.definition.owns, owned = owns === undefined ? undefined : s.inputs.get(inputKey(owns, nodeId));
+        return owned && holds(component, owned.value) ? owned : undefined;
+    }
     function inputOf(s, entry, { component, props }) {
         const { owns } = component.definition;
         if (owns === undefined)
             return undefined;
-        const owned = s.inputs.get(inputKey(owns, entry.id)), server = ownedValue(component, props), value = owned ? owned.value : server;
+        const owned = userValue(s, entry.id, component), server = ownedValue(component, props), value = owned ? owned.value : server;
         const problem = problemOf(props, value);
         return Object.freeze({ value, source: owned ? "user" : server === null ? "none" : "server",
             ...(owned?.conflict ? { conflict: owned.conflict } : {}), ...(problem ? { problem } : {}) });
@@ -208,8 +223,8 @@ export function createSurfaceSession(options = {}) {
     function release(s, owned) { s.inputs.delete(inputKey(owned.owns, owned.nodeId)); }
     /** The producer wrote this node. Its value can only conflict with the user's, or replace one that was delivered. */
     function syncInput(s, entry) {
-        const component = components.get(entry.type), owned = component?.definition.owns !== undefined && s.inputs.get(inputKey(component.definition.owns, entry.id));
-        if (!owned)
+        const component = components.get(entry.type), owned = userValue(s, entry.id, component);
+        if (!component || !owned)
             return;
         const { props } = resolve(entry.props, s.tree.data, component.rules), server = ownedValue(component, props);
         owned.secret ||= props.kind === "password";
@@ -249,8 +264,9 @@ export function createSurfaceSession(options = {}) {
             }
         }
         review(s, updated.length ? commit.updated.filter((entry) => !updated.includes(entry.id)) : commit.updated, updated, true);
+        // What an action sends decides whether it was sent before.
         if (s.tree.senders.size)
-            for (const id of updated.slice())
+            for (const id of [...updated, ...commit.removed, ...commit.fresh.map((entry) => entry.id)])
                 review(s, s.tree.senders.get(id) ?? NONE, updated, false);
         return updated;
     }
@@ -260,7 +276,7 @@ export function createSurfaceSession(options = {}) {
             return false;
         if (typeof value === "string" && value.length > limits.maxTextLength)
             return false;
-        const { owns } = look.component.definition, key = inputKey(owns, nodeId), owned = s.inputs.get(key);
+        const { owns } = look.component.definition, key = inputKey(owns, nodeId), owned = userValue(s, nodeId, look.component);
         if (owned) {
             if (owned.value === value)
                 return true;
@@ -270,24 +286,28 @@ export function createSurfaceSession(options = {}) {
                 owned.conflict = undefined;
         }
         else {
-            if (s.inputs.size >= limits.maxInputs)
-                return false;
+            if (!s.inputs.has(key) && s.inputs.size >= limits.maxInputs) {
+                // A delivered value of a node that is gone is the only one that nobody can miss.
+                const old = [...s.inputs.values()].find((other) => other.accepted && !s.tree.get(other.nodeId));
+                if (!old)
+                    return false;
+                release(s, old);
+            }
             s.inputs.set(key, { nodeId, owns, value, server: ownedValue(look.component, look.props), conflict: undefined, accepted: false, secret: look.props.kind === "password", number: look.props.kind === "number" });
         }
         inputChanged(s, entry, "set");
         return true;
     }
-    function inputChanged(s, entry, outcome) {
+    const inputChanged = (s, entry, outcome) => together(() => {
         const updated = [];
         review(s, [entry], updated, true);
         review(s, s.tree.senders.get(entry.id) ?? NONE, updated, false);
         trace({ kind: "input", outcome, surfaceId: s.id, revision: s.revision, ids: [entry.id] });
         deliver(changed(s, "input", updated, false));
-    }
+    });
     /** The value of the control that the user sees now. */
     function ownedOf(s, nodeId) {
-        const entry = s.closed ? undefined : s.tree.get(nodeId), owns = entry && components.get(entry.type)?.definition.owns;
-        const owned = owns === undefined ? undefined : s.inputs.get(inputKey(owns, nodeId));
+        const entry = s.closed ? undefined : s.tree.get(nodeId), owned = entry && userValue(s, nodeId, components.get(entry.type));
         return entry && owned && { entry, owned };
     }
     function clearInput(s, nodeId, outcome) {
@@ -420,7 +440,7 @@ export function createSurfaceSession(options = {}) {
                     yield [key, owned.value];
             }
     }
-    function actionChanged({ record }) {
+    const actionChanged = ({ record }) => together(() => {
         trace({ kind: "action", outcome: record.status, surfaceId: record.surfaceId, ids: [record.id, record.nodeId] });
         const s = slots.get(record.surfaceId)?.surface;
         if (!s)
@@ -429,7 +449,7 @@ export function createSurfaceSession(options = {}) {
         if (entry)
             review(s, [entry], updated, true);
         deliver(changed(s, "action", updated, false));
-    }
+    });
     function retryAction(id) {
         const item = ledger.get(id), record = item?.record, s = record && slots.get(record.surfaceId)?.surface;
         if (disposed)
@@ -460,15 +480,22 @@ export function createSurfaceSession(options = {}) {
     function askForSnapshot(slot, reason, epoch, revision) {
         slot.cancelTimer?.();
         slot.cancelTimer = undefined;
-        slot.asked = epoch;
-        setWaiting(slot, "snapshot");
         const request = Object.freeze({ surfaceId: slot.id, epoch, revision, reason });
+        slot.asked = { request, at: clock.now() };
+        setWaiting(slot, "snapshot");
         trace({ kind: "snapshot_request", outcome: "asked", surfaceId: slot.id, revision, code: reason });
         if (onSnapshotNeeded)
             later(() => { try {
                 onSnapshotNeeded(request);
             }
             catch { /* isolate host callbacks */ } });
+    }
+    /** The request or its answer can get lost too. Later events show that the stream lives, so ask again, but not often. */
+    function askAgain(slot) {
+        const { waiting, asked } = slot;
+        if (waiting === "snapshot" && asked && clock.now() - asked.at >= Math.max(1000, 10 * gapTimeoutMs)) {
+            askForSnapshot(slot, asked.request.reason, asked.request.epoch, asked.request.revision);
+        }
     }
     function setWaiting(slot, waiting) {
         if (slot.waiting === waiting)
@@ -654,7 +681,7 @@ export function createSurfaceSession(options = {}) {
         if (!s)
             next.retired = [...closed.get(id) ?? []];
         // The host asked for one run and got another one, so the run that it asked for is over.
-        const over = slot.waiting === "snapshot" ? slot.asked : epoch;
+        const over = slot.waiting === "snapshot" ? slot.asked.request.epoch : epoch;
         next.epoch = epoch;
         next.revision = revision;
         next.status = "streaming";
@@ -697,8 +724,10 @@ export function createSurfaceSession(options = {}) {
         return [...found];
     }
     /** Callbacks for one step: first the trace, then the change, then what was waiting for it. */
-    function report(read, step) {
+    const report = (read, step) => together(() => {
         const { event, skipped } = read, { surfaceId } = event.data, slot = slots.get(surfaceId);
+        if (slot && (step.outcome === "held" || step.outcome === "rejected"))
+            askAgain(slot);
         if (onTrace) {
             const base = { kind: "event", surfaceId, ...(slot?.surface ? { revision: slot.surface.revision } : {}), eventType: event.type };
             trace({ ...base, outcome: step.outcome, ...(step.code ? { code: step.code } : {}), ...(skipped.length ? { skipped } : {}), ...(event.meta ? { meta: event.meta } : {}) });
@@ -708,7 +737,7 @@ export function createSurfaceSession(options = {}) {
         deliver(step.change);
         if (step.outcome === "rejected" && slot?.surface && step.code !== "inactive_surface" && step.code !== "max_held")
             broke(slot, step.code);
-    }
+    });
     function receive(raw) {
         if (disposed)
             return { outcome: "rejected", surfaceId: null, revision: null, code: "disposed", message: "The session is disposed. Create a new one." };
@@ -741,12 +770,14 @@ export function createSurfaceSession(options = {}) {
         const slot = surfaceId === null ? undefined : slots.get(surfaceId), s = slot?.surface;
         trace({ kind: "event", outcome: code === "unsupported_event" ? "ignored" : "rejected", surfaceId, ...(s ? { revision: s.revision } : {}), code });
         // The next event of this run is unreadable, so waiting for it is useless.
-        if (slot && s && base === s.revision && epoch === s.epoch && s.status !== "failed")
+        if (s && base === s.revision && epoch === s.epoch && s.status !== "failed")
             broke(slot, code);
+        if (slot)
+            askAgain(slot);
         return Object.freeze({ outcome: code === "unsupported_event" ? "ignored" : "rejected", surfaceId, revision: s?.revision ?? null, code, message });
     }
     // ---------------------------------------------------------------- surfaces
-    const createSlot = (id) => ({ id, surface: undefined, held: new Map(), waiting: "no", broken: false, place: undefined, asked: null, cancelTimer: undefined });
+    const createSlot = (id) => ({ id, surface: undefined, held: new Map(), waiting: "no", broken: false, place: undefined, asked: undefined, cancelTimer: undefined });
     function createSurface(slot) {
         const { id } = slot, tree = new LiveTree(id, limits, rules);
         const s = {

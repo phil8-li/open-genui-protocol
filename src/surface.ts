@@ -74,8 +74,8 @@ type Slot = {
   broken: boolean
   /** What `waiting` is about: one timer and one request for each place. */
   place: string | undefined
-  /** The epoch that the last request named. */
-  asked: string | null
+  /** The last request. */
+  asked: { request: SnapshotRequest; at: number } | undefined
   cancelTimer: (() => void) | undefined
 }
 
@@ -134,10 +134,16 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
   /** Host code runs after the commit and never inside another delivery. A failure of an observer changes nothing. */
   function later(job: () => void): void {
     jobs.push(job)
-    if (running) return
+    together(() => {})
+  }
+  /** Everything that `work` reports goes out after it, in order. */
+  function together(work: () => void): void {
+    if (running) return work()
     running = true
-    for (let next = jobs.shift(); next; next = jobs.shift()) next()
-    running = false
+    try {
+      work()
+      for (let next = jobs.shift(); next; next = jobs.shift()) next()
+    } finally { running = false }
   }
   function deliver(change: SurfaceChange | undefined): void {
     if (!change || !listeners.length) return
@@ -151,7 +157,8 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
   }
   function trace(entry: Omit<TraceEntry, "at">): void {
     if (!onTrace) return
-    try { onTrace(Object.freeze({ at: clock.now(), ...entry })) } catch { /* isolate host callbacks */ }
+    const stamped = Object.freeze({ at: clock.now(), ...entry })
+    later(() => { try { onTrace(stamped) } catch { /* isolate host callbacks */ } })
   }
   function changed(s: Surface, cause: SurfaceChange["cause"], updated: readonly string[], info: boolean, commit?: Commit, meta?: SurfaceMeta): SurfaceChange {
     if (info) s.info = undefined
@@ -167,10 +174,16 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
   /** A degraded node or surface offers nothing. */
   const offers = (s: Surface, { degraded }: Shown): boolean => !degraded && !s.missing.length
 
+  /** The user's value for what the node is now. Two components can own a property of the same name with another type. */
+  function userValue(s: Surface, nodeId: string, component: Component | undefined): Owned | undefined {
+    const owns = component?.definition.owns, owned = owns === undefined ? undefined : s.inputs.get(inputKey(owns, nodeId))
+    return owned && holds(component!, owned.value) ? owned : undefined
+  }
+
   function inputOf(s: Surface, entry: Entry, { component, props }: Shown): InputView | undefined {
     const { owns } = component.definition
     if (owns === undefined) return undefined
-    const owned = s.inputs.get(inputKey(owns, entry.id)), server = ownedValue(component, props), value = owned ? owned.value : server
+    const owned = userValue(s, entry.id, component), server = ownedValue(component, props), value = owned ? owned.value : server
     const problem = problemOf(props, value)
     return Object.freeze({ value, source: owned ? "user" : server === null ? "none" : "server",
       ...(owned?.conflict ? { conflict: owned.conflict } : {}), ...(problem ? { problem } : {}) })
@@ -271,8 +284,8 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
 
   /** The producer wrote this node. Its value can only conflict with the user's, or replace one that was delivered. */
   function syncInput(s: Surface, entry: Entry): void {
-    const component = components.get(entry.type), owned = component?.definition.owns !== undefined && s.inputs.get(inputKey(component.definition.owns, entry.id))
-    if (!owned) return
+    const component = components.get(entry.type), owned = userValue(s, entry.id, component)
+    if (!component || !owned) return
     const { props } = resolve(entry.props, s.tree.data, component.rules), server = ownedValue(component, props)
     owned.secret ||= props.kind === "password"
     owned.number = props.kind === "number"
@@ -306,7 +319,8 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
       }
     }
     review(s, updated.length ? commit.updated.filter((entry) => !updated.includes(entry.id)) : commit.updated, updated, true)
-    if (s.tree.senders.size) for (const id of updated.slice()) review(s, s.tree.senders.get(id) ?? NONE, updated, false)
+    // What an action sends decides whether it was sent before.
+    if (s.tree.senders.size) for (const id of [...updated, ...commit.removed, ...commit.fresh.map((entry) => entry.id)]) review(s, s.tree.senders.get(id) ?? NONE, updated, false)
     return updated
   }
 
@@ -314,30 +328,34 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
     const entry = s.closed ? undefined : s.tree.get(nodeId), look = entry && shown(s, entry)
     if (!entry || !look || !offers(s, look) || look.component.definition.owns === undefined || !holds(look.component, value)) return false
     if (typeof value === "string" && value.length > limits.maxTextLength) return false
-    const { owns } = look.component.definition, key = inputKey(owns, nodeId), owned = s.inputs.get(key)
+    const { owns } = look.component.definition, key = inputKey(owns, nodeId), owned = userValue(s, nodeId, look.component)
     if (owned) {
       if (owned.value === value) return true
       owned.value = value
       owned.accepted = false
       if (value === owned.server) owned.conflict = undefined
     } else {
-      if (s.inputs.size >= limits.maxInputs) return false
+      if (!s.inputs.has(key) && s.inputs.size >= limits.maxInputs) {
+        // A delivered value of a node that is gone is the only one that nobody can miss.
+        const old = [...s.inputs.values()].find((other) => other.accepted && !s.tree.get(other.nodeId))
+        if (!old) return false
+        release(s, old)
+      }
       s.inputs.set(key, { nodeId, owns, value, server: ownedValue(look.component, look.props), conflict: undefined, accepted: false, secret: look.props.kind === "password", number: look.props.kind === "number" })
     }
     inputChanged(s, entry, "set")
     return true
   }
-  function inputChanged(s: Surface, entry: Entry, outcome: string): void {
+  const inputChanged = (s: Surface, entry: Entry, outcome: string): void => together(() => {
     const updated: string[] = []
     review(s, [entry], updated, true)
     review(s, s.tree.senders.get(entry.id) ?? NONE, updated, false)
     trace({ kind: "input", outcome, surfaceId: s.id, revision: s.revision, ids: [entry.id] })
     deliver(changed(s, "input", updated, false))
-  }
+  })
   /** The value of the control that the user sees now. */
   function ownedOf(s: Surface, nodeId: string): { entry: Entry; owned: Owned } | undefined {
-    const entry = s.closed ? undefined : s.tree.get(nodeId), owns = entry && components.get(entry.type)?.definition.owns
-    const owned = owns === undefined ? undefined : s.inputs.get(inputKey(owns, nodeId))
+    const entry = s.closed ? undefined : s.tree.get(nodeId), owned = entry && userValue(s, nodeId, components.get(entry.type))
     return entry && owned && { entry, owned }
   }
   function clearInput(s: Surface, nodeId: string, outcome: string): boolean {
@@ -446,14 +464,14 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
     }
   }
 
-  function actionChanged({ record }: LedgerEntry): void {
+  const actionChanged = ({ record }: LedgerEntry): void => together(() => {
     trace({ kind: "action", outcome: record.status, surfaceId: record.surfaceId, ids: [record.id, record.nodeId] })
     const s = slots.get(record.surfaceId)?.surface
     if (!s) return
     const entry = s.tree.get(record.nodeId), updated: string[] = []
     if (entry) review(s, [entry], updated, true)
     deliver(changed(s, "action", updated, false))
-  }
+  })
 
   function retryAction(id: string): ActResult {
     const item = ledger.get(id), record = item?.record, s = record && slots.get(record.surfaceId)?.surface
@@ -482,11 +500,18 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
   function askForSnapshot(slot: Slot, reason: SurfaceCode, epoch: string | null, revision: number): void {
     slot.cancelTimer?.()
     slot.cancelTimer = undefined
-    slot.asked = epoch
-    setWaiting(slot, "snapshot")
     const request: SnapshotRequest = Object.freeze({ surfaceId: slot.id, epoch, revision, reason })
+    slot.asked = { request, at: clock.now() }
+    setWaiting(slot, "snapshot")
     trace({ kind: "snapshot_request", outcome: "asked", surfaceId: slot.id, revision, code: reason })
     if (onSnapshotNeeded) later(() => { try { onSnapshotNeeded(request) } catch { /* isolate host callbacks */ } })
+  }
+  /** The request or its answer can get lost too. Later events show that the stream lives, so ask again, but not often. */
+  function askAgain(slot: Slot): void {
+    const { waiting, asked } = slot
+    if (waiting === "snapshot" && asked && clock.now() - asked.at >= Math.max(1000, 10 * gapTimeoutMs)) {
+      askForSnapshot(slot, asked.request.reason, asked.request.epoch, asked.request.revision)
+    }
   }
   function setWaiting(slot: Slot, waiting: Slot["waiting"]): void {
     if (slot.waiting === waiting) return
@@ -641,7 +666,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
     if (s && s.epoch !== epoch && s.epoch !== null) s.retired = [...s.retired, s.epoch].slice(-MAX_RETIRED)
     if (!s) next.retired = [...closed.get(id) ?? []]
     // The host asked for one run and got another one, so the run that it asked for is over.
-    const over = slot.waiting === "snapshot" ? slot.asked : epoch
+    const over = slot.waiting === "snapshot" ? slot.asked!.request.epoch : epoch
     next.epoch = epoch
     next.revision = revision
     next.status = "streaming"
@@ -680,8 +705,9 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
   }
 
   /** Callbacks for one step: first the trace, then the change, then what was waiting for it. */
-  function report(read: Read, step: Step): void {
+  const report = (read: Read, step: Step): void => together(() => {
     const { event, skipped } = read, { surfaceId } = event.data, slot = slots.get(surfaceId)
+    if (slot && (step.outcome === "held" || step.outcome === "rejected")) askAgain(slot)
     if (onTrace) {
       const base = { kind: "event", surfaceId, ...(slot?.surface ? { revision: slot.surface.revision } : {}), eventType: event.type } as const
       trace({ ...base, outcome: step.outcome, ...(step.code ? { code: step.code } : {}), ...(skipped.length ? { skipped } : {}), ...(event.meta ? { meta: event.meta } : {}) })
@@ -689,7 +715,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
     }
     deliver(step.change)
     if (step.outcome === "rejected" && slot?.surface && step.code !== "inactive_surface" && step.code !== "max_held") broke(slot, step.code!)
-  }
+  })
 
   function receive(raw: unknown): ReceiveResult {
     if (disposed) return { outcome: "rejected", surfaceId: null, revision: null, code: "disposed", message: "The session is disposed. Create a new one." }
@@ -719,13 +745,14 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
     const slot = surfaceId === null ? undefined : slots.get(surfaceId), s = slot?.surface
     trace({ kind: "event", outcome: code === "unsupported_event" ? "ignored" : "rejected", surfaceId, ...(s ? { revision: s.revision } : {}), code })
     // The next event of this run is unreadable, so waiting for it is useless.
-    if (slot && s && base === s.revision && epoch === s.epoch && s.status !== "failed") broke(slot, code)
+    if (s && base === s.revision && epoch === s.epoch && s.status !== "failed") broke(slot!, code)
+    if (slot) askAgain(slot)
     return Object.freeze({ outcome: code === "unsupported_event" ? "ignored" : "rejected", surfaceId, revision: s?.revision ?? null, code, message })
   }
 
   // ---------------------------------------------------------------- surfaces
 
-  const createSlot = (id: string): Slot => ({ id, surface: undefined, held: new Map(), waiting: "no", broken: false, place: undefined, asked: null, cancelTimer: undefined })
+  const createSlot = (id: string): Slot => ({ id, surface: undefined, held: new Map(), waiting: "no", broken: false, place: undefined, asked: undefined, cancelTimer: undefined })
 
   function createSurface(slot: Slot): Surface {
     const { id } = slot, tree = new LiveTree(id, limits, rules)

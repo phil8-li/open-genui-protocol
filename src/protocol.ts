@@ -321,7 +321,8 @@ export function readEvent(raw: unknown, limits: ReadLimits): Reading {
       epoch = data.epoch ?? null
       const revision = type === "surface.updated" ? data.baseRevision : data.revision
       if (!isWhole(revision)) return fail("invalid_event", "The revision is not a whole number of 0 or more. Count revisions from the start event.")
-      base = revision
+      // Only these events continue a run. An unreadable start leaves the surface as it is.
+      base = type === "surface.started" ? undefined : revision
     }
 
     if (type === "surface.started") {
@@ -338,7 +339,7 @@ export function readEvent(raw: unknown, limits: ReadLimits): Reading {
       skipUnknown(root, ["id", "children", "data", "requires", "fallback"], "/data/root", skipped)
       for (const node of root.children) checkNode(node, limits.maxDepth)
     } else if (type === "surface.updated") {
-      if (data.nextRevision !== base! + 1) return fail("invalid_event", "nextRevision is not baseRevision + 1. Raise the revision by 1 for each event.")
+      if (data.nextRevision !== (data.baseRevision as number) + 1) return fail("invalid_event", "nextRevision is not baseRevision + 1. Raise the revision by 1 for each event.")
       const patch = data.patch
       if (!Array.isArray(patch) || !patch.length || patch.length > limits.maxOps) return fail("invalid_event", `The patch needs 1 to ${limits.maxOps} operations. Split a larger change into several events.`)
       const kept = patch.filter((op, i) => {

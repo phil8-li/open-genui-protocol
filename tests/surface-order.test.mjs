@@ -103,6 +103,19 @@ test("G5: a gap that closes in time asks for nothing; a late event still closes 
   assert.deepEqual(changes.slice(-3).map(({ revision }) => revision), [3, 4, 5])
 })
 
+test("a lost answer to a snapshot request is asked for again, only while events arrive, and not often", () => {
+  const { session, clock, requests } = open([text("p", "0")]), late = (i) => session.receive(s.update(i, { op: "append", nodeId: "p", text: "!" }))
+  late(1)
+  clock.advance(100_000)
+  assert.equal(requests.length, 1)
+  for (let i = 2; i < 30; i++) {
+    late(i)
+    clock.advance(1000)
+  }
+  assert.equal(requests.length, 4)
+  assert.deepEqual(new Set(requests.map(({ revision, reason }) => `${revision} ${reason}`)), new Set(["0 revision_gap"]))
+})
+
 test("G2: a late start never rolls a surface back when it has an epoch", () => {
   const e = stream("s", "run-1"), { session, view } = open([text("p", "0")], {}, {}, e)
   const set = (i) => e.update(i, { op: "set", nodeId: "p", props: { text: String(i + 1) } })
@@ -259,6 +272,23 @@ test("a listener may call the session, may throw, and sees whole commits in orde
   })
   session.receive(s.update(0, { op: "append", nodeId: "p", text: "!" }, { op: "append", nodeId: "q", text: "!" }))
   assert.deepEqual(seen, [[1, 2, 3, 4, 5], [1, 2, 3]])
+})
+
+test("onTrace and onSnapshotNeeded may call the session, and the changes still arrive in order", () => {
+  const seen = [], session = createSurfaceSession({ clock: fakeClock(),
+    onTrace: ({ outcome, revision }) => { if (outcome === "applied" && revision < 3) session.receive(s.update(revision, { op: "append", nodeId: "p", text: "!" })) },
+    onSnapshotNeeded: ({ revision }) => session.receive(s.start([text("p", "again")], {}, revision)) })
+  session.subscribe(({ revision, cause }) => seen.push(`${cause} ${revision}`))
+  session.receive(s.start([text("p")]))
+  assert.deepEqual(seen, ["opened 0", "event 1", "event 2", "event 3"])
+  session.receive(s.update(3, { op: "remove", nodeId: "none" }))
+  assert.deepEqual([session.surface("s").getNode("p").props.text, session.surface("s").info().waiting], ["again", "no"])
+})
+
+test("an unreadable start leaves a healthy surface alone", () => {
+  const { session, view, requests } = open([text("p")])
+  assert.equal(session.receive({ type: "surface.started", data: { surfaceId: "s", revision: 0, root: {} } }).code, "invalid_event")
+  assert.deepEqual([requests.length, view.info().waiting], [0, "no"])
 })
 
 test("maxSurfaces, disposal, and nothing left behind", () => {

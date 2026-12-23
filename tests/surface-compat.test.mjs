@@ -257,3 +257,36 @@ test("a trace never holds a property, a user value or an argument", () => {
   // A key that this version does not know is named, because the producer's developer needs it. Its value is not.
   assert.deepEqual(traces.filter((entry) => JSON.stringify(entry).includes("SECRET")).map(({ skipped }) => skipped), [["/SECRET key", "/meta/task"]])
 })
+
+test("after any mix of events, input and actions every cached view is what a fresh session shows, and every change was reported", () => {
+  const next = random(20261223), pick = (n) => Math.floor(next() * n), answer = () => ({ status: ["succeeded", "failed", "rejected"][pick(3)] })
+  const button = (id) => ({ id, type: "button", text: "Go", ...(next() < 0.7 ? { liveAction: true } : {}), ...(next() < 0.2 ? { disabled: true } : {}), action: { name: "go", args: { ...(next() < 0.6 ? { a: { $input: `n${pick(9)}` } } : {}), b: { $bind: "/v" }, ...(next() < 0.3 ? { key: 1 } : {}) } } })
+  const make = (id) => [() => text(id, next() < 0.5 ? { $bind: "/v" } : `t${pick(3)}`), () => ({ id, type: "field", label: "F", kind: ["text", "number"][pick(2)], required: next() < 0.5, value: next() < 0.3 ? { $bind: "/v" } : `${pick(3)}` }),
+    () => ({ id, type: "checkbox", label: "C", checked: next() < 0.5 }), () => button(id), () => ({ id, type: "alien", title: "A", ...(next() < 0.5 ? { children: [] } : {}) }), () => group(id, []), () => button(id), () => button(id)][pick(8)]()
+  const { session, view, changes } = open(list(9, (i) => make(`n${i}`)), { onAction: answer }, { data: { v: "0" } })
+  let revision = 0, epoch, known = new Map(), acted = 0
+  for (let step = 0; step < 4000; step++) {
+    const id = `n${pick(9)}`, here = view.getNode(id), e = stream("s", epoch), r = next()
+    let event
+    if (r < 0.2) view.setInput(id, here?.type === "checkbox" ? next() < 0.5 : `${pick(3)}`)
+    else if (r < 0.35) { for (let i = 0; i < 9; i++) if (view.act(`n${i}`).ok) acted++ }
+    else if (r < 0.4) view.resolveConflict(id, next() < 0.5 ? "mine" : "theirs") || view.clearInput(id)
+    else if (r < 0.45) event = e.complete(revision)
+    else if (r < 0.455) event = e.fail(revision)
+    else if (r < 0.5) event = stream("s", epoch = next() < 0.3 ? `e${step}` : epoch).start(list(9, (i) => make(`n${i}`)).filter(() => next() < 0.8), { data: { v: `${pick(3)}` }, ...(next() < 0.2 ? { requires: ["alien"] } : {}) }, ++revision)
+    else if (r < 0.6) event = e.update(revision, { op: "data", path: "/v", ...(next() < 0.8 ? { value: next() < 0.5 ? pick(3) : `${pick(3)}` } : {}) })
+    else if (!here) event = e.update(revision, { op: "insert", parentId: "s", index: 0, node: make(id) })
+    else event = e.update(revision, [{ op: "remove", nodeId: id }, { op: "replace", nodeId: id, node: make(id) }, { op: "set", nodeId: id, props: { label: "L", value: `${pick(3)}`, checked: next() < 0.5 } }, { op: "set", nodeId: id, unset: ["value", "action"] }, { op: "move", nodeId: id, parentId: "s", index: 0 }][pick(5)])
+    if (event && session.receive(event).outcome === "applied" && event.type === "surface.updated") revision++
+    const reported = new Set(changes.splice(0).flatMap(({ placed, removed, updated }) => [...placed, ...removed, ...updated]))
+    const now = new Map(list(9, (i) => [`n${i}`, view.getNode(`n${i}`)]))
+    for (const [key, node] of now) if (known.has(key) && known.get(key) !== node) assert.ok(reported.has(key), `step ${step}: "${key}" changed without a report`)
+    known = now
+    if (step % 5) continue
+    const fresh = createSurfaceSession({ clock: fakeClock(), onAction: answer })
+    assert.equal(fresh.restore(session.checkpoint()).ok, true)
+    for (const [key, node] of now) assert.deepEqual(node, fresh.surface("s").getNode(key), `step ${step}, "${key}"`)
+    assert.deepEqual(fresh.surface("s").info(), view.info())
+  }
+  assert.ok(acted > 50, `${acted} actions`)
+})
