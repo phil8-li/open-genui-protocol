@@ -1011,27 +1011,101 @@ try {
     const reconnect = JSON.parse(document.querySelector("#reconnect-output").textContent)
 
     let failedBatchResult = null
+    let terminalDisableCheck = null
+    let failedStep0Check = null
+    let conflictStep2Reconnect = null
+    let staleResetCheck = null
+
     const failedBtn = document.querySelector("#try-failed-batch")
+    const select = document.querySelector("#scenario-select")
+    const nextBtn = document.querySelector("#next")
+    const sliderEl = document.querySelector("#slider")
+    const obsEl = document.querySelector("#observability-output")
+    const reconnectEl = document.querySelector("#reconnect-output")
+    const actionLogEl = document.querySelector("#action-log")
+
+    function setStep(targetStep) {
+      sliderEl.value = String(targetStep)
+      sliderEl.dispatchEvent(new Event("input", { bubbles: true }))
+    }
+
     if (failedBtn) {
+      const enabledOnStreaming = !failedBtn.disabled
       const input = document.querySelector('#surface input[data-field-input="delivery-note"]')
       input.focus()
       input.value = "Suite 9B"
       input.dispatchEvent(new Event("input", { bubbles: true }))
       failedBtn.click()
-      const logText = document.querySelector("#action-log").textContent
-      const obsEl = document.querySelector("#observability-output")
+      const logText = actionLogEl.textContent
+      const obsAfterFail = obsEl ? JSON.parse(obsEl.textContent) : null
       failedBatchResult = {
+        enabledOnStreaming,
         logText,
         hasUnknownNode: logText.includes("unknown_node"),
         snapshotUnchanged: logText.includes("snapshot unchanged: true"),
         draftIntact: logText.includes("draft intact: true"),
-        observability: obsEl ? JSON.parse(obsEl.textContent) : null,
+        focusIntact: logText.includes("focus intact: true"),
+        observability: obsAfterFail,
       }
+
+      // Navigating steps must clear stale reconnect output and transient manual rejection.
+      nextBtn.click()
+      const obsAfterNav = obsEl ? JSON.parse(obsEl.textContent) : null
+      staleResetCheck = {
+        reconnectResetOnStepNav: !reconnectEl.textContent.trim().startsWith("{"),
+        rejectionClearedOnStepNav: obsAfterNav?.rejectionCategory === null,
+      }
+
+      // Step to terminal completed state -> #try-failed-batch must be disabled.
+      setStep(Number(sliderEl.max))
+      const completedStatus = document.querySelector("#status-badge").textContent
+      const disabledOnCompleted = failedBtn.disabled
+
+      terminalDisableCheck = { completedStatus, disabledOnCompleted, failedStatus: null, disabledOnFailed: null }
     }
 
     let scenariosTested = []
-    const select = document.querySelector("#scenario-select")
     if (select) {
+      // Check "failed" scenario: step 0 must NOT leak future surface_failed, and terminal step disables #try-failed-batch.
+      select.value = "failed"
+      select.dispatchEvent(new Event("change", { bubbles: true }))
+      const actionLogClearedOnSwitch = actionLogEl.textContent === ""
+      const reconnectResetOnSwitch = !reconnectEl.textContent.trim().startsWith("{")
+      const failedStep0Obs = obsEl ? JSON.parse(obsEl.textContent) : null
+      const failedStep0Enabled = failedBtn ? !failedBtn.disabled : null
+      setStep(Number(sliderEl.max))
+      const failedTerminalStatus = document.querySelector("#status-badge").textContent
+      const failedTerminalObs = obsEl ? JSON.parse(obsEl.textContent) : null
+      const disabledOnFailed = failedBtn ? failedBtn.disabled : null
+      if (terminalDisableCheck) {
+        terminalDisableCheck.failedStatus = failedTerminalStatus
+        terminalDisableCheck.disabledOnFailed = disabledOnFailed
+      }
+      failedStep0Check = {
+        actionLogClearedOnSwitch,
+        reconnectResetOnSwitch,
+        step0Status: failedStep0Obs?.status ?? null,
+        step0ResyncReason: failedStep0Obs?.resyncReason ?? null,
+        step0FailedBatchEnabled: failedStep0Enabled,
+        terminalResyncReason: failedTerminalObs?.resyncReason ?? null,
+      }
+
+      // Check "conflict-resync" scenario: reconnect from step 2 (resynced snapshot) must yield identicalFinalState === true!
+      select.value = "conflict-resync"
+      select.dispatchEvent(new Event("change", { bubbles: true }))
+      const conflictReconnects = []
+      const maxStep = Number(sliderEl.max)
+      for (let s = 0; s <= maxStep; s++) {
+        setStep(s)
+        document.querySelector("#verify-reconnect").click()
+        conflictReconnects.push(JSON.parse(reconnectEl.textContent))
+      }
+      conflictStep2Reconnect = {
+        stepCount: maxStep + 1,
+        step2: conflictReconnects[2] ?? null,
+        allIdentical: conflictReconnects.every((r) => r.identicalFinalState === true),
+      }
+
       for (const value of ["reorder-options", "conflict-resync", "failed", "checkout"]) {
         select.value = value
         select.dispatchEvent(new Event("change", { bubbles: true }))
@@ -1039,6 +1113,7 @@ try {
           scenario: value,
           status: document.querySelector("#status-badge").textContent,
           stepLabel: document.querySelector("#step-label").textContent,
+          hasSelectControl: Boolean(document.querySelector("#surface select")),
         })
       }
     }
@@ -1048,6 +1123,10 @@ try {
       identicalFinalState: reconnect.identicalFinalState,
       reconnect,
       failedBatchResult,
+      staleResetCheck,
+      terminalDisableCheck,
+      failedStep0Check,
+      conflictStep2Reconnect,
       scenariosTested,
     }
   })()`)
@@ -1057,10 +1136,39 @@ try {
   assert.equal(scenario7.identicalFinalState, true)
   assert.equal(replayErrors, 0, `replay.html produced errors: ${JSON.stringify({ consoleErrors, pageExceptions })}`)
   if (scenario7.failedBatchResult) {
+    assert.equal(scenario7.failedBatchResult.enabledOnStreaming, true)
     assert.equal(scenario7.failedBatchResult.hasUnknownNode, true)
     assert.equal(scenario7.failedBatchResult.snapshotUnchanged, true)
     assert.equal(scenario7.failedBatchResult.draftIntact, true)
+    assert.equal(scenario7.failedBatchResult.focusIntact, true)
     assert.equal(scenario7.failedBatchResult.observability?.rejectionCategory, "unknown_node")
+  }
+  if (scenario7.staleResetCheck) {
+    assert.equal(scenario7.staleResetCheck.reconnectResetOnStepNav, true)
+    assert.equal(scenario7.staleResetCheck.rejectionClearedOnStepNav, true)
+  }
+  if (scenario7.terminalDisableCheck) {
+    assert.equal(scenario7.terminalDisableCheck.completedStatus, "completed")
+    assert.equal(scenario7.terminalDisableCheck.disabledOnCompleted, true)
+    assert.equal(scenario7.terminalDisableCheck.failedStatus, "failed")
+    assert.equal(scenario7.terminalDisableCheck.disabledOnFailed, true)
+  }
+  if (scenario7.failedStep0Check) {
+    assert.equal(scenario7.failedStep0Check.actionLogClearedOnSwitch, true)
+    assert.equal(scenario7.failedStep0Check.reconnectResetOnSwitch, true)
+    assert.equal(scenario7.failedStep0Check.step0Status, "streaming")
+    assert.equal(scenario7.failedStep0Check.step0ResyncReason, null, "Step 0 of failed scenario leaked future surface_failed")
+    assert.equal(scenario7.failedStep0Check.step0FailedBatchEnabled, true)
+    assert.equal(scenario7.failedStep0Check.terminalResyncReason, "surface_failed")
+  }
+  if (scenario7.conflictStep2Reconnect) {
+    assert.equal(scenario7.conflictStep2Reconnect.step2?.reconnectedFromStep, 2)
+    assert.equal(scenario7.conflictStep2Reconnect.step2?.identicalFinalState, true)
+    assert.equal(scenario7.conflictStep2Reconnect.allIdentical, true)
+  }
+  if (mode === "candidate" && scenario7.scenariosTested.length) {
+    const reorder = scenario7.scenariosTested.find((s) => s.scenario === "reorder-options")
+    assert.equal(reorder?.hasSelectControl, true, "Expected <select> control in reorder-options scenario")
   }
   scenario7.consoleErrors = consoleErrors.length
   scenario7.pageExceptions = pageExceptions.length
