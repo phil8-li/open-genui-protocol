@@ -44,10 +44,10 @@ export function accepts(rule, value, raw = false) {
 }
 /** Data often holds a number where a component shows text. */
 const convert = (value, rule) => rule?.type === "string" && (typeof value === "number" || typeof value === "boolean") ? String(value) : value;
+const NONE = Object.freeze([]);
 /** Follows the bindings and leaves out what the component cannot use. Returns the same object when there is nothing to do. */
 export function resolve(props, data, rules) {
-    let changed = false;
-    const out = {}, invalid = [];
+    let out, invalid;
     for (const key in props) {
         const raw = props[key], rule = rules.get(key);
         let value = raw;
@@ -66,15 +66,18 @@ export function resolve(props, data, rules) {
             value = Object.freeze(copy);
         }
         if (value !== undefined && rule && !accepts(rule, value)) {
-            invalid.push(key);
+            (invalid ??= []).push(key);
             value = undefined;
         }
-        if (value !== raw)
-            changed = true;
-        if (value !== undefined)
+        if (value === raw)
+            continue;
+        out ??= { ...props };
+        if (value === undefined)
+            delete out[key];
+        else
             put(out, key, value);
     }
-    return { props: changed ? Object.freeze(out) : props, invalid };
+    return { props: out ? Object.freeze(out) : props, invalid: invalid ?? NONE };
 }
 const textOf = (props, keys) => {
     for (const key of keys)

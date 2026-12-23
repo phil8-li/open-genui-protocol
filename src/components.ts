@@ -58,12 +58,13 @@ export function accepts(rule: PropRule, value: Json | undefined, raw = false): b
 const convert = (value: Json, rule: PropRule | undefined): Json =>
   rule?.type === "string" && (typeof value === "number" || typeof value === "boolean") ? String(value) : value
 
+const NONE: readonly string[] = Object.freeze([])
+
 export type Resolved = { props: JsonObject; invalid: readonly string[] }
 
 /** Follows the bindings and leaves out what the component cannot use. Returns the same object when there is nothing to do. */
 export function resolve(props: JsonObject, data: Json | undefined, rules: ReadonlyMap<string, PropRule>): Resolved {
-  let changed = false
-  const out: Record<string, Json> = {}, invalid: string[] = []
+  let out: Record<string, Json> | undefined, invalid: string[] | undefined
   for (const key in props) {
     const raw = props[key], rule = rules.get(key)
     let value: Json | undefined = raw
@@ -79,13 +80,15 @@ export function resolve(props: JsonObject, data: Json | undefined, rules: Readon
       value = Object.freeze(copy)
     }
     if (value !== undefined && rule && !accepts(rule, value)) {
-      invalid.push(key)
+      (invalid ??= []).push(key)
       value = undefined
     }
-    if (value !== raw) changed = true
-    if (value !== undefined) put(out, key, value)
+    if (value === raw) continue
+    out ??= { ...props }
+    if (value === undefined) delete out[key]
+    else put(out, key, value)
   }
-  return { props: changed ? Object.freeze(out) : props, invalid }
+  return { props: out ? Object.freeze(out) : props, invalid: invalid ?? NONE }
 }
 
 const textOf = (props: JsonObject, keys: readonly string[]): string | undefined => {

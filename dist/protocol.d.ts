@@ -42,7 +42,7 @@ export declare const isRecord: (value: unknown) => value is Record<string, unkno
 /** `__proto__` is an ordinary own key here. A plain assignment would change the prototype. */
 export declare function put(target: object, key: string, value: unknown): void;
 export declare function equal(a: unknown, b: unknown): boolean;
-/** `next`, but every branch that equals the old one is the old object. Returns `old` when nothing changed. */
+/** `next`, but every branch that equals the old one is the old object. Returns `old` when nothing changed. Copies only when it must. */
 export declare function reuse<T extends Json>(old: Json | undefined, next: T): T;
 /** UTF-8 length. `quoted` adds the quotes and escapes of a JSON string. */
 export declare function textBytes(text: string, quoted: boolean): number;

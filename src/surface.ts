@@ -155,8 +155,9 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
   }
   function changed(s: Surface, cause: SurfaceChange["cause"], updated: readonly string[], info: boolean, commit?: Commit, meta?: SurfaceMeta): SurfaceChange {
     if (info) s.info = undefined
-    return Object.freeze({ surfaceId: s.id, revision: s.revision, cause, placed: commit?.placed ?? NONE, removed: commit?.removed ?? NONE,
-      updated: updated.length ? Object.freeze(updated) : NONE, info, ...(meta ? { meta } : {}) })
+    const change = { surfaceId: s.id, revision: s.revision, cause, placed: commit?.placed ?? NONE, removed: commit?.removed ?? NONE,
+      updated: updated.length ? Object.freeze(updated) : NONE, info }
+    return Object.freeze(meta ? { ...change, meta } : change)
   }
   const schedule = (run: () => void, ms: number): (() => void) => ms > MAX_TIMER ? () => {} : clock.schedule(run, ms)
 
@@ -305,7 +306,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
       }
     }
     review(s, updated.length ? commit.updated.filter((entry) => !updated.includes(entry.id)) : commit.updated, updated, true)
-    if (s.tree.senders.size) for (const id of [...updated]) review(s, s.tree.senders.get(id) ?? NONE, updated, false)
+    if (s.tree.senders.size) for (const id of updated.slice()) review(s, s.tree.senders.get(id) ?? NONE, updated, false)
     return updated
   }
 

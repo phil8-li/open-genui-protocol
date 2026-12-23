@@ -118,8 +118,19 @@ test(`G7 G8: ${total} random operations equal a naive tree, untouched nodes keep
       else if (chosen.children) {
         const kids = chosen.children.map(copy).filter(() => next() < 0.95)
         for (let i = kids.length - 1; i > 0; i--) if (next() < 0.3) { const j = pick(i + 1); [kids[i], kids[j]] = [kids[j], kids[i]] }
-        op = { op: "replace", nodeId: chosen.id, node: { ...chosen, children: kids } }
+        // Sometimes a new container takes some of the children over.
+        const taken = next() < 0.3 ? kids.splice(0, pick(4)) : undefined
+        op = { op: "replace", nodeId: chosen.id, node: { ...chosen, children: taken ? [make(`x${serial++}`, taken), ...kids] : kids } }
       } else op = { op: "replace", nodeId: chosen.id, node: make(chosen.id) }
+      // Protocol 1 can only move and change by remove and insert, also with other children than before.
+      if (op.op === "replace" && next() < 0.3) {
+        const place = find(draft, op.nodeId), at = next() < 0.5 ? place.at : pick(place.parent.children.length)
+        patch.push(copy({ op: "remove", nodeId: op.nodeId }))
+        touched.add(op.nodeId)
+        all(place.node).forEach(({ id }) => touched.add(id))
+        naive(draft, { op: "remove", nodeId: op.nodeId })
+        op = { op: "insert", parentId: place.parent.id, index: at, node: op.node }
+      }
       patch.push(copy(op))
       for (const id of [op.nodeId, op.parentId]) if (id) touched.add(id)
       if (op.op === "replace" || op.op === "remove") all(find(draft, op.nodeId).node).forEach(({ id }) => touched.add(id))
@@ -215,6 +226,19 @@ test("G14: a snapshot changes only what differs, and places only nodes outside t
   const change = changes.at(-1)
   assert.deepEqual([change.placed, change.removed, change.updated], [["extra", "n499"], ["n200"], ["n4"]])
   nodes.forEach((node, i) => { if (i !== 4 && i !== 200) assert.equal(view.getNode(`n${i}`), node) })
+})
+
+test("a container that leaves and returns in one event with other children can be followed", () => {
+  const { session, view, changes } = open([group("g", [text("a"), text("b"), text("c")])]), model = newModel(), a = view.getNode("a")
+  follow(model, changes.at(-1), view)
+  for (const node of [group("g", [text("c"), text("a"), text("new")]), group("g", [group("in", [text("c"), text("a")]), text("new")]), group("g", [])]) {
+    session.receive(update(view.info().revision, { op: "remove", nodeId: "g" }, { op: "insert", parentId: "s", index: 0, node }))
+    follow(model, changes.at(-1), view)
+    checkModel(model, view)
+    assert.deepEqual(view.snapshot().children, [node])
+    if (node.children.length) assert.equal(view.getNode("a"), a)
+  }
+  assert.deepEqual([...changes.at(-1).removed].sort(), ["a", "c", "in", "new"])
 })
 
 test("protocol 1 moves a node by remove and insert, and it stays the same node", () => {

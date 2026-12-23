@@ -20,7 +20,7 @@ export type Entry = {
   /** The session's cached view of this node. */
   view: ViewNode | undefined
   links: Links | undefined
-  /** Transactions that created it, changed its properties, and listed it as placed. */
+  /** The transactions that created it, last changed its properties, and last listed it as placed. */
   born: number
   changed: number
   placed: number
@@ -38,7 +38,7 @@ export type Commit = {
   removed: readonly string[]
   /** Nodes from before whose view can differ: other properties, other bound values, or children for the first time. */
   updated: Entry[]
-  /** Nodes that this commit put into the tree. A node that left and came back is here too. */
+  /** Nodes that this commit created. A node that left in an earlier commit and came back is here too. */
   fresh: readonly Entry[]
   /** Nodes whose `set` carried a value that their component does not accept. */
   invalid: readonly string[]
@@ -47,15 +47,9 @@ export type Commit = {
 type Undo =
   | { op: "props"; entry: Entry; type: string; props: JsonObject }
   | { op: "insert"; entry: Entry }
-  | { op: "remove"; entry: Entry; parent: Entry; at: number; gone: Entry[] }
-  | { op: "move"; entry: Entry; parent: Entry; at: number }
+  | { op: "remove" | "move"; entry: Entry; parent: Entry; at: number }
   | { op: "kids"; entry: Entry; kids: Entry[] | undefined }
-  /** The index lost and gained these entries. */
-  | { op: "swap"; gone: readonly Entry[]; fresh: readonly Entry[] }
   | { op: "data"; data: Json | undefined; bytes: number }
-
-/** Entries that wait for their id to come back, and the entries that were created. */
-type Pool = { entries?: Map<string, Entry>; fresh: Entry[] }
 
 const NONE: readonly never[] = Object.freeze([])
 
@@ -147,9 +141,13 @@ export class LiveTree {
   private readonly rules: StoreRules
   private dataBytes = 0
   private stamp = 0
-  private log: Undo[] = []
-  private paths: string[][] = []
-  private invalid: string[] = []
+  // One transaction. Empty parts stay undefined, because most events change one property of one node.
+  private log: Undo[] | undefined
+  /** Entries that left the index. An entry comes back when its id does, so a node keeps identity. */
+  private pool: Map<string, Entry> | undefined
+  private fresh: Entry[] | undefined
+  private paths: string[][] | undefined
+  private invalid: string[] | undefined
   private longest = 0
 
   constructor(id: string, limits: SurfaceLimits, rules: StoreRules) {
@@ -203,12 +201,12 @@ export class LiveTree {
   /** Takes a full snapshot. Nodes are matched by id, and what did not change stays the same object. */
   reset(children: readonly WireNode[], data: Json | undefined, longest = 0): Commit {
     return this.run(longest, () => {
-      const pool = this.release(this.root.kids!)
-      this.arrange(this.root, children, 1, pool)
-      this.log.push({ op: "data", data: this.data, bytes: this.dataBytes })
+      for (const kid of this.root.kids!) this.release(kid)
+      this.arrange(this.root, children, 1)
+      this.note({ op: "data", data: this.data, bytes: this.dataBytes })
       this.data = data === undefined ? undefined : reuse(this.data, data)
       this.dataBytes = jsonBytes(data)
-      this.paths.push([])
+      this.paths = [[]]
       this.checkData()
     })
   }
@@ -220,45 +218,46 @@ export class LiveTree {
       work()
       return this.commit()
     } catch (error) {
-      while (this.log.length) this.undo(this.log.pop()!)
+      if (this.log) for (let i = this.log.length - 1; i >= 0; i--) this.undo(this.log[i])
+      if (this.fresh) for (const { id } of this.fresh) this.index.delete(id)
+      if (this.pool) {
+        for (const entry of this.pool.values()) if (entry.born !== this.stamp) {
+          this.index.set(entry.id, entry)
+          this.adopt(entry)
+        }
+        this.adopt(this.root)
+      }
       throw error
     } finally {
-      if (this.log.length) this.log = []
-      if (this.paths.length) this.paths = []
-      if (this.invalid.length) this.invalid = []
+      this.log = this.pool = this.fresh = this.paths = this.invalid = undefined
     }
   }
 
+  private note(record: Undo): void {
+    if (this.log) this.log.push(record)
+    else this.log = [record]
+  }
+
+  /** Puts lists, properties and data back. The index and the parents of pooled entries follow once at the end. */
   private undo(record: Undo): void {
-    const { op } = record
-    if (op === "props") {
-      record.entry.type = record.type
-      record.entry.props = record.props
-    } else if (op === "insert") {
-      record.entry.parent!.kids!.splice(this.position(record.entry), 1)
-    } else if (op === "remove") {
-      record.parent.kids!.splice(record.at, 0, record.entry)
-      for (const node of record.gone) this.index.set(node.id, node)
-    } else if (op === "move") {
-      const { entry } = record
-      entry.parent!.kids!.splice(this.position(entry), 1)
+    if (record.op === "data") {
+      this.data = record.data
+      this.dataBytes = record.bytes
+      return
+    }
+    const { entry } = record
+    if (record.op === "props") {
+      entry.type = record.type
+      entry.props = record.props
+    } else if (record.op === "kids") {
+      entry.kids = record.kids
+      this.adopt(entry)
+    } else {
+      if (record.op !== "remove") entry.parent!.kids!.splice(this.position(entry), 1)
+      if (record.op === "insert") return
       record.parent.kids!.splice(record.at, 0, entry)
       entry.parent = record.parent
       entry.at = record.at
-    } else if (op === "kids") {
-      record.entry.kids = record.kids
-      this.adopt(record.entry)
-    } else if (op === "swap") {
-      for (const node of record.fresh) this.index.delete(node.id)
-      for (const node of record.gone) {
-        this.index.set(node.id, node)
-        this.adopt(node)
-      }
-      // A failure can come before the new child lists were logged, so set every parent again.
-      if (record.gone.length) this.adopt(this.root)
-    } else {
-      this.data = record.data
-      this.dataBytes = record.bytes
     }
   }
 
@@ -281,11 +280,9 @@ export class LiveTree {
     if (op.op === "insert") {
       const parent = this.container(op.parentId), kids = parent.kids!, at = op.index ?? kids.length
       if (at > kids.length) fail("out_of_range", `Index ${at} is past the ${kids.length} children of "${parent.id}"`)
-      const pool: Pool = { fresh: [] }
-      this.log.push({ op: "swap", gone: NONE, fresh: pool.fresh })
-      const entry = this.admit(op.node, parent, at, this.depth(parent) + 1, pool)
+      const entry = this.admit(op.node, parent, at, this.depth(parent) + 1)
       kids.splice(at, 0, entry)
-      this.log.push({ op: "insert", entry })
+      this.note({ op: "insert", entry })
       return
     }
     const entry = this.index.get(op.nodeId)
@@ -301,18 +298,16 @@ export class LiveTree {
       put(next, prop, text + op.text)
       this.setProps(entry, entry.type, Object.freeze(next))
     } else if (op.op === "remove") {
-      const parent = entry.parent!, at = this.position(entry), gone: Entry[] = []
-      this.each(entry, (node) => {
-        gone.push(node)
-        this.index.delete(node.id)
-      })
+      const parent = entry.parent!, at = this.position(entry)
+      this.release(entry)
       parent.kids!.splice(at, 1)
-      this.log.push({ op: "remove", entry, parent, at, gone })
+      this.note({ op: "remove", entry, parent, at })
     } else if (op.op === "move") this.move(entry, op.parentId, op.index)
     else {
       if (op.node.id !== entry.id) fail("replacement_id_mismatch", `The replacement of "${entry.id}" has the id "${op.node.id}"`)
-      const pool = this.release([entry])
-      this.admit(op.node, entry.parent!, entry.at, this.depth(entry.parent!) + 1, pool)
+      if (!entry.kids && !op.node.children) return this.renew(entry, op.node)
+      this.release(entry)
+      this.admit(op.node, entry.parent!, entry.at, this.depth(entry.parent!) + 1)
     }
   }
 
@@ -321,7 +316,7 @@ export class LiveTree {
     if (!parent) return fail("unknown_node", `Unknown parent "${id}"`)
     if (!parent.kids) {
       if (!this.rules.container(parent.type)) fail("invalid_target", `Node "${id}" takes no children`)
-      this.log.push({ op: "kids", entry: parent, kids: undefined })
+      this.note({ op: "kids", entry: parent, kids: undefined })
       parent.kids = []
     }
     return parent
@@ -348,7 +343,7 @@ export class LiveTree {
     parent.kids!.splice(at, 0, entry)
     entry.parent = parent
     entry.at = at
-    this.log.push({ op: "move", entry, parent: from, at: was })
+    this.note({ op: "move", entry, parent: from, at: was })
   }
 
   private checkDepth(entry: Entry, depth: number): void {
@@ -366,7 +361,7 @@ export class LiveTree {
       const now: JsonObject = next ?? entry.props
       if (Object.hasOwn(now, key) && equal(now[key], props[key])) continue
       // The last good value stays.
-      if (!this.rules.accepts(entry.type, key, props[key])) this.invalid.push(entry.id)
+      if (!this.rules.accepts(entry.type, key, props[key])) (this.invalid ??= []).push(entry.id)
       else {
         this.checkText(entry.id, props[key])
         put(next ??= { ...entry.props }, key, reuse(Object.hasOwn(now, key) ? now[key] : undefined, props[key]))
@@ -376,7 +371,7 @@ export class LiveTree {
   }
 
   private setProps(entry: Entry, type: string, props: JsonObject): void {
-    if (entry.changed !== this.stamp) this.log.push({ op: "props", entry, type: entry.type, props: entry.props })
+    if (entry.changed !== this.stamp) this.note({ op: "props", entry, type: entry.type, props: entry.props })
     entry.changed = this.stamp
     entry.type = type
     entry.props = props
@@ -388,46 +383,51 @@ export class LiveTree {
     }
   }
 
-  /** Takes subtrees out of the index. `admit` finds their entries again by id. */
-  private release(roots: readonly Entry[]): Pool {
-    const entries = new Map<string, Entry>(), fresh: Entry[] = []
-    for (const root of roots) this.each(root, (node) => {
+  /** Takes a subtree out of the index. `admit` finds its entries again by id. */
+  private release(entry: Entry): void {
+    const pool = this.pool ??= new Map()
+    this.each(entry, (node) => {
       this.index.delete(node.id)
-      entries.set(node.id, node)
+      pool.set(node.id, node)
     })
-    this.log.push({ op: "swap", gone: [...entries.values()], fresh })
-    return { entries, fresh }
   }
 
-  private admit(node: WireNode, parent: Entry, at: number, depth: number, pool: Pool): Entry {
-    const { id, type, children, ...own } = node
+  private admit(node: WireNode, parent: Entry, at: number, depth: number): Entry {
+    const { id, type, children } = node
     if (depth > this.limits.maxDepth) fail("max_depth", `Node "${id}" is deeper than ${this.limits.maxDepth} levels`)
     if (id === this.root.id || this.index.has(id)) fail("duplicate_id", `Node id "${id}" exists already`)
     if (this.index.size >= this.limits.maxNodes) fail("max_nodes", `The surface has more than ${this.limits.maxNodes} nodes`)
-    this.checkText(id, own)
-    let entry = pool.entries?.get(id)
+    let entry = this.pool?.get(id)
     if (entry) {
-      const props = reuse(entry.props, own as JsonObject)
-      if (props !== entry.props || type !== entry.type) this.setProps(entry, type, Object.freeze(props))
+      this.renew(entry, node)
       entry.parent = parent
       entry.at = at
     } else {
+      const { id: _id, type: _type, children: _children, ...own } = node
+      this.checkText(id, own)
       entry = { id, type, props: Object.freeze(own) as JsonObject, parent, kids: undefined, at, ids: undefined, snap: undefined, view: undefined, links: undefined, born: this.stamp, changed: 0, placed: 0 }
-      pool.fresh.push(entry)
+      ;(this.fresh ??= []).push(entry)
     }
     this.index.set(id, entry)
-    if (children) this.arrange(entry, children, depth + 1, pool)
+    if (children) this.arrange(entry, children, depth + 1)
     else if (entry.kids) {
-      this.log.push({ op: "kids", entry, kids: entry.kids })
+      this.note({ op: "kids", entry, kids: entry.kids })
       entry.kids = undefined
     }
     return entry
   }
 
-  private arrange(entry: Entry, children: readonly WireNode[], depth: number, pool: Pool): void {
-    const old = entry.kids, kids = children.map((child, at) => this.admit(child, entry, at, depth, pool))
+  /** Gives an entry the type and the properties of a wire node. */
+  private renew(entry: Entry, { id, type, children: _children, ...own }: WireNode): void {
+    this.checkText(id, own)
+    const props = reuse(entry.props, own as JsonObject)
+    if (props !== entry.props || type !== entry.type) this.setProps(entry, type, Object.freeze(props))
+  }
+
+  private arrange(entry: Entry, children: readonly WireNode[], depth: number): void {
+    const old = entry.kids, kids = children.map((child, at) => this.admit(child, entry, at, depth))
     if (old && old.length === kids.length && old.every((kid, i) => kid === kids[i])) return
-    if (entry.born !== this.stamp) this.log.push({ op: "kids", entry, kids: old })
+    if (entry.born !== this.stamp) this.note({ op: "kids", entry, kids: old })
     entry.kids = kids
   }
 
@@ -440,7 +440,7 @@ export class LiveTree {
     // No data at all counts as an empty object, so a producer can start without it.
     const next = this.place(keys.length && before === undefined ? {} : before, keys, 0, value)
     if (before === undefined && keys.length) this.dataBytes += 2
-    this.log.push({ op: "data", data: before, bytes })
+    this.note({ op: "data", data: before, bytes })
     this.data = next
     this.checkData()
   }
@@ -448,7 +448,7 @@ export class LiveTree {
   private place(node: Json | undefined, keys: string[], at: number, value: Json | undefined): Json | undefined {
     if (at === keys.length) {
       this.dataBytes += jsonBytes(value) - jsonBytes(node)
-      this.paths.push(keys)
+      this.mark(keys)
       return value === undefined ? undefined : reuse(node, value)
     }
     const key = keys[at], last = at === keys.length - 1
@@ -457,7 +457,7 @@ export class LiveTree {
       const copy = node.slice()
       if (key === "-" && last && value !== undefined) {
         this.dataBytes += jsonBytes(value) + 1
-        this.paths.push([...keys.slice(0, at), String(node.length)])
+        this.mark([...keys.slice(0, at), String(node.length)])
         copy.push(value)
       } else {
         const index = arrayIndex(key, node.length)
@@ -465,7 +465,7 @@ export class LiveTree {
         if (last && value === undefined) {
           this.dataBytes -= jsonBytes(node[index]) + 1
           // Every later item has a new position, so a binding to any of them can change.
-          this.paths.push(keys.slice(0, at))
+          this.mark(keys.slice(0, at))
           copy.splice(index, 1)
         } else copy[index] = this.place(node[index], keys, at + 1, value)!
       }
@@ -477,7 +477,7 @@ export class LiveTree {
     if (last && value === undefined) {
       if (!own) return node
       this.dataBytes -= entryBytes(key, node[key] as Json)
-      this.paths.push(keys)
+      this.mark(keys)
       const copy: Record<string, Json> = {}
       for (const name of Object.keys(node)) if (name !== key) put(copy, name, node[name])
       return Object.freeze(copy)
@@ -488,6 +488,8 @@ export class LiveTree {
     put(next, key, this.place(own ? node[key] as Json : undefined, keys, at + 1, value))
     return Object.freeze(next)
   }
+
+  private mark(keys: string[]): void { (this.paths ??= []).push(keys) }
 
   private checkData(): void {
     if (this.dataBytes > this.limits.maxDataBytes) fail("max_data", `The surface data is larger than ${this.limits.maxDataBytes} bytes`)
@@ -533,74 +535,54 @@ export class LiveTree {
     for (let up = entry.parent; up?.snap; up = up.parent) up.snap = undefined
   }
 
+  private moved(entry: Entry, placed: Entry[]): void {
+    // A new node below a new parent is part of that parent's subtree.
+    if (entry.placed === this.stamp || !this.attached(entry) || (entry.born === this.stamp && entry.parent!.born === this.stamp)) return
+    entry.placed = this.stamp
+    placed.push(entry)
+  }
+  private reorder(entry: Entry): void {
+    entry.ids = undefined
+    this.stale(entry)
+  }
+
   /** Every check passed. From here nothing can fail. */
   private commit(): Commit {
-    const { stamp, log } = this, placed: Entry[] = [], fresh: Entry[] = []
-    let updated: Entry[] = [], toggled: Entry[] | undefined
-    let gone: readonly Entry[] | undefined, before: { data: Json | undefined } | undefined
-    const place = (entry: Entry) => {
-      // A new node below a new parent is part of that parent's subtree.
-      if (entry.placed === stamp || !this.attached(entry) || (entry.born === stamp && entry.parent!.born === stamp)) return
-      entry.placed = stamp
-      placed.push(entry)
+    const { stamp, log, pool, fresh } = this, first = log?.[0]
+    // Most events change one node. They need no lists.
+    if (first?.op === "props" && log!.length === 1 && !pool && !fresh) {
+      return { placed: NONE, removed: NONE, updated: this.refresh(first) ? [first.entry] : [], fresh: NONE, invalid: this.invalid ?? NONE }
     }
-    const reorder = (entry: Entry) => {
-      entry.ids = undefined
-      this.stale(entry)
-    }
-    for (const record of log) {
-      if (record.op === "insert") {
-        place(record.entry)
-        reorder(record.entry.parent!)
-      } else if (record.op === "move") {
-        place(record.entry)
-        reorder(record.parent)
-        reorder(record.entry.parent!)
-      } else if (record.op === "remove") {
-        gone = gone ? gone.concat(record.gone) : record.gone
-        reorder(record.parent)
-      } else if (record.op === "swap") {
-        if (record.gone.length) gone = gone ? gone.concat(record.gone) : record.gone
-        for (const entry of record.fresh) {
-          if (!this.attached(entry)) continue
-          fresh.push(entry)
-          this.link(entry)
-        }
+    const placed: Entry[] = [], updated: Entry[] = []
+    let removed: string[] | undefined, before: { data: Json | undefined } | undefined, toggled: Set<Entry> | undefined
+    if (log) for (const record of log) {
+      if (record.op === "data") before ??= record
+      else if (record.op === "props") {
+        if (this.refresh(record)) updated.push(record.entry)
       } else if (record.op === "kids") {
-        const { entry } = record, kids = entry.kids ?? [], was = new Map(record.kids?.map((kid, at) => [kid, at]))
-        const stayed = kids.filter((kid) => was.has(kid)), kept = increasing(stayed.map((kid) => was.get(kid)!))
-        for (const kid of kids) if (!was.has(kid)) place(kid)
-        stayed.forEach((kid, i) => { if (!kept.has(i)) place(kid) })
+        const { entry, kids } = record
+        this.settle(entry, kids, placed)
         // An unknown component is shown as text without children and as a group with them.
-        if (!record.kids !== !entry.kids && entry.born !== stamp && this.attached(entry) && entry !== this.root) (toggled ??= []).push(entry)
-        reorder(entry)
-      } else if (record.op === "data") before ??= record
-      else if (record.entry.born !== stamp && this.attached(record.entry)) {
-        const { entry } = record
-        if (entry.type === record.type && equal(entry.props, record.props)) entry.props = record.props
-        else {
-          updated.push(entry)
-          this.stale(entry)
-          this.unlink(entry)
-          this.link(entry)
-        }
+        if (!kids !== !entry.kids && entry.born !== stamp && this.attached(entry)) (toggled ??= new Set()).add(entry)
+      }
+      else {
+        if (record.op !== "remove") this.moved(record.entry, placed)
+        if (record.op !== "insert") this.reorder(record.parent)
+        if (record.op !== "remove") this.reorder(record.entry.parent!)
       }
     }
-    if (toggled) updated = [...new Set([...updated, ...toggled])]
-    const removed: string[] = []
-    if (gone) for (const entry of new Set(gone)) {
-      if (this.attached(entry)) continue
-      if (entry.born !== stamp) this.unlink(entry)
-      const again = this.index.get(entry.id)
-      if (!again) {
-        if (entry.born !== stamp) removed.push(entry.id)
+    if (toggled) {
+      for (const entry of updated) toggled.delete(entry)
+      updated.push(...toggled)
+    }
+    if (fresh) for (const entry of fresh) if (this.attached(entry)) this.link(entry)
+    if (pool) for (const entry of pool.values()) {
+      if (this.attached(entry)) {
+        // A new node took it over, so no old child list names it.
+        if (entry.parent!.born === stamp) this.moved(entry, placed)
       } else if (entry.born !== stamp) {
-        // Protocol 1 moves a node by remove and insert. With equal content it is still the same node.
-        again.born = entry.born
-        if (entry.changed !== stamp && again.type === entry.type && equal(again.props, entry.props)) {
-          again.props = entry.props
-          again.view = entry.view
-        } else updated.push(again)
+        this.unlink(entry)
+        ;(removed ??= []).push(entry.id)
       }
     }
     if (before) this.rebind(before.data, updated)
@@ -609,13 +591,39 @@ export class LiveTree {
       order.sort((a, b) => a.depth - b.depth || b.at - a.at)
       order.forEach(({ entry }, i) => { placed[i] = entry })
     }
-    return { placed: placed.length ? Object.freeze(placed.map((entry) => entry.id)) : NONE, removed: removed.length ? Object.freeze(removed) : NONE,
-      updated, fresh, invalid: this.invalid }
+    return { placed: placed.length ? Object.freeze(placed.map((entry) => entry.id)) : NONE, removed: removed ? Object.freeze(removed) : NONE,
+      updated, fresh: fresh?.filter((entry) => this.attached(entry)) ?? NONE, invalid: this.invalid ?? NONE }
+  }
+
+  /** True when a node from before really has other properties now. */
+  private refresh({ entry, type, props }: Extract<Undo, { op: "props" }>): boolean {
+    if (entry.born === this.stamp || !this.attached(entry)) return false
+    if (entry.type === type && equal(entry.props, props)) {
+      entry.props = props
+      return false
+    }
+    this.stale(entry)
+    this.unlink(entry)
+    this.link(entry)
+    return true
+  }
+
+  /** A whole child list was replaced: only nodes outside the longest run in the old order move. */
+  private settle(entry: Entry, old: readonly Entry[] | undefined, placed: Entry[]): void {
+    if (!this.attached(entry) && entry !== this.root) return
+    const was = new Map(old?.map((kid, at) => [kid, at])), stayed: Entry[] = []
+    for (const kid of entry.kids ?? NONE) {
+      if (was.has(kid)) stayed.push(kid)
+      else this.moved(kid, placed)
+    }
+    const kept = increasing(stayed.map((kid) => was.get(kid)!))
+    stayed.forEach((kid, i) => { if (!kept.has(i)) this.moved(kid, placed) })
+    this.reorder(entry)
   }
 
   private rebind(before: Json | undefined, updated: Entry[]): void {
     const touched = new Set<Entry>()
-    for (const keys of this.paths) this.bound.visit(keys, touched)
+    for (const keys of this.paths ?? NONE) this.bound.visit(keys, touched)
     if (!touched.size) return
     for (const entry of updated) touched.delete(entry)
     for (const entry of touched) {

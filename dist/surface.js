@@ -96,8 +96,9 @@ export function createSurfaceSession(options = {}) {
     function changed(s, cause, updated, info, commit, meta) {
         if (info)
             s.info = undefined;
-        return Object.freeze({ surfaceId: s.id, revision: s.revision, cause, placed: commit?.placed ?? NONE, removed: commit?.removed ?? NONE,
-            updated: updated.length ? Object.freeze(updated) : NONE, info, ...(meta ? { meta } : {}) });
+        const change = { surfaceId: s.id, revision: s.revision, cause, placed: commit?.placed ?? NONE, removed: commit?.removed ?? NONE,
+            updated: updated.length ? Object.freeze(updated) : NONE, info };
+        return Object.freeze(meta ? { ...change, meta } : change);
     }
     const schedule = (run, ms) => ms > MAX_TIMER ? () => { } : clock.schedule(run, ms);
     // ---------------------------------------------------------------- views
@@ -249,7 +250,7 @@ export function createSurfaceSession(options = {}) {
         }
         review(s, updated.length ? commit.updated.filter((entry) => !updated.includes(entry.id)) : commit.updated, updated, true);
         if (s.tree.senders.size)
-            for (const id of [...updated])
+            for (const id of updated.slice())
                 review(s, s.tree.senders.get(id) ?? NONE, updated, false);
         return updated;
     }

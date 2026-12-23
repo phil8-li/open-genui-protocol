@@ -18,7 +18,7 @@ export type Entry = {
     /** The session's cached view of this node. */
     view: ViewNode | undefined;
     links: Links | undefined;
-    /** Transactions that created it, changed its properties, and listed it as placed. */
+    /** The transactions that created it, last changed its properties, and last listed it as placed. */
     born: number;
     changed: number;
     placed: number;
@@ -34,7 +34,7 @@ export type Commit = {
     removed: readonly string[];
     /** Nodes from before whose view can differ: other properties, other bound values, or children for the first time. */
     updated: Entry[];
-    /** Nodes that this commit put into the tree. A node that left and came back is here too. */
+    /** Nodes that this commit created. A node that left in an earlier commit and came back is here too. */
     fresh: readonly Entry[];
     /** Nodes whose `set` carried a value that their component does not accept. */
     invalid: readonly string[];
@@ -59,6 +59,9 @@ export declare class LiveTree {
     private dataBytes;
     private stamp;
     private log;
+    /** Entries that left the index. An entry comes back when its id does, so a node keeps identity. */
+    private pool;
+    private fresh;
     private paths;
     private invalid;
     private longest;
@@ -75,6 +78,8 @@ export declare class LiveTree {
     /** Takes a full snapshot. Nodes are matched by id, and what did not change stays the same object. */
     reset(children: readonly WireNode[], data: Json | undefined, longest?: number): Commit;
     private run;
+    private note;
+    /** Puts lists, properties and data back. The index and the parents of pooled entries follow once at the end. */
     private undo;
     private adopt;
     private each;
@@ -86,20 +91,29 @@ export declare class LiveTree {
     private set;
     private setProps;
     private checkText;
-    /** Takes subtrees out of the index. `admit` finds their entries again by id. */
+    /** Takes a subtree out of the index. `admit` finds its entries again by id. */
     private release;
     private admit;
+    /** Gives an entry the type and the properties of a wire node. */
+    private renew;
     private arrange;
     private write;
     private place;
+    private mark;
     private checkData;
     private attached;
     private link;
     private unlink;
     /** An ancestor has a cached snapshot only while all its descendants have one. */
     private stale;
+    private moved;
+    private reorder;
     /** Every check passed. From here nothing can fail. */
     private commit;
+    /** True when a node from before really has other properties now. */
+    private refresh;
+    /** A whole child list was replaced: only nodes outside the longest run in the old order move. */
+    private settle;
     private rebind;
 }
 export {};

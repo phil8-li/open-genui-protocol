@@ -48,39 +48,33 @@ export function equal(a: unknown, b: unknown): boolean {
     return true
   }
   if (Array.isArray(b)) return false
-  const keys = Object.keys(a)
-  if (keys.length !== Object.keys(b).length) return false
-  for (const key of keys) {
+  let count = 0
+  for (const key in a) {
     if (!Object.hasOwn(b, key) || !equal((a as JsonObject)[key], (b as JsonObject)[key])) return false
+    count++
   }
-  return true
+  for (const _ in b) count--
+  return !count
 }
 
-/** `next`, but every branch that equals the old one is the old object. Returns `old` when nothing changed. */
+/** `next`, but every branch that equals the old one is the old object. Returns `old` when nothing changed. Copies only when it must. */
 export function reuse<T extends Json>(old: Json | undefined, next: T): T {
   if (old === next || typeof next !== "object" || next === null || typeof old !== "object" || old === null) return next
-  if (Array.isArray(next)) {
-    if (!Array.isArray(old)) return next
-    let same = old.length === next.length, shared = false
-    const copy = next.map((value, i) => {
-      const kept = reuse(old[i], value)
-      if (kept !== old[i]) same = false
-      if (kept !== value) shared = true
-      return kept
-    })
-    return same ? old as Json as T : shared ? Object.freeze(copy) as Json as T : next
-  }
-  if (Array.isArray(old)) return next
-  const before = old as JsonObject, copy: Record<string, Json> = {}, keys = Object.keys(next)
-  let same = keys.length === Object.keys(before).length, shared = false
-  for (const key of keys) {
-    const value = (next as JsonObject)[key], known = Object.hasOwn(before, key) ? before[key] : undefined
-    const kept = reuse(known, value)
+  const list = Array.isArray(next)
+  if (list !== Array.isArray(old)) return next
+  const before = old as JsonObject, after = next as JsonObject
+  let same = true, count = 0, copy: Record<string, Json> | Json[] | undefined
+  for (const key in after) {
+    count++
+    const value = after[key], known = Object.hasOwn(before, key) ? before[key] : undefined, kept = reuse(known, value)
     if (kept !== known) same = false
-    if (kept !== value) shared = true
-    put(copy, key, kept)
+    if (kept !== value) put(copy ??= list ? next.slice() : { ...after }, key, kept)
   }
-  return same ? old as Json as T : shared ? Object.freeze(copy) as Json as T : next
+  if (same) {
+    for (const _ in before) count--
+    if (!count) return old as T
+  }
+  return copy ? Object.freeze(copy) as T : next
 }
 
 /** UTF-8 length. `quoted` adds the quotes and escapes of a JSON string. */
@@ -225,6 +219,14 @@ function checkNode(node: unknown, room: number): void {
   for (const child of node.children) checkNode(child, room - 1)
 }
 
+const EVENT_KEYS = ["v", "type", "meta", "data"]
+const DATA_KEYS: Readonly<Record<string, readonly string[]>> = {
+  "surface.started": ["surfaceId", "epoch", "revision", "root"],
+  "surface.updated": ["surfaceId", "epoch", "baseRevision", "nextRevision", "patch"],
+  "surface.completed": ["surfaceId", "epoch", "revision"],
+  "surface.failed": ["surfaceId", "epoch", "revision", "error"],
+  "surface.action": ["surfaceId", "actionId", "status", "message"],
+}
 const RESERVED = ["id", "type", "children"]
 const OP_KEYS: Readonly<Record<string, readonly string[]>> = {
   insert: ["op", "must", "parentId", "index", "node", "transition"],
@@ -285,14 +287,10 @@ export function readEvent(raw: unknown, limits: ReadLimits): Reading {
     const type = value.type, data = value.data
     if (isNodeId(data.surfaceId)) surfaceId = data.surfaceId
     if (value.v !== undefined && (!isWhole(value.v) || value.v < 1)) return fail("invalid_event", `"v" is not a protocol version. Send 2, or leave it out for protocol 1.`)
-    const known = type === "surface.started" ? ["surfaceId", "epoch", "revision", "root"]
-      : type === "surface.updated" ? ["surfaceId", "epoch", "baseRevision", "nextRevision", "patch"]
-      : type === "surface.completed" ? ["surfaceId", "epoch", "revision"]
-      : type === "surface.failed" ? ["surfaceId", "epoch", "revision", "error"]
-      : type === "surface.action" ? ["surfaceId", "actionId", "status", "message"] : undefined
+    const known = Object.hasOwn(DATA_KEYS, type) ? DATA_KEYS[type] : undefined
     if (!known) return fail("unsupported_event", "This version does not know the event type. Nothing changed. Send surface changes as surface.updated.")
     if (surfaceId === null) return fail("invalid_event", "The event has no valid surfaceId. Use 1 to 128 letters, digits, '-', '_' or ':'.")
-    skipUnknown(value, ["v", "type", "meta", "data"], "", skipped)
+    skipUnknown(value, EVENT_KEYS, "", skipped)
     skipUnknown(data, known, "/data", skipped)
 
     if (value.meta !== undefined) {
