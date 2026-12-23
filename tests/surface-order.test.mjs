@@ -296,6 +296,50 @@ test("a listener that delivers a held event itself leaves nothing behind", () =>
   assert.deepEqual([requests.length, view.info().waiting], [0, "no"])
 })
 
+test("random calls from every callback: changes stay in a legal order, and the surface can always reach the last state", () => {
+  const next = random(20261223), pick = (n) => Math.floor(next() * n), button = { id: "go", type: "button", text: "Go", liveAction: true, action: { name: "go", repeat: true } }
+  for (let round = 0; round < 1500; round++) {
+    const clock = fakeClock(), runs = ["a", "b"].map((id) => stream(id, "one")), told = new Set()
+    const events = runs.map((e) => [e.start([text("p", ""), button]), ...list(6, (i) => e.update(i, { op: "append", nodeId: "p", text: String(i) })), e.complete(6)]), all = events.flat()
+    let calls = 12, saved
+    const poke = () => {
+      if (calls <= 0 || next() < 0.5) return
+      calls--
+      const r = next(), run = runs[pick(2)], id = run.complete(0).data.surfaceId
+      if (r < 0.7) session.receive(all[pick(all.length)])
+      else if (r < 0.75) session.close(id)
+      else if (r < 0.8) session.surface(id)?.act("go")
+      else if (r < 0.85) saved = session.checkpoint()
+      else if (r < 0.9) session.restore(saved)
+      else if (r < 0.95) session.receive(run.update(pick(6), { op: "remove", nodeId: "none" }))
+      else session.receive(run.update(pick(6)))
+    }
+    const session = createSurfaceSession({ clock, gapTimeoutMs: 10, onTrace: poke, onAction: poke, onSnapshotNeeded: poke })
+    session.subscribe(({ surfaceId, cause }) => {
+      assert.equal(told.has(surfaceId), cause !== "opened", `round ${round}: ${cause}`)
+      if (cause === "opened") told.add(surfaceId)
+      if (cause === "closed") told.delete(surfaceId)
+      poke()
+    })
+    for (const { event } of all.map((event, i) => ({ event, at: (i % 8) + next() * 5 })).sort((x, y) => x.at - y.at)) {
+      session.receive(event)
+      if (next() < 0.1) clock.advance(20)
+    }
+    calls = 0
+    assert.deepEqual([...session.surfaceIds()].sort(), [...told].sort())
+    for (const [i, e] of runs.entries()) {
+      const view = session.surface(e.complete(0).data.surfaceId)
+      if (!view) continue
+      for (const event of [e.start([text("p", "012345"), button], {}, 6), ...events[i]]) session.receive(event)
+      const { waiting, revision, status } = view.info()
+      assert.deepEqual([waiting, revision, status, view.getNode("p").props.text], ["no", 6, "completed", "012345"], `round ${round}`)
+      session.close(view.id)
+    }
+    clock.advance(1e6)
+    assert.equal(clock.pending(), 0)
+  }
+})
+
 test("after a close from onTrace nothing more is reported or asked for that surface", () => {
   const unreadable = { type: "surface.updated", data: { surfaceId: "s", baseRevision: 0, nextRevision: 9, patch: [{ op: "remove", nodeId: "p" }] } }
   for (const [event, code] of [[unreadable, "invalid_event"], [s.update(0, { op: "remove", nodeId: "none" }), "unknown_node"]]) {
