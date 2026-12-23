@@ -1104,15 +1104,15 @@ function isStaleForState(state: State, event: SurfaceEvent): boolean {
   return event.type === "surface.started" && event.data.revision <= state.revision
 }
 
-// Limits of "resync" for one surface: events that wait for an earlier one, and
-// names of finished runs. The oldest name goes first.
+// Limits of "resync" for each surface.
 const MAX_WAITING_EVENTS = 64
 const MAX_WAITING_BYTES = 4 * 1024 * 1024
 const MAX_RETIRED_EPOCHS = 16
 
-type WaitingEvent = { event: Exclude<SurfaceEvent, { type: "surface.started" }>; bytes: number; eventIndex: number }
+type StartEvent = Extract<SurfaceEvent, { type: "surface.started" }>
+type LaterEvent = Exclude<SurfaceEvent, { type: "surface.started" }>
+type WaitingEvent = { event: LaterEvent; bytes: number; eventIndex: number }
 
-// The revision a surface must have before the event can apply.
 function requiredRevision(event: SurfaceEvent): number {
   return event.type === "surface.updated" ? event.data.baseRevision : event.data.revision
 }
@@ -1122,14 +1122,6 @@ type Replayer = {
   result(): ReplayResult | undefined
 }
 
-function checkReplayOptions(options: ReplayOptions | undefined): void {
-  const maxSnapshots = options?.maxSnapshots
-  if (maxSnapshots !== undefined && (!Number.isSafeInteger(maxSnapshots) || maxSnapshots < 1)) {
-    throw new RangeError("Invalid maxSnapshots")
-  }
-}
-
-/** The state of one surface during a replay. */
 function createReplayer(
   options: ReplayOptions | undefined,
   initialState: State | undefined,
@@ -1142,104 +1134,61 @@ function createReplayer(
   const freeze = options?.immutable === true
   const trackChanged = observer !== undefined || onConflict !== undefined
   let state: State | undefined = initialState
-  const ring: State[] | undefined = maxSnapshots === undefined ? undefined : []
-  let ringHead = 0
-  let ringCount = 0
   const snapshots: State[] = []
+  let ringHead = 0
   let resyncRequired = policy === "resync" && checkpoint?.resyncRequired === true
   let pendingResyncReason: ResyncReason | null = resyncRequired
     ? (checkpoint?.resyncReason ?? null)
     : null
   let resyncSurfaceId: string | null = state?.id ?? null
-  let retired: readonly string[] = policy === "resync" ? (checkpoint?.retiredEpochs ?? []) : []
+  let retired: readonly string[] = (policy === "resync" && checkpoint?.retiredEpochs) || []
 
-  // A gap that this call saw can close without a snapshot. `keepsLater` is true
-  // from the event that opened the gap until the barrier is down. `canClose`
-  // ends when an event on the way fails to apply: then only a start helps.
+  // Events wait behind a gap that this call saw. If one of them fails to apply,
+  // `canClose` ends and only a start helps.
   let keepsLater = false
   let canClose = false
   let waiting: WaitingEvent[] = []
-  let waitingBytes = 0
-  // The newest event of the current run that did not fit in the buffer.
+  // The newest event that did not fit.
   let lost: { epoch: string | undefined; revision: number } | undefined
 
-  function recordSnapshot(next: State): void {
-    if (ring !== undefined && maxSnapshots !== undefined) {
-      if (ringCount < maxSnapshots) {
-        ring.push(next)
-        ringCount += 1
-      } else {
-        ring[ringHead] = next
-        ringHead = (ringHead + 1) % maxSnapshots
-      }
-    } else {
+  function commit(next: State): void {
+    state = next
+    resyncSurfaceId = next.id
+    if (maxSnapshots === undefined || snapshots.length < maxSnapshots) {
       snapshots.push(next)
+    } else {
+      snapshots[ringHead] = next
+      ringHead = (ringHead + 1) % maxSnapshots
     }
   }
 
-  function readSnapshots(): State[] {
-    if (ring === undefined || maxSnapshots === undefined) return snapshots
-    if (ringCount < maxSnapshots || ringHead === 0) return ring.slice()
-    const out: State[] = []
-    for (let i = 0; i < ringCount; i += 1) {
-      out.push(ring[(ringHead + i) % maxSnapshots])
-    }
-    return out
-  }
-
-  // An applied event is routine; onConflict hears about everything else.
-  function report(diag: ApplyDiagnostic): void {
-    observer?.recordApply(diag)
-    if (diag.outcome !== "applied") onConflict?.(diag)
-  }
-
-  function reportDropped(
+  function describe(
     event: SurfaceEvent,
     eventIndex: number,
-    rejectionCategory: SurfaceErrorCode | null,
-    resyncReason: ResyncReason | null,
-  ): void {
-    report({
+    outcome: ApplyDiagnostic["outcome"],
+    rejectionCategory: SurfaceErrorCode | null = null,
+    resyncReason: ResyncReason | null = null,
+    changedNodes = 0,
+  ): ApplyDiagnostic {
+    return {
       surfaceId: event.data.surfaceId,
       eventType: event.type,
-      outcome: "dropped",
+      outcome,
       revision: state?.revision ?? null,
-      changedNodes: 0,
+      changedNodes,
       rejectionCategory,
       resyncReason,
       eventIndex,
-    })
-  }
-
-  function failureOf(
-    event: SurfaceEvent,
-    err: SurfaceError,
-    eventIndex: number,
-  ): ApplyDiagnostic & { resyncReason: ResyncReason } {
-    const ctx = eventContextForError(state, event)
-    return {
-      surfaceId: ctx.surfaceId,
-      eventType: ctx.eventType,
-      outcome: "resync_required",
-      revision: state?.revision ?? null,
-      changedNodes: 0,
-      rejectionCategory: err.code,
-      resyncReason: classifyResyncReason(err.code, ctx),
-      eventIndex,
     }
   }
 
-  function appliedDiagnostic(event: SurfaceEvent, next: State, eventIndex: number): ApplyDiagnostic {
-    return {
-      surfaceId: next.id,
-      eventType: event.type,
-      outcome: "applied",
-      revision: next.revision,
-      changedNodes: trackChanged ? lastApplyChangedNodes : 0,
-      rejectionCategory: null,
-      resyncReason: event.type === "surface.failed" ? "surface_failed" : null,
-      eventIndex,
-    }
+  const describeApplied = (event: SurfaceEvent, eventIndex: number): ApplyDiagnostic =>
+    describe(event, eventIndex, "applied", null, event.type === "surface.failed" ? "surface_failed" : null,
+      trackChanged ? lastApplyChangedNodes : 0)
+
+  function report(diag: ApplyDiagnostic): void {
+    observer?.recordApply(diag)
+    if (diag.outcome !== "applied") onConflict?.(diag)
   }
 
   // Host callbacks run outside this narrow catch, so their errors propagate.
@@ -1252,235 +1201,168 @@ function createReplayer(
     }
   }
 
-  function commit(next: State): void {
-    state = next
-    resyncSurfaceId = next.id
-    recordSnapshot(next)
-  }
+  const reasonOf = (err: SurfaceError, event: SurfaceEvent): ResyncReason =>
+    classifyResyncReason(err.code, eventContextForError(state, event))
 
-  /** Returns false when the buffer is full. A duplicate counts as kept. */
-  function keep(event: WaitingEvent["event"], bytes: number, eventIndex: number): boolean {
-    const terminal = event.type !== "surface.updated"
-    const required = requiredRevision(event)
-    for (const { event: other } of waiting) {
-      if (
-        other.data.epoch === event.data.epoch &&
-        requiredRevision(other) === required &&
-        (other.type !== "surface.updated") === terminal
-      ) return true
-    }
-    if (waiting.length >= MAX_WAITING_EVENTS || waitingBytes + bytes > MAX_WAITING_BYTES) {
-      // A terminal event changes no revision, so only a snapshot passes it.
-      const revision = required + 1
-      if (!state || event.data.epoch === state.epoch) {
-        if (lost === undefined || lost.epoch !== event.data.epoch || lost.revision < revision) lost = { epoch: event.data.epoch, revision }
-      }
-      return false
-    }
-    waiting.push({ event, bytes, eventIndex })
-    waitingBytes += bytes
-    return true
-  }
-
-  function keepOnly(test: (event: WaitingEvent["event"]) => boolean): void {
-    waiting = waiting.filter((entry) => test(entry.event))
-    waitingBytes = waiting.reduce((sum, entry) => sum + entry.bytes, 0)
-  }
-
-  function openBarrier(reason: ResyncReason, gap: boolean): void {
-    resyncRequired = true
+  function setBarrier(reason: ResyncReason | null, gap: boolean): void {
+    resyncRequired = reason !== null
     pendingResyncReason = reason
     keepsLater = gap
     canClose = gap
   }
 
-  /** Apply everything that waited for the current revision, then lower the barrier if nothing is missing. */
-  function drain(diagnostics: ApplyDiagnostic[]): void {
-    while (state !== undefined && waiting.length > 0) {
-      const current: State = state
-      keepOnly((event) => event.data.epoch !== current.epoch || !isStaleForState(current, event))
+  /** Returns false when the buffer is full. A duplicate counts as kept. */
+  function keep(entry: WaitingEvent): boolean {
+    const { epoch } = entry.event.data
+    const required = requiredRevision(entry.event)
+    const terminal = entry.event.type !== "surface.updated"
+    let bytes = entry.bytes
+    for (const { event, bytes: size } of waiting) {
+      if (event.data.epoch === epoch && requiredRevision(event) === required &&
+          (event.type !== "surface.updated") === terminal) return true
+      bytes += size
+    }
+    if (waiting.length < MAX_WAITING_EVENTS && bytes <= MAX_WAITING_BYTES) {
+      waiting.push(entry)
+      return true
+    }
+    if (!state || epoch === state.epoch) {
+      lost = { epoch, revision: Math.max(required + 1, lost && lost.epoch === epoch ? lost.revision : 0) }
+    }
+    return false
+  }
+
+  /** Apply what waited, then lower the barrier if nothing is missing. */
+  function drain(): ApplyDiagnostic[] {
+    const diagnostics: ApplyDiagnostic[] = []
+    for (;;) {
+      const current: State = state!
+      waiting = waiting.filter(({ event }) => event.data.epoch !== current.epoch || !isStaleForState(current, event))
       const index = waiting.findIndex(
         ({ event }) => event.data.epoch === current.epoch && requiredRevision(event) === current.revision,
       )
       if (index < 0) break
-      const [{ event, bytes, eventIndex }] = waiting.splice(index, 1)
-      waitingBytes -= bytes
+      const [{ event, eventIndex }] = waiting.splice(index, 1)
       const next = tryApply(current, event)
       if (next instanceof SurfaceError) {
-        const failure = failureOf(event, next, eventIndex)
-        diagnostics.push(failure)
-        pendingResyncReason = failure.resyncReason
-        canClose = false
+        const reason = reasonOf(next, event)
         resyncRequired = true
-        return
+        pendingResyncReason = reason
+        canClose = false
+        diagnostics.push(describe(event, eventIndex, "resync_required", next.code, reason))
+        return diagnostics
       }
       commit(next)
-      diagnostics.push(appliedDiagnostic(event, next, eventIndex))
+      diagnostics.push(describeApplied(event, eventIndex))
     }
-    if (lost !== undefined && state !== undefined) {
-      const passed = state.status === "streaming" ? state.revision : state.revision + 1
-      if (lost.epoch !== state.epoch || lost.revision <= passed) lost = undefined
-    }
-    if (waiting.length === 0 && lost === undefined) {
-      resyncRequired = false
-      pendingResyncReason = null
-      keepsLater = false
-      canClose = false
-    } else {
-      openBarrier("revision_gap", true)
-    }
+    const { epoch, revision, status } = state!
+    // Nothing of a run follows its terminal event.
+    if (lost && (lost.epoch !== epoch || lost.revision <= revision + (status === "streaming" ? 0 : 1))) lost = undefined
+    const gap = waiting.length > 0 || lost !== undefined
+    setBarrier(gap ? "revision_gap" : null, gap)
+    return diagnostics
   }
 
-  function receiveStart(event: Extract<SurfaceEvent, { type: "surface.started" }>, eventIndex: number): void {
+  function receiveStart(event: StartEvent, eventIndex: number): void {
     const { epoch, revision } = event.data
-    if (state !== undefined) {
-      const recovering = resyncRequired || state.status === "failed"
-      let stale: boolean
-      if (epoch === state.epoch) {
-        stale = revision < state.revision
-          // Without an epoch, a late duplicate and a real reset look the same.
-          ? !recovering || epoch !== undefined || options?.allowRevisionReset === false
-          : revision === state.revision && !recovering
-      } else {
-        stale = epoch === undefined || retired.includes(epoch)
-      }
-      if (stale) {
-        reportDropped(event, eventIndex, "stale_revision", "stale_revision")
-        return
-      }
+    const previous = state
+    const recovering = resyncRequired || previous?.status === "failed"
+    // Without an epoch, a late duplicate and a real reset look the same.
+    const mayReset = recovering && epoch === undefined && options?.allowRevisionReset !== false
+    if (previous && (epoch !== previous.epoch
+      ? epoch === undefined || retired.includes(epoch)
+      : revision < previous.revision ? !mayReset : revision === previous.revision && !recovering)) {
+      report(describe(event, eventIndex, "dropped", "stale_revision", "stale_revision"))
+      return
     }
     const next = tryApply(undefined, event)
     if (next instanceof SurfaceError) {
-      const failure = failureOf(event, next, eventIndex)
-      if (resyncRequired) pendingResyncReason = failure.resyncReason
-      else openBarrier(failure.resyncReason, false)
-      if (resyncSurfaceId === null) resyncSurfaceId = event.data.surfaceId
-      report(failure)
+      const reason = reasonOf(next, event)
+      if (resyncRequired) pendingResyncReason = reason
+      else setBarrier(reason, false)
+      resyncSurfaceId ??= event.data.surfaceId
+      report(describe(event, eventIndex, "resync_required", next.code, reason))
       return
     }
-    const previous = state
-    const first = previous === undefined && !resyncRequired
+    const first = !previous && !resyncRequired
     if (previous?.epoch !== undefined && previous.epoch !== epoch) {
       retired = [...retired, previous.epoch].slice(-MAX_RETIRED_EPOCHS)
     }
     // After a reset to a lower revision, waiting events count from the old numbers.
-    const reset = previous !== undefined && previous.epoch === epoch && revision < previous.revision
-    commit(next)
-    const diagnostics: ApplyDiagnostic[] = [
-      first
-        ? appliedDiagnostic(event, next, eventIndex)
-        : { ...appliedDiagnostic(event, next, eventIndex), outcome: "resynced", resyncReason: "snapshot_reset" },
-    ]
-    keepOnly((other) => !reset && other.data.epoch === epoch && requiredRevision(other) >= revision)
+    const reset = previous?.epoch === epoch && revision < (previous?.revision ?? 0)
+    waiting = waiting.filter((entry) => !reset && entry.event.data.epoch === epoch && requiredRevision(entry.event) >= revision)
     if (reset) lost = undefined
-    drain(diagnostics)
-    for (const diag of diagnostics) report(diag)
+    commit(next)
+    const applied = describeApplied(event, eventIndex)
+    const later = drain()
+    report(first ? applied : { ...applied, outcome: "resynced", resyncReason: "snapshot_reset" })
+    later.forEach(report)
   }
 
-  /** "resync" for every event that is not a start. */
-  function receiveLater(event: WaitingEvent["event"], bytes: number, eventIndex: number): void {
-    if (state !== undefined && event.data.epoch !== state.epoch) {
-      const { epoch } = event.data
-      if (epoch === undefined ? isStaleForState(state, event) : retired.includes(epoch)) {
-        reportDropped(event, eventIndex, "stale_revision", "stale_revision")
+  function receiveLater(event: LaterEvent, bytes: number, eventIndex: number): void {
+    const { epoch } = event.data
+    const current = state
+    const sameRun = !current || epoch === current.epoch
+    const inBarrier = resyncRequired
+    if (current && (sameRun || epoch === undefined ? isStaleForState(current, event) : retired.includes(epoch))) {
+      const reason = inBarrier && sameRun ? null : "stale_revision"
+      report(describe(event, eventIndex, "dropped", reason, reason))
+      return
+    }
+
+    if (inBarrier && canClose && sameRun && requiredRevision(event) === current?.revision) {
+      waiting.unshift({ event, bytes, eventIndex })
+      const diagnostics = drain()
+      if (!resyncRequired) diagnostics[0] = { ...diagnostics[0], outcome: "resynced", resyncReason: "revision_gap" }
+      diagnostics.forEach(report)
+      return
+    }
+
+    let refused: ApplyDiagnostic | undefined
+    if (!inBarrier) {
+      // An event of a run that has not started here is a gap too.
+      const next = sameRun ? tryApply(current, event) : new SurfaceError("stale_revision", "Unknown run")
+      if (!(next instanceof SurfaceError)) {
+        commit(next)
+        report(describeApplied(event, eventIndex))
         return
       }
-      // The start of this run is missing. Without an epoch nothing can ever
-      // connect the event to this run, so it does not wait.
-      const wasRequired = resyncRequired
-      if (!wasRequired) openBarrier("revision_gap", true)
-      const kept = epoch === undefined || !keepsLater || keep(event, bytes, eventIndex)
-      if (wasRequired) {
-        reportDropped(event, eventIndex, kept ? null : "event_too_large", null)
-      } else {
-        report({
-          surfaceId: event.data.surfaceId,
-          eventType: event.type,
-          outcome: "resync_required",
-          revision: state.revision,
-          changedNodes: 0,
-          rejectionCategory: "stale_revision",
-          resyncReason: "revision_gap",
-          eventIndex,
-        })
-      }
-      return
+      const reason = sameRun ? reasonOf(next, event) : "revision_gap"
+      setBarrier(reason, !current || !sameRun ||
+        (next.code === "stale_revision" && requiredRevision(event) > current.revision))
+      resyncSurfaceId ??= event.data.surfaceId
+      refused = describe(event, eventIndex, "resync_required", next.code, reason)
     }
-
-    if (resyncRequired) {
-      const required = requiredRevision(event)
-      const closes = canClose && state !== undefined && required === state.revision && !isStaleForState(state, event)
-      if (!closes) {
-        const later = keepsLater && (state === undefined || required >= state.revision) &&
-          (state === undefined || !isStaleForState(state, event))
-        const kept = !later || keep(event, bytes, eventIndex)
-        reportDropped(event, eventIndex, kept ? null : "event_too_large", null)
-        return
-      }
-    } else if (state !== undefined && isStaleForState(state, event)) {
-      reportDropped(event, eventIndex, "stale_revision", "stale_revision")
-      return
-    }
-
-    const next = tryApply(state, event)
-    if (next instanceof SurfaceError) {
-      const failure = failureOf(event, next, eventIndex)
-      if (resyncRequired) {
-        pendingResyncReason = failure.resyncReason
-        canClose = false
-      } else {
-        const gap = state === undefined || (next.code === "stale_revision" && requiredRevision(event) > state.revision)
-        openBarrier(failure.resyncReason, gap)
-        if (resyncSurfaceId === null) resyncSurfaceId = event.data.surfaceId
-        if (gap) keep(event, bytes, eventIndex)
-      }
-      report(failure)
-      return
-    }
-
-    const closing = resyncRequired
-    commit(next)
-    const applied = appliedDiagnostic(event, next, eventIndex)
-    if (!closing) {
-      report(applied)
-      return
-    }
-    const diagnostics = [applied]
-    drain(diagnostics)
-    if (!resyncRequired) diagnostics[0] = { ...applied, outcome: "resynced", resyncReason: "revision_gap" }
-    for (const diag of diagnostics) report(diag)
+    // Nothing can connect an event without an epoch to a named run.
+    const kept = !keepsLater || !(sameRun || epoch !== undefined) || keep({ event, bytes, eventIndex })
+    report(refused ?? describe(event, eventIndex, "dropped", kept ? null : "event_too_large"))
   }
 
   return {
     receive(parsed, eventIndex): void {
       if (!parsed.ok) {
-        const err = new SurfaceError(parsed.code, parsed.message)
-        const reason = classifyResyncReason(err.code)
-        const resync = policy === "resync"
-        const wasRequired = resyncRequired
-        if (resync) {
-          if (!wasRequired) openBarrier(reason, false)
-          else if (pendingResyncReason === null) pendingResyncReason = reason
+        const reason = classifyResyncReason(parsed.code)
+        const inBarrier = resyncRequired
+        let surfaceId = state?.id ?? null
+        let outcome: ApplyDiagnostic["outcome"] = "rejected"
+        if (policy === "resync") {
+          surfaceId = resyncSurfaceId
+          outcome = inBarrier ? "dropped" : "resync_required"
+          if (!inBarrier) setBarrier(reason, false)
+          else pendingResyncReason ??= reason
         }
         report({
-          surfaceId: state?.id ?? (resync ? resyncSurfaceId : null),
-          eventType: null,
-          outcome: !resync ? "rejected" : wasRequired ? "dropped" : "resync_required",
-          revision: state?.revision ?? null,
-          changedNodes: 0,
-          rejectionCategory: err.code,
-          resyncReason: reason,
-          eventIndex,
+          surfaceId, eventType: null, outcome, revision: state?.revision ?? null, changedNodes: 0,
+          rejectionCategory: parsed.code, resyncReason: reason, eventIndex,
         })
-        if (!resync) throw err
+        if (policy !== "resync") throw new SurfaceError(parsed.code, parsed.message)
         return
       }
 
       const { event, byteLength } = parsed
       if (policy === "resync") {
-        const surfaceId = state?.id ?? resyncSurfaceId
-        if (surfaceId !== null && event.data.surfaceId !== surfaceId) {
-          reportDropped(event, eventIndex, "inactive_surface", null)
+        if (resyncSurfaceId !== null && event.data.surfaceId !== resyncSurfaceId) {
+          report(describe(event, eventIndex, "dropped", "inactive_surface"))
         } else if (event.type === "surface.started") {
           receiveStart(event, eventIndex)
         } else {
@@ -1490,32 +1372,42 @@ function createReplayer(
       }
 
       if (policy === "drop-stale" && state !== undefined && isStaleForState(state, event)) {
-        reportDropped(event, eventIndex, "stale_revision", "stale_revision")
+        report(describe(event, eventIndex, "dropped", "stale_revision", "stale_revision"))
         return
       }
       const next = tryApply(state, event)
       if (next instanceof SurfaceError) {
-        const ctx = eventContextForError(state, event)
-        report({ ...failureOf(event, next, eventIndex), outcome: "rejected", revision: ctx.revision })
+        const { revision } = eventContextForError(state, event)
+        report({ ...describe(event, eventIndex, "rejected", next.code, reasonOf(next, event)), revision })
         throw next
       }
       commit(next)
-      if (observer) report(appliedDiagnostic(event, next, eventIndex))
+      if (observer) report(describeApplied(event, eventIndex))
     },
 
     result(): ReplayResult | undefined {
       if (state === undefined) return undefined
-      if (policy !== "resync") return { snapshots: readSnapshots(), final: state }
-      return {
-        snapshots: readSnapshots(),
+      // With maxSnapshots, `snapshots` is a ring that starts at `ringHead`.
+      const result: ReplayResult = {
+        snapshots: ringHead === 0 ? snapshots : [...snapshots.slice(ringHead), ...snapshots.slice(0, ringHead)],
         final: state,
-        checkpoint: {
+      }
+      if (policy === "resync") {
+        result.checkpoint = {
           resyncRequired,
           resyncReason: resyncRequired ? pendingResyncReason : null,
-          ...(retired.length > 0 ? { retiredEpochs: retired } : undefined),
-        },
+          ...(retired.length > 0 && { retiredEpochs: retired }),
+        }
       }
+      return result
     },
+  }
+}
+
+function checkReplayOptions(options: ReplayOptions | undefined): void {
+  const maxSnapshots = options?.maxSnapshots
+  if (maxSnapshots !== undefined && (!Number.isSafeInteger(maxSnapshots) || maxSnapshots < 1)) {
+    throw new RangeError("Invalid maxSnapshots")
   }
 }
 
@@ -1640,13 +1532,12 @@ function failureAlertText(state: State): string {
 
 const defaultDraftKey = (_surfaceId: string, nodeId: string): string => nodeId
 
-// Values that no control shows as the host knows them. `parked` values left the
-// host's map and come back with their option; the others are still in the map.
+// A `parked` value left the host's map and comes back with its option. The
+// others are still in the map.
 type HeldDraft = { value: string; kind: "held" | "off_list"; parked: boolean }
 const MAX_HELD_DRAFTS = 1000
 const heldDrafts = new WeakMap<Map<string, string>, Map<string, HeldDraft>>()
 
-/** The user's value for a field: the draft, else a value that waits for its option. */
 function userValueOf(drafts: Map<string, string> | undefined, key: string): string | undefined {
   if (!drafts) return undefined
   const draft = drafts.get(key)
@@ -1866,13 +1757,12 @@ function setHeldDraft(binding: FieldBinding, key: string, held: HeldDraft | unde
   byKey.set(key, held)
 }
 
-/** The user made a newer choice, so nothing waits any more. */
 function forgetHeldDraft(binding: FieldBinding, key: string): void {
   binding.kept = undefined
   if (heldDraftOf(binding, key)) setHeldDraft(binding, key, undefined)
 }
 
-// Notices of the current pass. renderKeyed sends them after the DOM is up to date.
+// renderKeyed sends the notices of a pass after the DOM is up to date.
 let passNotices: DraftNotice[] | undefined
 
 function swapNotices(next: DraftNotice[] | undefined): DraftNotice[] | undefined {
@@ -1891,7 +1781,7 @@ function notice(
   ;(passNotices ??= []).push({ surfaceId, nodeId, kind, value, shown })
 }
 
-/** A text field shows every draft, so a value that waited in the map is back. */
+/** A text field shows every draft. */
 function syncInputRecord(binding: FieldBinding, key: string, userValue: string | undefined): void {
   const held = heldDraftOf(binding, key)
   if (!held || (userValue === undefined && held.parked)) return
@@ -1899,8 +1789,7 @@ function syncInputRecord(binding: FieldBinding, key: string, userValue: string |
   if (held.value === userValue) notice(binding, "restored", held.value, userValue)
 }
 
-// A claimed button that has focus is only aria-disabled until it loses focus:
-// `disabled` would send a keyboard user back to <body>.
+// `disabled` would send focus to <body>, so a focused button gets it on blur.
 const claimedButtons = new WeakMap<HTMLElement, () => void>()
 
 const hasFocus = (el: HTMLElement): boolean => getActiveElement(el, el.ownerDocument) === el
@@ -1925,7 +1814,6 @@ function disableClaimed(button: HTMLButtonElement): boolean {
   return setAttr(button, "aria-disabled", "true")
 }
 
-/** Undo the aria-disabled state. */
 function enableClaimed(button: HTMLElement): boolean {
   const onBlur = claimedButtons.get(button)
   if (!onBlur) return false
@@ -1935,7 +1823,7 @@ function enableClaimed(button: HTMLElement): boolean {
   return true
 }
 
-/** Set text. When it only grows, keep the text node, so a reader's selection stays. */
+/** Text that only grows keeps its node, and with it the reader's selection. */
 function writeText(el: HTMLElement, text: string): boolean {
   const old = el.textContent ?? ""
   if (old === text) return false
@@ -1953,8 +1841,7 @@ function writeText(el: HTMLElement, text: string): boolean {
 
 let nextFieldId = 0
 
-/** Connect label and control. The id is the same for each mount of a surface, unless
- * another root of the page already shows it: then a counter keeps them apart. */
+/** The id is the same for each mount. A counter is added only if another root shows it. */
 function bindLabel(root: HTMLElement, labelEl: HTMLElement, control: HTMLElement, surfaceId: string, nodeId: string): void {
   const base = `genui-field-${surfaceId.length}-${surfaceId}-${nodeId}`
   const scope = typeof root.getRootNode === "function" ? root.getRootNode() as Partial<Document> : undefined
@@ -2095,7 +1982,7 @@ function applySelectTarget(
   return false
 }
 
-/** Add, change or remove one of the two options that are not in the item. */
+/** Set or remove an option that is not in the item. */
 function syncExtraOption(
   doc: Document,
   selectEl: HTMLSelectElement,
@@ -2149,7 +2036,7 @@ function reconcileSelectOptions(
   const desiredOpts: HTMLOptionElement[] = []
   const desiredSet = new Set<HTMLElement>()
 
-  // syncSelectValue owns the two extra options. Leave them where they are.
+  // syncSelectValue owns the two extra options.
   if (binding.placeholderEl?.parentNode === selectEl) desiredOpts.push(binding.placeholderEl)
   for (let i = 0; i < opts.length; i += 1) {
     const opt = opts[i]
@@ -2227,13 +2114,12 @@ function syncSelectValue(
   const { drafts } = binding
   const key = binding.draftKey(binding.surfaceId, binding.nodeId)
   let held = heldDraftOf(binding, key)
-  // Without a map, the control itself holds the value of a user who changed it.
   let userValue = drafts ? drafts.get(key) : binding.dirty ? prevSelected : binding.kept
   if (userValue === undefined && held) {
     if (held.parked) {
       userValue = held.value
     } else {
-      // The host removed the draft, so nothing waits any more.
+      // The host removed the draft.
       setHeldDraft(binding, key, undefined)
       held = undefined
     }
@@ -2242,7 +2128,7 @@ function syncSelectValue(
   const resolved = resolveSelectValue(opts, serverValue, userValue, options)
   let targetValue = resolved.value
   if (resolved.source !== "draft") {
-    // Do not move the selection of a user who is at the control, if it is still valid.
+    // Do not move a valid selection while the user is at the control.
     if (isFocused && prevSelected !== undefined && resolved.enabledValues.has(prevSelected)) {
       targetValue = prevSelected
     } else {
@@ -2253,8 +2139,7 @@ function syncSelectValue(
   if (userValue !== undefined) {
     if (resolved.source !== "draft") {
       if (!held?.parked) {
-        // A value that was on screen leaves the map with its option. One that this
-        // control never showed, such as text from before the field had options, stays.
+        // Text from before the field had options was never on this control: it stays in the map.
         const parked = binding.selectedValue === userValue
         if (parked) drafts?.delete(key)
         binding.kept = drafts || parked ? undefined : userValue
@@ -2417,9 +2302,9 @@ function reconcileNode(
 
     let container = existing
     let binding = container ? fieldBindings.get(container) : undefined
-    // A composition ends with its element. Keep the control until the next render after it.
+    // A composition ends with its element, so the control changes after it.
     const desiredControl: "input" | "select" = binding?.composing ? binding.controlKind : isSelect ? "select" : "input"
-    // Without a map, a value of the user goes from the old control to the new one.
+    // Without a map, the user's value moves to the new control.
     let kept: string | undefined
     let held: HeldDraft | undefined
 
@@ -3129,7 +3014,7 @@ function renderDelta(
     if (!binding) return -1
     if (binding.composing && i !== dirtyIdx && !dirtyList?.includes(i)) continue
     const item = items[i] as FieldItem
-    // The control kept its kind for a composition that has ended. Replace it now.
+    // A composition kept the old control and has ended.
     if (!binding.composing && binding.controlKind !== (item.options ? "select" : "input")) return -1
     if (i === dirtyIdx || (dirtyList !== undefined && dirtyList.includes(i))) continue
     // Draft maps are host-mutable. An unfocused, non-composing field may need a
@@ -3186,25 +3071,21 @@ export function renderKeyed(
   state: State,
   options: RenderKeyedOptions = {},
 ): void {
-  // A handler or a host listener may render again, so each pass owns its list.
   const outer = swapNotices(undefined)
-  const errors: unknown[] = []
+  let failure: { err: unknown } | undefined
   try {
     renderPass(root, state, options)
   } catch (err) {
-    errors.push(err)
+    failure = { err }
   }
-  const notices = swapNotices(outer)
-  if (notices && options.onDraftNotice) {
-    for (const entry of notices) {
-      try {
-        options.onDraftNotice(entry)
-      } catch (err) {
-        errors.push(err)
-      }
+  for (const entry of swapNotices(outer) ?? []) {
+    try {
+      options.onDraftNotice?.(entry)
+    } catch (err) {
+      failure ??= { err }
     }
   }
-  if (errors.length > 0) throw errors[0]
+  if (failure) throw failure.err
 }
 
 function renderPass(root: HTMLElement, state: State, options: RenderKeyedOptions): void {
@@ -3312,7 +3193,6 @@ function renderPass(root: HTMLElement, state: State, options: RenderKeyedOptions
     if (reusable && nodeId) existingById.delete(nodeId)
     const el = buildOrUpdateNode(root, doc, reusable, rawNode, state, options)
     if (trackMetrics) {
-      // A field that changes between text and options gets a new element.
       if (!reusable || getAttr(el, "data-field-control") !== getAttr(reusable, "data-field-control")) {
         createdNodes += 1
         changedElements!.add(el)
