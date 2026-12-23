@@ -34,15 +34,17 @@ mounted.dispose()
   - A capturing `scroll` listener on `root` and tracked scrollable containers restore `scrollTop` and `scrollLeft` after every move (including `moveBefore`, which resets scroll in Chromium).
   - Growing text on `text`, `heading`, and `notice` uses `Text.prototype.appendData`, keeping a reader's text selection intact.
   - Control kind changes during an active composition wait until `compositionend`.
-  - If a focused node is removed, focus moves to the next focusable control in the surface, or to `root` with `tabindex="-1"`. Focus is never moved in any other case.
+  - If a focused control is removed or replaced with a non-focusable element, focus moves to the next focusable control in the surface, or to `root` with `tabindex="-1"`. Focus is never moved in any other case. Chart data-table rows are reused by index so value updates keep focus on the active radio.
 - **Buttons and pending actions:** A `ready` button is enabled. A `pending` button stays focusable with `aria-disabled="true"` and `aria-busy="true"` and ignores clicks. Native `disabled` is applied only when the button does not hold focus; while focused, `aria-disabled="true"` prevents focus loss and switches to `disabled` on `blur`. Action `failed`, `unknown`, and `message` text are exposed through `aria-describedby`.
-- **Select fields:** A select with no choice renders its placeholder or an empty line, never the first option. A user value absent from updated options appears as a final option marked `(not offered)` with `aria-invalid="true"`.
-- **Surface status:** When `info().status === "failed"`, the renderer appends a `role="alert"` banner while keeping the existing content. When `info().missing` is non-empty, only the root `fallback` text renders.
-- **Security:** All text writes use `textContent` or `Text` nodes. `asset` nodes make no network request unless `options.resolveAsset` returns an allowed URL (`http:`, `https:`, `blob:`, or a relative path). Links always receive `rel="noopener noreferrer"`.
+- **Select fields:** A select with no choice (`null`) renders its placeholder or an empty line, never the first option. An offered option with value `""` selects normally when the value is `""`. A user value absent from updated options appears as a final option marked `(not offered)` with `aria-invalid="true"`.
+- **Refused inputs:** If `view.setInput()` returns `false` (for example after `maxInputs` is reached), the renderer restores the control to the session's current value.
+- **Surface status:** When `info().status === "failed"`, the renderer appends a `role="alert"` banner while keeping the existing content. When `info().missing` is non-empty, only the root `fallback` text renders; when requirements are met later, the full surface mounts again.
+- **Display limits:** To prevent a single legal event from creating millions of DOM elements, `table` caps rendering at `256` columns and `50,000` cells (`columns × rows`), and `chart` caps rendering at `64` series, `2,000` points, and `10,000` values. Nodes above these limits display an explicit limit message (`data-limit-exceeded="true"`) instead of cells or chart marks, and render normally again if reduced within bounds.
+- **Security:** All text writes use `textContent` or `Text` nodes, and table cells read own properties only. `asset` nodes make no network request unless `options.resolveAsset` returns an allowed URL (`http:`, `https:`, `blob:`, or a relative path). Errors thrown by `resolveAsset` are forwarded to `options.onError`. Links always receive `rel="noopener noreferrer"`.
 
 ### Custom DOM components
 
-Pass `options.components` to add custom catalog types or override any of the 13 core components. If a custom component throws during creation, update, or disposal, the renderer forwards the error to `options.onError`, replaces that node with plain fallback text, and continues rendering the rest of the surface.
+Pass `options.components` to add custom catalog types or override any of the 13 core components. If a custom component throws during creation, update, or disposal (or returns no element), the renderer forwards the error to `options.onError`, replaces that node with plain fallback text (preserving any child `slot` on containers), and continues rendering the rest of the surface.
 
 ```js
 const Badge = (ctx) => {
@@ -66,7 +68,7 @@ The package ships no stylesheet. The renderer emits semantic native elements and
 
 ```css
 :root { --bg: #fafafc; --surface: #fff; --text: #111318; --text-2: #525866; --accent: #5b21b6; --accent-on: #fff; --alert: #ac2337; --line: rgba(17, 19, 24, 0.16); }
-[data-surface-id] { display: flex; flex-direction: column; gap: 14px; color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
+[data-surface-id]:not([data-node-id]) { display: flex; flex-direction: column; gap: 14px; color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
 [data-node-type="group"] > [data-part="title"] { font-weight: 600; margin-bottom: 8px; }
 [data-node-type="group"] > [data-slot] { display: flex; flex-direction: column; gap: 12px; }
 [data-node-type="group"][data-layout="row"] > [data-slot] { flex-direction: row; flex-wrap: wrap; align-items: flex-end; }
@@ -87,7 +89,7 @@ The package ships no stylesheet. The renderer emits semantic native elements and
 [data-node-type="notice"][data-tone="success"] { border-left: 3px solid #00685c; }
 [data-node-type="notice"][data-tone="error"], [data-surface-alert] { border-color: var(--alert); color: var(--alert); }
 [data-part="error"] { color: var(--alert); font-size: 13px; margin: 0; }
-[data-part="description"], [data-part="summary"], [data-part="detail"], [data-part="message"] { color: var(--text-2); font-size: 13px; margin: 0; }
+[data-part="description"], [data-part="summary"], [data-part="detail"], [data-part="message"], [data-part="limit"] { color: var(--text-2); font-size: 13px; margin: 0; }
 [data-part="conflict"] { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px; border: 1px solid var(--accent); border-radius: 8px; font-size: 13px; }
 [data-surface-id] table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--line); }
 [data-surface-id] caption { text-align: left; font-weight: 600; margin-bottom: 6px; }
@@ -102,6 +104,7 @@ The package ships no stylesheet. The renderer emits semantic native elements and
 [data-node-type="chart"] [data-selected="true"] { fill: var(--alert); }
 [data-node-type="disclosure"] > [data-slot] { padding: 10px 12px; border-left: 2px solid var(--line); margin-top: 6px; }
 [data-node-type="asset"] img { max-width: 100%; height: auto; border-radius: 8px; }
+[data-surface-id][hidden], [data-surface-id] [hidden] { display: none; }
 @media (max-width: 600px) { [data-node-type="group"][data-layout="grid"] > [data-slot] { grid-template-columns: 1fr; } }
 ```
 
