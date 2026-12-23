@@ -1439,12 +1439,18 @@ function writeText(el, text) {
     return true;
 }
 let nextFieldId = 0;
-/** The id is the same for each mount. A counter is added only if another root shows it. */
+/** The id is the same for each mount. A counter is added only if another root shows it.
+ * The dot is no character of a node id, so such an id is never that of another field. */
 function bindLabel(root, labelEl, control, surfaceId, nodeId) {
     const base = `genui-field-${surfaceId.length}-${surfaceId}-${nodeId}`;
     const scope = typeof root.getRootNode === "function" ? root.getRootNode() : undefined;
-    const other = typeof scope?.getElementById === "function" ? scope.getElementById(base) : null;
-    const id = other && !isDescendantOrSelf(root, other) ? `${base}-${++nextFieldId}` : base;
+    const find = (id) => typeof scope?.getElementById === "function" ? scope.getElementById(id) : null;
+    let id = base;
+    let other = find(id);
+    while (other && !(id === base && isDescendantOrSelf(root, other))) {
+        id = `${base}.${++nextFieldId}`;
+        other = find(id);
+    }
     setAttr(control, "id", id);
     setAttr(labelEl, "for", id);
 }
@@ -2483,24 +2489,25 @@ function renderDelta(root, mount, state, options, trackMetrics) {
     const doc = root.ownerDocument;
     const activeEl = getActiveElement(root, doc);
     const mountFields = mount.fields;
+    // Decide before the first write, so that a full pass finds the old DOM.
     for (let k = 0; k < mountFields.length; k += 1) {
         const i = mountFields[k];
-        const element = elements[i];
-        const binding = fieldBindings.get(element);
+        const binding = fieldBindings.get(elements[i]);
         if (!binding)
             return -1;
-        if (binding.composing && i !== dirtyIdx && !dirtyList?.includes(i))
+        // A composition kept the old control and has ended.
+        if (!binding.composing && binding.controlKind !== (items[i].options ? "select" : "input"))
+            return -1;
+    }
+    for (let k = 0; k < mountFields.length; k += 1) {
+        const i = mountFields[k];
+        const binding = fieldBindings.get(elements[i]);
+        if (binding.composing || i === dirtyIdx || (dirtyList !== undefined && dirtyList.includes(i)))
             continue;
         const item = items[i];
-        // A composition kept the old control and has ended.
-        if (!binding.composing && binding.controlKind !== (item.options ? "select" : "input"))
-            return -1;
-        if (i === dirtyIdx || (dirtyList !== undefined && dirtyList.includes(i)))
-            continue;
         // Draft maps are host-mutable. An unfocused, non-composing field may need a
         // deferred server value after blur, even if its Item reference has not changed.
-        if (activeEl === binding.inputEl)
-            continue;
+        const isFocused = activeEl === binding.inputEl;
         const key = binding.draftKey(state.id, item.id);
         const hasDraft = options.drafts?.has(key) ?? false;
         const draft = hasDraft ? options.drafts.get(key) : undefined;
@@ -2509,13 +2516,17 @@ function renderDelta(root, mount, state, options, trackMetrics) {
             const opts = item.options ?? [];
             binding.serverValue = item.value;
             binding.selectOptions = opts;
-            const mutated = syncSelectValue(doc, selectEl, binding, options, opts, item.value, item.placeholder ?? "", false, getCurrentSelectValue(selectEl, binding));
+            const mutated = syncSelectValue(doc, selectEl, binding, options, opts, item.value, item.placeholder ?? "", isFocused, getCurrentSelectValue(selectEl, binding));
             if (mutated && trackMetrics)
                 updatedNodes += 1;
         }
         else {
             const inputEl = binding.inputEl;
             binding.serverValue = item.value;
+            if (draft !== undefined)
+                syncInputRecord(binding, key, draft);
+            if (isFocused)
+                continue;
             if (draft === undefined && options.drafts)
                 binding.dirty = false;
             if (draft === undefined && binding.dirty)

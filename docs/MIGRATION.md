@@ -20,7 +20,7 @@ What you get without a change is in the first table. The options after it are ne
 Check these if you depend on them:
 
 - **Markup.** A field's control has an `id` that starts with `genui-field-`, and its label has a `for`. A snapshot of the HTML changes. The id is the same for each mount of a surface. If two
-  roots of one page show the same surface, the second one gets a number at the end. This needs the first root to be in the page: do not build both before you attach them.
+  roots of one page show the same surface, the second one gets a dot and a number at the end (write `\.` for the dot in a CSS selector). This needs the first root to be in the page: do not build both before you attach them.
 - **A delegated click listener.** A pressed, focused button is not `disabled` yet, so your own listener on a parent sees more clicks on it. `onSelect` does not run again.
 - **`resync` diagnostics.** A gap can now end with `outcome: "resynced"` and `resyncReason: "revision_gap"`. After a snapshot the reason is `"snapshot_reset"`, as before.
 - **A draft in your map is not always on screen.** The next section shows how to see that.

@@ -227,6 +227,54 @@ test("G1: a value from the host replaces the one that waits, and a removed draft
   assert.deepEqual(typed.take(), [["held", "Reykjavik", "oslo"]])
 })
 
+test("G1: a value from the host replaces the one that waits, whichever node the update touches", () => {
+  const p = (value) => ({ id: "p", type: "text", text: value })
+  const extra = { op: "insert", parentId: "s", index: 0, node: { id: "x", type: "text", text: "x" } }
+  // The field is a text field or a select, with or without focus, when the host sets the value.
+  for (const asText of [true, false]) for (const focused of [true, false]) for (const other of ["typed", "c", "b"]) {
+    const results = [true, false].map((delta) => {
+      const metrics = []
+      const ui = mount([field(["a", "b", "c"]), p("0")], { onMetrics: (m) => metrics.push(m.mode) })
+      ui.choose("b")
+      ui.control().blur()
+      ui.put(field(["a", "c"])) // "b" waits
+      if (asText) ui.put(field(undefined, { value: "server" }))
+      if (focused) ui.control().focus()
+      ui.drafts.set("city", other)
+      metrics.length = 0
+      if (delta) ui.put(p("1"))
+      else ui.send({ op: "replace", nodeId: "p", node: p("1") }, extra)
+      assert.deepEqual(metrics, [delta ? "delta" : "full"])
+      const shown = ui.control().value
+      ui.control().blur()
+      ui.drafts.delete("city")
+      ui.put(field(["a", "b", "c"]))
+      assert.equal(ui.control().value, "a", JSON.stringify({ asText, focused, other, delta }))
+      const [{ value, source, held }] = readFields(ui.state, ui.settings)
+      assert.deepEqual({ value, source, held }, { value: "a", source: "default", held: undefined })
+      return { shown, notices: ui.take(), drafts: [...ui.drafts] }
+    })
+    assert.deepEqual(results[0], results[1], JSON.stringify({ asText, focused, other }))
+  }
+})
+
+test("G1: a render that starts as a delta and needs a full pass still counts every changed node", () => {
+  const metrics = []
+  const ui = mount([{ ...field(["a", "b"]), id: "first" }, field(), { id: "p", type: "text", text: "0" }], { onMetrics: (m) => metrics.push(m) })
+  const input = ui.control()
+  input.focus()
+  input.dispatchEvent("compositionstart")
+  ui.put(field(["x", "y"]))
+  input.value = "日本"
+  input.dispatchEvent("compositionend")
+  input.blur()
+  ui.drafts.set("first", "b")
+  ui.put({ id: "p", type: "text", text: "1" })
+  const { mode, createdNodes, updatedNodes, untouchedNodes } = metrics.at(-1)
+  assert.deepEqual({ mode, createdNodes, updatedNodes, untouchedNodes }, { mode: "full", createdNodes: 1, updatedNodes: 2, untouchedNodes: 0 })
+  assert.equal(ui.control("first").value, "b")
+})
+
 test("G1: a waiting value survives removal of its field and a new mount", () => {
   const ui = mount([field(["a", "b"])])
   ui.choose("b")
@@ -466,9 +514,36 @@ test("G12: each label names its control, also when two roots show one surface", 
   const dom = createSyntheticDom()
   dom.root.getRootNode = () => ({ activeElement: null, getElementById: (id) => page.get(id) ?? null })
   const second = mount([field()], {}, dom).root.children[0]
-  assert.match(second.children[1].getAttribute("id"), /-\d+$/)
+  assert.match(second.children[1].getAttribute("id"), /^genui-field-1-s-city\.\d+$/)
   assert.equal(second.children[0].getAttribute("for"), second.children[1].getAttribute("id"))
   assert.notEqual(second.children[1].getAttribute("id"), text.children[1].getAttribute("id"))
+})
+
+test("G12: ids stay unique when a node of the page is named like an id with a counter", () => {
+  const page = [], doms = Array.from({ length: 3 }, () => createSyntheticDom())
+  const find = (el, id) => (el.getAttribute("id") === id ? el : el.children.map((child) => find(child, id)).find(Boolean))
+  const scope = { activeElement: null, getElementById: (id) => page.map((root) => find(root, id)).find(Boolean) ?? null }
+  for (const { root } of doms) { root.getRootNode = () => scope; page.push(root) }
+  // The host already uses the next ids with a counter, as a second copy of this package would.
+  const host = createSyntheticDom()
+  page.push(host.root)
+  const probe = mount([field()], {}, doms[0]).control().getAttribute("id")
+  mount([field()], {}, doms[1])
+  const [base, n] = doms[1].root.queryByNodeId("city").children[1].getAttribute("id").split(".")
+  assert.equal(base, probe)
+  for (let i = 1; i <= 3; i += 1) {
+    const taken = host.doc.createElement("i")
+    taken.setAttribute("id", `${base}.${Number(n) + i}`)
+    host.root.appendChild(taken)
+  }
+  // Every field name that the counter could make with a dash, in the root that needs the counter and in another one.
+  const numbered = Array.from({ length: 12 }, (_, i) => ({ ...field(), id: `city-${i}` }))
+  const last = mount([field(), ...numbered], {}, doms[2])
+  mount([{ ...field(), id: "x" }, ...numbered], {}, doms[1])
+  assert.equal(last.control().getAttribute("id"), `${base}.${Number(n) + 4}`)
+  const ids = page.flatMap((root) => root.children.map((el) => el.children[1]?.getAttribute("id") ?? el.getAttribute("id")))
+  assert.equal(new Set(ids).size, ids.length, ids.join(" "))
+  for (const { root } of doms) for (const { children: [label, control] } of root.children) assert.equal(label.getAttribute("for"), control.getAttribute("id"))
 })
 
 // ---------------------------------------------------------------------------
