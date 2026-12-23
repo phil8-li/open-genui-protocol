@@ -5,7 +5,7 @@ import { createSurfaceSession } from "../dist/surface.js"
 import { outline } from "../dist/inspect.js"
 import { interfaces } from "../fixtures/interfaces.mjs"
 
-test("all nine interface fixtures apply cleanly with zero degraded nodes and exact outlines", () => {
+test("G11: all nine interface fixtures apply cleanly with zero degraded nodes and exact outlines", () => {
   assert.equal(interfaces.length, 9)
   for (const iface of interfaces) {
     const session = createSurfaceSession({
