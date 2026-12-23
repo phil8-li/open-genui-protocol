@@ -21,10 +21,12 @@ export type SurfacePatch = Readonly<{
     op: "remove";
     nodeId: string;
 }>);
+/** `epoch` names one run of a surface. It is optional; send the same value on every event of the run. */
 export type SurfaceEvent = Readonly<{
     type: "surface.started";
     data: Readonly<{
         surfaceId: string;
+        epoch?: string;
         revision: number;
         root: RunJsonValue;
     }>;
@@ -32,6 +34,7 @@ export type SurfaceEvent = Readonly<{
     type: "surface.updated";
     data: Readonly<{
         surfaceId: string;
+        epoch?: string;
         baseRevision: number;
         nextRevision: number;
         patch: readonly SurfacePatch[];
@@ -40,12 +43,14 @@ export type SurfaceEvent = Readonly<{
     type: "surface.completed";
     data: Readonly<{
         surfaceId: string;
+        epoch?: string;
         revision: number;
     }>;
 }> | Readonly<{
     type: "surface.failed";
     data: Readonly<{
         surfaceId: string;
+        epoch?: string;
         revision: number;
         error: Readonly<{
             code: string;

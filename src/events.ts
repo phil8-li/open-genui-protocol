@@ -388,8 +388,9 @@ export function parseSurfaceEvent(
 
 // Version 1: [1, [tag, surfaceId (null repeats), revision, payload?], ...].
 // Updates carry only baseRevision; patch keys are implicit in each opcode.
-// Version 2 is the same, but a row may have one more last item: the epoch.
-// A batch without an epoch stays version 1, so a reader of version 1 accepts it.
+// Version 2 is the same, but a row may have one more last item: the epoch. At
+// least one row has it. A batch without an epoch stays version 1, so a reader of
+// version 1 accepts it.
 export const GENUI_BATCH_MAX_BYTES = 4 * 1024 * 1024
 export const GENUI_BATCH_MAX_EVENTS = 4096
 
@@ -443,6 +444,7 @@ export function decodeSurfaceEventBatch(wire: string): SurfaceEvent[] | null {
   try { rows = JSON.parse(wire) } catch { return null }
   if (!Array.isArray(rows) || (rows[0] !== 1 && rows[0] !== 2) || rows.length > GENUI_BATCH_MAX_EVENTS + 1) return null
   const result: SurfaceEvent[] = []
+  let named = false
   for (let i = 1; i < rows.length; i++) {
     const row = rows[i]
     if (!Array.isArray(row)) return null
@@ -451,6 +453,7 @@ export function decodeSurfaceEventBatch(wire: string): SurfaceEvent[] | null {
     if ((row.length !== length && (rows[0] !== 2 || row.length !== length + 1)) || !isRevision(revision)) return null
     const surfaceId = id === null ? result.at(-1)?.data.surfaceId : id
     const run = row.length > length ? { epoch: row[length] } : undefined
+    if (run) named = true
     let raw: unknown
     if (tag === 0) raw = { type: "surface.started", data: { surfaceId, ...run, revision, root: payload } }
     else if (tag === 1) {
@@ -465,5 +468,5 @@ export function decodeSurfaceEventBatch(wire: string): SurfaceEvent[] | null {
     if (!event) return null
     result.push(event)
   }
-  return result
+  return rows[0] === 2 && !named ? null : result
 }

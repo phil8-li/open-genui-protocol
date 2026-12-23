@@ -4,6 +4,7 @@ import {
   type Transition,
   parseSurfaceEventResult,
   type ParseSurfaceEventOptions,
+  type ParseSurfaceEventResult,
   type SurfaceEvent,
 } from "./events.ts"
 export * from "./events.ts"
@@ -57,6 +58,8 @@ export type State = {
   status: "streaming" | "completed" | "failed"
   items: readonly Item[]
   error?: SurfaceFailure
+  /** The run that the surface belongs to. Present only when the producer names its runs. */
+  epoch?: string
 }
 
 export type SurfaceErrorCode =
@@ -133,6 +136,8 @@ export type ApplyDiagnostic = Readonly<{
 export type ReplayCheckpoint = Readonly<{
   resyncRequired: boolean
   resyncReason: ResyncReason | null
+  /** Names of earlier runs, oldest first, at most 16. Present only when there are some. */
+  retiredEpochs?: readonly string[]
 }>
 
 export type SurfaceObserverEvent =
@@ -372,6 +377,10 @@ export type ReplayOptions = ApplyOptions & {
   conflictPolicy?: ConflictPolicy
   checkpoint?: ReplayCheckpoint
   onConflict?: (diag: ApplyDiagnostic) => void
+  /** With "resync", a start without an epoch may set a surface back to a lower
+   * revision after a gap or a failure. Default true. Use false when the producer
+   * sends no epoch and never resets: then such a start is a late duplicate. */
+  allowRevisionReset?: boolean
 }
 
 export type ReplayResult = {
@@ -621,6 +630,9 @@ function currentLayout(surfaceId: string, items: readonly Item[]): Layout {
 
 let lastApplyChangedNodes = 0
 
+const runName = (epoch: string | undefined): string =>
+  epoch === undefined ? "a run without an epoch" : `epoch "${epoch}"`
+
 function applyParsedEvent(
   previous: State | undefined,
   event: SurfaceEvent,
@@ -657,11 +669,15 @@ function applyParsedEvent(
     layouts.set(items, layout)
     if (trackChanged) lastApplyChangedNodes = len
     const next: State = { id, revision: event.data.revision, status: "streaming", items }
+    if (event.data.epoch !== undefined) next.epoch = event.data.epoch
     return freeze ? Object.freeze(next) : next
   }
 
   if (!previous || previous.id !== id || previous.status !== "streaming") {
     throw new SurfaceError("inactive_surface", "Inactive surface")
+  }
+  if (previous.epoch !== event.data.epoch) {
+    throw new SurfaceError("stale_revision", `Event of ${runName(event.data.epoch)}, but the surface is at ${runName(previous.epoch)}`)
   }
 
   if (event.type === "surface.completed") {
@@ -684,6 +700,7 @@ function applyParsedEvent(
       previous.error !== undefined
         ? { id: previous.id, revision: previous.revision, status: "completed", items, error: previous.error }
         : { id: previous.id, revision: previous.revision, status: "completed", items }
+    if (previous.epoch !== undefined) next.epoch = previous.epoch
     return freeze ? Object.freeze(next) : next
   }
 
@@ -707,6 +724,7 @@ function applyParsedEvent(
       : { code: event.data.error.code, message: event.data.error.message }
     if (trackChanged) lastApplyChangedNodes = 0
     const next: State = { id: previous.id, revision: previous.revision, status: "failed", items, error }
+    if (previous.epoch !== undefined) next.epoch = previous.epoch
     return freeze ? Object.freeze(next) : next
   }
 
@@ -762,6 +780,7 @@ function applyParsedEvent(
       status: "streaming",
       items,
     }
+    if (previous.epoch !== undefined) next.epoch = previous.epoch
     return freeze ? Object.freeze(next) : next
   }
 
@@ -844,6 +863,7 @@ function applyParsedEvent(
     status: "streaming",
     items,
   }
+  if (previous.epoch !== undefined) next.epoch = previous.epoch
   return freeze ? Object.freeze(next) : next
 }
 
@@ -1016,7 +1036,8 @@ export function createHistoryBuffer({ maxSnapshots = 128 }: { maxSnapshots?: num
       // Ignore reconnect duplicates before discarding forward history. A distinct
       // edit at the same revision is not a duplicate, nor is completion/failure.
       if (current?.status === "streaming" && state.status === "streaming" &&
-          current.revision === state.revision && current.items.length === state.items.length &&
+          current.revision === state.revision && current.epoch === state.epoch &&
+          current.items.length === state.items.length &&
           current.items.every((item, i) => sameItem(item, state.items[i]))) return
       // A push after undo discards the abandoned branch and its references.
       while (end > cursor + 1) {
@@ -1039,6 +1060,8 @@ export function createHistoryBuffer({ maxSnapshots = 128 }: { maxSnapshots?: num
 
 function isStaleForState(state: State, event: SurfaceEvent): boolean {
   if (event.data.surfaceId !== state.id) return false
+  // Revisions of two named runs do not compare.
+  if (event.data.epoch !== undefined && event.data.epoch !== state.epoch) return false
   if (event.type === "surface.updated") {
     return event.data.nextRevision <= state.revision || event.data.baseRevision < state.revision
   }
@@ -1051,27 +1074,64 @@ function isStaleForState(state: State, event: SurfaceEvent): boolean {
   return event.type === "surface.started" && event.data.revision <= state.revision
 }
 
-/** Replay a sequence of surface events, capturing a snapshot after each applied event. */
-export function replay(events: Iterable<unknown>, options?: ReplayOptions): ReplayResult {
+// Limits of "resync" for one surface: events that wait for an earlier one, and
+// names of finished runs. The oldest name goes first.
+const MAX_WAITING_EVENTS = 64
+const MAX_WAITING_BYTES = 4 * 1024 * 1024
+const MAX_RETIRED_EPOCHS = 16
+
+type WaitingEvent = { event: Exclude<SurfaceEvent, { type: "surface.started" }>; bytes: number; eventIndex: number }
+
+// The revision a surface must have before the event can apply.
+function requiredRevision(event: SurfaceEvent): number {
+  return event.type === "surface.updated" ? event.data.baseRevision : event.data.revision
+}
+
+type Replayer = {
+  receive(parsed: ParseSurfaceEventResult, eventIndex: number): void
+  result(): ReplayResult | undefined
+}
+
+function checkReplayOptions(options: ReplayOptions | undefined): void {
   const maxSnapshots = options?.maxSnapshots
   if (maxSnapshots !== undefined && (!Number.isSafeInteger(maxSnapshots) || maxSnapshots < 1)) {
     throw new RangeError("Invalid maxSnapshots")
   }
+}
+
+/** The state of one surface during a replay. */
+function createReplayer(
+  options: ReplayOptions | undefined,
+  initialState: State | undefined,
+  checkpoint: ReplayCheckpoint | undefined,
+): Replayer {
+  const maxSnapshots = options?.maxSnapshots
   const policy: ConflictPolicy = options?.conflictPolicy ?? "strict"
   const observer = options?.observer
   const onConflict = options?.onConflict
   const freeze = options?.immutable === true
   const trackChanged = observer !== undefined || onConflict !== undefined
-  let state: State | undefined = options?.initialState
+  let state: State | undefined = initialState
   const ring: State[] | undefined = maxSnapshots === undefined ? undefined : []
   let ringHead = 0
   let ringCount = 0
   const snapshots: State[] = []
-  let resyncRequired = policy === "resync" && options?.checkpoint?.resyncRequired === true
+  let resyncRequired = policy === "resync" && checkpoint?.resyncRequired === true
   let pendingResyncReason: ResyncReason | null = resyncRequired
-    ? (options?.checkpoint?.resyncReason ?? null)
+    ? (checkpoint?.resyncReason ?? null)
     : null
   let resyncSurfaceId: string | null = state?.id ?? null
+  let retired: readonly string[] = policy === "resync" ? (checkpoint?.retiredEpochs ?? []) : []
+
+  // A gap that this call saw can close without a snapshot. `keepsLater` is true
+  // from the event that opened the gap until the barrier is down. `canClose`
+  // ends when an event on the way fails to apply: then only a start helps.
+  let keepsLater = false
+  let canClose = false
+  let waiting: WaitingEvent[] = []
+  let waitingBytes = 0
+  // The newest event of the current run that did not fit in the buffer.
+  let lost: { epoch: string | undefined; revision: number } | undefined
 
   function recordSnapshot(next: State): void {
     if (ring !== undefined && maxSnapshots !== undefined) {
@@ -1097,266 +1157,408 @@ export function replay(events: Iterable<unknown>, options?: ReplayOptions): Repl
     return out
   }
 
-  let eventIndex = -1
-  for (const raw of events) {
-    eventIndex += 1
-    const parsed = parseSurfaceEventResult(raw, options)
-    if (!parsed.ok) {
-      const err = new SurfaceError(parsed.code, parsed.message)
-      const reason = classifyResyncReason(err.code)
-      if (policy === "resync") {
-        const alreadyResync = resyncRequired
+  // An applied event is routine; onConflict hears about everything else.
+  function report(diag: ApplyDiagnostic): void {
+    observer?.recordApply(diag)
+    if (diag.outcome !== "applied") onConflict?.(diag)
+  }
+
+  function reportDropped(
+    event: SurfaceEvent,
+    eventIndex: number,
+    rejectionCategory: SurfaceErrorCode | null,
+    resyncReason: ResyncReason | null,
+  ): void {
+    report({
+      surfaceId: event.data.surfaceId,
+      eventType: event.type,
+      outcome: "dropped",
+      revision: state?.revision ?? null,
+      changedNodes: 0,
+      rejectionCategory,
+      resyncReason,
+      eventIndex,
+    })
+  }
+
+  function failureOf(
+    event: SurfaceEvent,
+    err: SurfaceError,
+    eventIndex: number,
+  ): ApplyDiagnostic & { resyncReason: ResyncReason } {
+    const ctx = eventContextForError(state, event)
+    return {
+      surfaceId: ctx.surfaceId,
+      eventType: ctx.eventType,
+      outcome: "resync_required",
+      revision: state?.revision ?? null,
+      changedNodes: 0,
+      rejectionCategory: err.code,
+      resyncReason: classifyResyncReason(err.code, ctx),
+      eventIndex,
+    }
+  }
+
+  function appliedDiagnostic(event: SurfaceEvent, next: State, eventIndex: number): ApplyDiagnostic {
+    return {
+      surfaceId: next.id,
+      eventType: event.type,
+      outcome: "applied",
+      revision: next.revision,
+      changedNodes: trackChanged ? lastApplyChangedNodes : 0,
+      rejectionCategory: null,
+      resyncReason: event.type === "surface.failed" ? "surface_failed" : null,
+      eventIndex,
+    }
+  }
+
+  // Host callbacks run outside this narrow catch, so their errors propagate.
+  function tryApply(previous: State | undefined, event: SurfaceEvent): State | SurfaceError {
+    try {
+      return applyParsedEvent(previous, event, freeze, trackChanged)
+    } catch (err) {
+      if (err instanceof SurfaceError) return err
+      throw err
+    }
+  }
+
+  function commit(next: State): void {
+    state = next
+    resyncSurfaceId = next.id
+    recordSnapshot(next)
+  }
+
+  /** Returns false when the buffer is full. A duplicate counts as kept. */
+  function keep(event: WaitingEvent["event"], bytes: number, eventIndex: number): boolean {
+    const terminal = event.type !== "surface.updated"
+    const required = requiredRevision(event)
+    for (const { event: other } of waiting) {
+      if (
+        other.data.epoch === event.data.epoch &&
+        requiredRevision(other) === required &&
+        (other.type !== "surface.updated") === terminal
+      ) return true
+    }
+    if (waiting.length >= MAX_WAITING_EVENTS || waitingBytes + bytes > MAX_WAITING_BYTES) {
+      // A terminal event changes no revision, so only a snapshot passes it.
+      const revision = required + 1
+      if (!state || event.data.epoch === state.epoch) {
+        if (lost === undefined || lost.epoch !== event.data.epoch || lost.revision < revision) lost = { epoch: event.data.epoch, revision }
+      }
+      return false
+    }
+    waiting.push({ event, bytes, eventIndex })
+    waitingBytes += bytes
+    return true
+  }
+
+  function keepOnly(test: (event: WaitingEvent["event"]) => boolean): void {
+    waiting = waiting.filter((entry) => test(entry.event))
+    waitingBytes = waiting.reduce((sum, entry) => sum + entry.bytes, 0)
+  }
+
+  function openBarrier(reason: ResyncReason, gap: boolean): void {
+    resyncRequired = true
+    pendingResyncReason = reason
+    keepsLater = gap
+    canClose = gap
+  }
+
+  /** Apply everything that waited for the current revision, then lower the barrier if nothing is missing. */
+  function drain(diagnostics: ApplyDiagnostic[]): void {
+    while (state !== undefined && waiting.length > 0) {
+      const current: State = state
+      keepOnly((event) => event.data.epoch !== current.epoch || !isStaleForState(current, event))
+      const index = waiting.findIndex(
+        ({ event }) => event.data.epoch === current.epoch && requiredRevision(event) === current.revision,
+      )
+      if (index < 0) break
+      const [{ event, bytes, eventIndex }] = waiting.splice(index, 1)
+      waitingBytes -= bytes
+      const next = tryApply(current, event)
+      if (next instanceof SurfaceError) {
+        const failure = failureOf(event, next, eventIndex)
+        diagnostics.push(failure)
+        pendingResyncReason = failure.resyncReason
+        canClose = false
         resyncRequired = true
-        if (!alreadyResync || pendingResyncReason === null) {
-          pendingResyncReason = reason
+        return
+      }
+      commit(next)
+      diagnostics.push(appliedDiagnostic(event, next, eventIndex))
+    }
+    if (lost !== undefined && state !== undefined) {
+      const passed = state.status === "streaming" ? state.revision : state.revision + 1
+      if (lost.epoch !== state.epoch || lost.revision <= passed) lost = undefined
+    }
+    if (waiting.length === 0 && lost === undefined) {
+      resyncRequired = false
+      pendingResyncReason = null
+      keepsLater = false
+      canClose = false
+    } else {
+      openBarrier("revision_gap", true)
+    }
+  }
+
+  function receiveStart(event: Extract<SurfaceEvent, { type: "surface.started" }>, eventIndex: number): void {
+    const { epoch, revision } = event.data
+    if (state !== undefined) {
+      const recovering = resyncRequired || state.status === "failed"
+      let stale: boolean
+      if (epoch === state.epoch) {
+        stale = revision < state.revision
+          // Without an epoch, a late duplicate and a real reset look the same.
+          ? !recovering || epoch !== undefined || options?.allowRevisionReset === false
+          : revision === state.revision && !recovering
+      } else {
+        stale = epoch === undefined || retired.includes(epoch)
+      }
+      if (stale) {
+        reportDropped(event, eventIndex, "stale_revision", "stale_revision")
+        return
+      }
+    }
+    const next = tryApply(undefined, event)
+    if (next instanceof SurfaceError) {
+      const failure = failureOf(event, next, eventIndex)
+      if (resyncRequired) pendingResyncReason = failure.resyncReason
+      else openBarrier(failure.resyncReason, false)
+      if (resyncSurfaceId === null) resyncSurfaceId = event.data.surfaceId
+      report(failure)
+      return
+    }
+    const previous = state
+    const first = previous === undefined && !resyncRequired
+    if (previous?.epoch !== undefined && previous.epoch !== epoch) {
+      retired = [...retired, previous.epoch].slice(-MAX_RETIRED_EPOCHS)
+    }
+    // After a reset to a lower revision, waiting events count from the old numbers.
+    const reset = previous !== undefined && previous.epoch === epoch && revision < previous.revision
+    commit(next)
+    const diagnostics: ApplyDiagnostic[] = [
+      first
+        ? appliedDiagnostic(event, next, eventIndex)
+        : { ...appliedDiagnostic(event, next, eventIndex), outcome: "resynced", resyncReason: "snapshot_reset" },
+    ]
+    keepOnly((other) => !reset && other.data.epoch === epoch && requiredRevision(other) >= revision)
+    if (reset) lost = undefined
+    drain(diagnostics)
+    for (const diag of diagnostics) report(diag)
+  }
+
+  /** "resync" for every event that is not a start. */
+  function receiveLater(event: WaitingEvent["event"], bytes: number, eventIndex: number): void {
+    if (state !== undefined && event.data.epoch !== state.epoch) {
+      const { epoch } = event.data
+      if (epoch === undefined ? isStaleForState(state, event) : retired.includes(epoch)) {
+        reportDropped(event, eventIndex, "stale_revision", "stale_revision")
+        return
+      }
+      // The start of this run is missing. Without an epoch nothing can ever
+      // connect the event to this run, so it does not wait.
+      const wasRequired = resyncRequired
+      if (!wasRequired) openBarrier("revision_gap", true)
+      const kept = epoch === undefined || !keepsLater || keep(event, bytes, eventIndex)
+      if (wasRequired) {
+        reportDropped(event, eventIndex, kept ? null : "event_too_large", null)
+      } else {
+        report({
+          surfaceId: event.data.surfaceId,
+          eventType: event.type,
+          outcome: "resync_required",
+          revision: state.revision,
+          changedNodes: 0,
+          rejectionCategory: "stale_revision",
+          resyncReason: "revision_gap",
+          eventIndex,
+        })
+      }
+      return
+    }
+
+    if (resyncRequired) {
+      const required = requiredRevision(event)
+      const closes = canClose && state !== undefined && required === state.revision && !isStaleForState(state, event)
+      if (!closes) {
+        const later = keepsLater && (state === undefined || required >= state.revision) &&
+          (state === undefined || !isStaleForState(state, event))
+        const kept = !later || keep(event, bytes, eventIndex)
+        reportDropped(event, eventIndex, kept ? null : "event_too_large", null)
+        return
+      }
+    } else if (state !== undefined && isStaleForState(state, event)) {
+      reportDropped(event, eventIndex, "stale_revision", "stale_revision")
+      return
+    }
+
+    const next = tryApply(state, event)
+    if (next instanceof SurfaceError) {
+      const failure = failureOf(event, next, eventIndex)
+      if (resyncRequired) {
+        pendingResyncReason = failure.resyncReason
+        canClose = false
+      } else {
+        const gap = state === undefined || (next.code === "stale_revision" && requiredRevision(event) > state.revision)
+        openBarrier(failure.resyncReason, gap)
+        if (resyncSurfaceId === null) resyncSurfaceId = event.data.surfaceId
+        if (gap) keep(event, bytes, eventIndex)
+      }
+      report(failure)
+      return
+    }
+
+    const closing = resyncRequired
+    commit(next)
+    const applied = appliedDiagnostic(event, next, eventIndex)
+    if (!closing) {
+      report(applied)
+      return
+    }
+    const diagnostics = [applied]
+    drain(diagnostics)
+    if (!resyncRequired) diagnostics[0] = { ...applied, outcome: "resynced", resyncReason: "revision_gap" }
+    for (const diag of diagnostics) report(diag)
+  }
+
+  return {
+    receive(parsed, eventIndex): void {
+      if (!parsed.ok) {
+        const err = new SurfaceError(parsed.code, parsed.message)
+        const reason = classifyResyncReason(err.code)
+        const resync = policy === "resync"
+        const wasRequired = resyncRequired
+        if (resync) {
+          if (!wasRequired) openBarrier(reason, false)
+          else if (pendingResyncReason === null) pendingResyncReason = reason
         }
-        const diag: ApplyDiagnostic = {
-          surfaceId: state?.id ?? resyncSurfaceId,
+        report({
+          surfaceId: state?.id ?? (resync ? resyncSurfaceId : null),
           eventType: null,
-          outcome: alreadyResync ? "dropped" : "resync_required",
+          outcome: !resync ? "rejected" : wasRequired ? "dropped" : "resync_required",
           revision: state?.revision ?? null,
           changedNodes: 0,
           rejectionCategory: err.code,
           resyncReason: reason,
           eventIndex,
-        }
-        observer?.recordApply(diag)
-        onConflict?.(diag)
-        continue
-      }
-      const diag: ApplyDiagnostic = {
-        surfaceId: state?.id ?? null,
-        eventType: null,
-        outcome: "rejected",
-        revision: state?.revision ?? null,
-        changedNodes: 0,
-        rejectionCategory: err.code,
-        resyncReason: reason,
-        eventIndex,
-      }
-      observer?.recordApply(diag)
-      onConflict?.(diag)
-      throw err
-    }
-
-    const event = parsed.event
-
-    if (policy === "resync" && resyncRequired) {
-      if (
-        event.type === "surface.started" &&
-        (resyncSurfaceId === null || event.data.surfaceId === resyncSurfaceId)
-      ) {
-        let next: State | undefined
-        let startErr: SurfaceError | undefined
-        try {
-          next = applyParsedEvent(undefined, event, freeze, trackChanged)
-        } catch (err) {
-          if (err instanceof SurfaceError) startErr = err
-          else throw err
-        }
-        if (startErr !== undefined) {
-          const ctx = eventContextForError(state, event)
-          const reason = classifyResyncReason(startErr.code, ctx)
-          pendingResyncReason = reason
-          const diag: ApplyDiagnostic = {
-            surfaceId: ctx.surfaceId,
-            eventType: ctx.eventType,
-            outcome: "resync_required",
-            revision: state?.revision ?? null,
-            changedNodes: 0,
-            rejectionCategory: startErr.code,
-            resyncReason: reason,
-            eventIndex,
-          }
-          observer?.recordApply(diag)
-          onConflict?.(diag)
-        } else {
-          state = next!
-          resyncRequired = false
-          pendingResyncReason = null
-          resyncSurfaceId = next!.id
-          recordSnapshot(next!)
-          if (trackChanged) {
-            const diag: ApplyDiagnostic = {
-              surfaceId: next!.id,
-              eventType: "surface.started",
-              outcome: "resynced",
-              revision: next!.revision,
-              changedNodes: lastApplyChangedNodes,
-              rejectionCategory: null,
-              resyncReason: "snapshot_reset",
-              eventIndex,
-            }
-            observer?.recordApply(diag)
-            onConflict?.(diag)
-          }
-        }
-      } else {
-        const diag: ApplyDiagnostic = {
-          surfaceId: event.data.surfaceId,
-          eventType: event.type,
-          outcome: "dropped",
-          revision: state?.revision ?? null,
-          changedNodes: 0,
-          rejectionCategory: null,
-          resyncReason: null,
-          eventIndex,
-        }
-        observer?.recordApply(diag)
-        onConflict?.(diag)
-      }
-      continue
-    }
-
-    if (policy === "drop-stale" || policy === "resync") {
-      if (
-        policy === "resync" &&
-        state !== undefined &&
-        event.type === "surface.started" &&
-        event.data.surfaceId === state.id &&
-        (state.status === "failed" || event.data.revision > state.revision)
-      ) {
-        let next: State | undefined
-        let startErr: SurfaceError | undefined
-        try {
-          next = applyParsedEvent(undefined, event, freeze, trackChanged)
-        } catch (err) {
-          if (err instanceof SurfaceError) startErr = err
-          else throw err
-        }
-        if (startErr !== undefined) {
-          resyncRequired = true
-          const ctx = eventContextForError(state, event)
-          const reason = classifyResyncReason(startErr.code, ctx)
-          pendingResyncReason = reason
-          const diag: ApplyDiagnostic = {
-            surfaceId: ctx.surfaceId,
-            eventType: ctx.eventType,
-            outcome: "resync_required",
-            revision: state.revision,
-            changedNodes: 0,
-            rejectionCategory: startErr.code,
-            resyncReason: reason,
-            eventIndex,
-          }
-          observer?.recordApply(diag)
-          onConflict?.(diag)
-        } else {
-          state = next!
-          pendingResyncReason = null
-          resyncSurfaceId = next!.id
-          recordSnapshot(next!)
-          if (trackChanged) {
-            const diag: ApplyDiagnostic = {
-              surfaceId: next!.id,
-              eventType: "surface.started",
-              outcome: "resynced",
-              revision: next!.revision,
-              changedNodes: lastApplyChangedNodes,
-              rejectionCategory: null,
-              resyncReason: "snapshot_reset",
-              eventIndex,
-            }
-            observer?.recordApply(diag)
-            onConflict?.(diag)
-          }
-        }
-        continue
+        })
+        if (!resync) throw err
+        return
       }
 
-      if (state !== undefined && isStaleForState(state, event)) {
-        const diag: ApplyDiagnostic = {
-          surfaceId: event.data.surfaceId,
-          eventType: event.type,
-          outcome: "dropped",
-          revision: state.revision,
-          changedNodes: 0,
-          rejectionCategory: "stale_revision",
-          resyncReason: "stale_revision",
-          eventIndex,
-        }
-        observer?.recordApply(diag)
-        onConflict?.(diag)
-        continue
-      }
-    }
-
-    let next: State | undefined
-    let applyErr: SurfaceError | undefined
-    try {
-      next = applyParsedEvent(state, event, freeze, trackChanged)
-    } catch (err) {
-      if (err instanceof SurfaceError) applyErr = err
-      else throw err
-    }
-    if (applyErr !== undefined) {
-      const ctx = eventContextForError(state, event)
-      const reason = classifyResyncReason(applyErr.code, ctx)
+      const { event, byteLength } = parsed
       if (policy === "resync") {
-        resyncRequired = true
-        pendingResyncReason = reason
-        if (resyncSurfaceId === null) resyncSurfaceId = event.data.surfaceId
-        const diag: ApplyDiagnostic = {
-          surfaceId: ctx.surfaceId,
-          eventType: ctx.eventType,
-          outcome: "resync_required",
-          revision: state?.revision ?? null,
-          changedNodes: 0,
-          rejectionCategory: applyErr.code,
-          resyncReason: reason,
-          eventIndex,
+        const surfaceId = state?.id ?? resyncSurfaceId
+        if (surfaceId !== null && event.data.surfaceId !== surfaceId) {
+          reportDropped(event, eventIndex, "inactive_surface", null)
+        } else if (event.type === "surface.started") {
+          receiveStart(event, eventIndex)
+        } else {
+          receiveLater(event, byteLength, eventIndex)
         }
-        observer?.recordApply(diag)
-        onConflict?.(diag)
-        continue
+        return
       }
-      const diag: ApplyDiagnostic = {
-        surfaceId: ctx.surfaceId,
-        eventType: ctx.eventType,
-        outcome: "rejected",
-        revision: ctx.revision,
-        changedNodes: 0,
-        rejectionCategory: applyErr.code,
-        resyncReason: reason,
-        eventIndex,
-      }
-      observer?.recordApply(diag)
-      onConflict?.(diag)
-      throw applyErr
-    }
 
-    state = next!
-    resyncSurfaceId = next!.id
-    recordSnapshot(next!)
-    if (observer) {
-      observer.recordApply({
-        surfaceId: next!.id,
-        eventType: event.type,
-        outcome: "applied",
-        revision: next!.revision,
-        changedNodes: lastApplyChangedNodes,
-        rejectionCategory: null,
-        resyncReason: event.type === "surface.failed" ? "surface_failed" : null,
-        eventIndex,
-      })
-    }
+      if (policy === "drop-stale" && state !== undefined && isStaleForState(state, event)) {
+        reportDropped(event, eventIndex, "stale_revision", "stale_revision")
+        return
+      }
+      const next = tryApply(state, event)
+      if (next instanceof SurfaceError) {
+        const ctx = eventContextForError(state, event)
+        report({ ...failureOf(event, next, eventIndex), outcome: "rejected", revision: ctx.revision })
+        throw next
+      }
+      commit(next)
+      if (observer) report(appliedDiagnostic(event, next, eventIndex))
+    },
+
+    result(): ReplayResult | undefined {
+      if (state === undefined) return undefined
+      if (policy !== "resync") return { snapshots: readSnapshots(), final: state }
+      return {
+        snapshots: readSnapshots(),
+        final: state,
+        checkpoint: {
+          resyncRequired,
+          resyncReason: resyncRequired ? pendingResyncReason : null,
+          ...(retired.length > 0 ? { retiredEpochs: retired } : undefined),
+        },
+      }
+    },
   }
+}
 
-  if (!state) {
+/** Replay a sequence of surface events, capturing a snapshot after each applied event. */
+export function replay(events: Iterable<unknown>, options?: ReplayOptions): ReplayResult {
+  checkReplayOptions(options)
+  const replayer = createReplayer(options, options?.initialState, options?.checkpoint)
+  let eventIndex = -1
+  for (const raw of events) {
+    eventIndex += 1
+    replayer.receive(parseSurfaceEventResult(raw, options), eventIndex)
+  }
+  const result = replayer.result()
+  if (!result) {
     throw new SurfaceError("invalid_start", "Cannot replay empty event sequence without initialState")
   }
-  const finalSnapshots = readSnapshots()
-  if (policy === "resync") {
-    return {
-      snapshots: finalSnapshots,
-      final: state,
-      checkpoint: {
-        resyncRequired,
-        resyncReason: resyncRequired ? pendingResyncReason : null,
-      },
+  return result
+}
+
+/**
+ * Replay one stream that carries several surfaces. Each surface gets its own
+ * `ReplayResult`, with the snapshots of this call. Pass the returned map as
+ * `resume` to go on. A surface without a start has no entry: with "resync",
+ * `onConflict` reports it. An event that cannot be parsed belongs to no surface:
+ * "strict" throws, the other policies report it with `surfaceId: null`.
+ */
+export function replaySurfaces(
+  events: Iterable<unknown>,
+  options?: Omit<ReplayOptions, "initialState" | "checkpoint"> & {
+    resume?: ReadonlyMap<string, ReplayResult>
+  },
+): ReadonlyMap<string, ReplayResult> {
+  checkReplayOptions(options)
+  const replayers = new Map<string, Replayer>()
+  if (options?.resume) {
+    for (const [surfaceId, { final, checkpoint }] of options.resume) {
+      replayers.set(surfaceId, createReplayer(options, final, checkpoint))
     }
   }
-  return { snapshots: finalSnapshots, final: state }
+  let eventIndex = -1
+  for (const raw of events) {
+    eventIndex += 1
+    const parsed = parseSurfaceEventResult(raw, options)
+    if (!parsed.ok) {
+      const diag: ApplyDiagnostic = {
+        surfaceId: null,
+        eventType: null,
+        outcome: "rejected",
+        revision: null,
+        changedNodes: 0,
+        rejectionCategory: parsed.code,
+        resyncReason: classifyResyncReason(parsed.code),
+        eventIndex,
+      }
+      options?.observer?.recordApply(diag)
+      options?.onConflict?.(diag)
+      if ((options?.conflictPolicy ?? "strict") === "strict") throw new SurfaceError(parsed.code, parsed.message)
+      continue
+    }
+    const { surfaceId } = parsed.event.data
+    let replayer = replayers.get(surfaceId)
+    if (!replayer) {
+      replayer = createReplayer(options, undefined, undefined)
+      replayers.set(surfaceId, replayer)
+    }
+    replayer.receive(parsed, eventIndex)
+  }
+  const results = new Map<string, ReplayResult>()
+  for (const [surfaceId, replayer] of replayers) {
+    const result = replayer.result()
+    if (result) results.set(surfaceId, result)
+  }
+  return results
 }
 
 type UnknownItemLike = {

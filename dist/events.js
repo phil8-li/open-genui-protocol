@@ -280,13 +280,19 @@ export function parseSurfaceEventResult(raw, options) {
         !isRevision(value.type === "surface.updated" ? data.nextRevision : data.revision)) {
         return { ok: false, code: "invalid_event", message: "Invalid surfaceId or revision" };
     }
+    const hasEpoch = Object.hasOwn(data, "epoch");
+    if (hasEpoch && !isNodeId(data.epoch)) {
+        return { ok: false, code: "invalid_event", message: "Invalid epoch" };
+    }
     if (value.type === "surface.started") {
-        if (!hasExactKeys(data, ["surfaceId", "revision", "root"]) || !isPlainObject(data.root)) {
+        if (!hasExactKeys(data, hasEpoch ? ["surfaceId", "epoch", "revision", "root"] : ["surfaceId", "revision", "root"]) || !isPlainObject(data.root)) {
             return { ok: false, code: "invalid_event", message: "Invalid surface.started payload" };
         }
     }
     else if (value.type === "surface.updated") {
-        if (!hasExactKeys(data, ["surfaceId", "baseRevision", "nextRevision", "patch"]) ||
+        if (!hasExactKeys(data, hasEpoch
+            ? ["surfaceId", "epoch", "baseRevision", "nextRevision", "patch"]
+            : ["surfaceId", "baseRevision", "nextRevision", "patch"]) ||
             !isRevision(data.baseRevision) ||
             data.nextRevision !== data.baseRevision + 1 ||
             !Array.isArray(data.patch) ||
@@ -297,7 +303,7 @@ export function parseSurfaceEventResult(raw, options) {
         }
     }
     else if (value.type === "surface.failed") {
-        if (!hasExactKeys(data, ["surfaceId", "revision", "error"]) ||
+        if (!hasExactKeys(data, hasEpoch ? ["surfaceId", "epoch", "revision", "error"] : ["surfaceId", "revision", "error"]) ||
             !isPlainObject(data.error) ||
             !hasExactKeys(data.error, ["code", "message"]) ||
             !isNodeId(data.error.code) ||
@@ -307,7 +313,7 @@ export function parseSurfaceEventResult(raw, options) {
             return { ok: false, code: "invalid_event", message: "Invalid surface.failed payload" };
         }
     }
-    else if (!hasExactKeys(data, ["surfaceId", "revision"])) {
+    else if (!hasExactKeys(data, hasEpoch ? ["surfaceId", "epoch", "revision"] : ["surfaceId", "revision"])) {
         return { ok: false, code: "invalid_event", message: "Invalid surface.completed payload" };
     }
     const byteLength = snapshot.bytes;
@@ -326,6 +332,9 @@ export function parseSurfaceEvent(value, options) {
 }
 // Version 1: [1, [tag, surfaceId (null repeats), revision, payload?], ...].
 // Updates carry only baseRevision; patch keys are implicit in each opcode.
+// Version 2 is the same, but a row may have one more last item: the epoch. At
+// least one row has it. A batch without an epoch stays version 1, so a reader of
+// version 1 accepts it.
 export const GENUI_BATCH_MAX_BYTES = 4 * 1024 * 1024;
 export const GENUI_BATCH_MAX_EVENTS = 4096;
 function packPatch(patch) {
@@ -346,10 +355,15 @@ export function encodeSurfaceEventBatch(events) {
             return null;
         const id = prior === event.data.surfaceId ? null : event.data.surfaceId;
         prior = event.data.surfaceId;
-        const row = JSON.stringify(event.type === "surface.started" ? [0, id, event.data.revision, event.data.root]
+        const cells = event.type === "surface.started" ? [0, id, event.data.revision, event.data.root]
             : event.type === "surface.updated" ? [1, id, event.data.baseRevision, event.data.patch.map(packPatch)]
                 : event.type === "surface.completed" ? [2, id, event.data.revision]
-                    : [3, id, event.data.revision, event.data.error]);
+                    : [3, id, event.data.revision, event.data.error];
+        if (event.data.epoch !== undefined) {
+            rows[0] = "2";
+            cells.push(event.data.epoch);
+        }
+        const row = JSON.stringify(cells);
         bytes += 1 + textEncoder.encode(row).length;
         if (bytes > GENUI_BATCH_MAX_BYTES)
             return null;
@@ -382,31 +396,36 @@ export function decodeSurfaceEventBatch(wire) {
     catch {
         return null;
     }
-    if (!Array.isArray(rows) || rows[0] !== 1 || rows.length > GENUI_BATCH_MAX_EVENTS + 1)
+    if (!Array.isArray(rows) || (rows[0] !== 1 && rows[0] !== 2) || rows.length > GENUI_BATCH_MAX_EVENTS + 1)
         return null;
     const result = [];
+    let named = false;
     for (let i = 1; i < rows.length; i++) {
         const row = rows[i];
         if (!Array.isArray(row))
             return null;
         const [tag, id, revision, payload] = row;
-        if (row.length !== (tag === 2 ? 3 : 4) || !isRevision(revision))
+        const length = tag === 2 ? 3 : 4;
+        if ((row.length !== length && (rows[0] !== 2 || row.length !== length + 1)) || !isRevision(revision))
             return null;
         const surfaceId = id === null ? result.at(-1)?.data.surfaceId : id;
+        const run = row.length > length ? { epoch: row[length] } : undefined;
+        if (run)
+            named = true;
         let raw;
         if (tag === 0)
-            raw = { type: "surface.started", data: { surfaceId, revision, root: payload } };
+            raw = { type: "surface.started", data: { surfaceId, ...run, revision, root: payload } };
         else if (tag === 1) {
             if (!Array.isArray(payload) || payload.length > GENUI_STREAM_MAX_PATCHES)
                 return null;
             raw = { type: "surface.updated", data: {
-                    surfaceId, baseRevision: revision, nextRevision: revision + 1, patch: payload.map(unpackPatch),
+                    surfaceId, ...run, baseRevision: revision, nextRevision: revision + 1, patch: payload.map(unpackPatch),
                 } };
         }
         else if (tag === 2)
-            raw = { type: "surface.completed", data: { surfaceId, revision } };
+            raw = { type: "surface.completed", data: { surfaceId, ...run, revision } };
         else if (tag === 3)
-            raw = { type: "surface.failed", data: { surfaceId, revision, error: payload } };
+            raw = { type: "surface.failed", data: { surfaceId, ...run, revision, error: payload } };
         else
             return null;
         const event = parseSurfaceEvent(raw);
@@ -414,5 +433,5 @@ export function decodeSurfaceEventBatch(wire) {
             return null;
         result.push(event);
     }
-    return result;
+    return rows[0] === 2 && !named ? null : result;
 }

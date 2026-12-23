@@ -35,6 +35,8 @@ export type State = {
     status: "streaming" | "completed" | "failed";
     items: readonly Item[];
     error?: SurfaceFailure;
+    /** The run that the surface belongs to. Present only when the producer names its runs. */
+    epoch?: string;
 };
 export type SurfaceErrorCode = "event_too_large" | "invalid_event" | "invalid_start" | "invalid_item" | "inactive_surface" | "stale_revision" | "out_of_range" | "unknown_node" | "replacement_id_mismatch" | "duplicate_id" | "too_many_items";
 export declare class SurfaceError extends Error {
@@ -72,6 +74,8 @@ export type ApplyDiagnostic = Readonly<{
 export type ReplayCheckpoint = Readonly<{
     resyncRequired: boolean;
     resyncReason: ResyncReason | null;
+    /** Names of earlier runs, oldest first, at most 16. Present only when there are some. */
+    retiredEpochs?: readonly string[];
 }>;
 export type SurfaceObserverEvent = Readonly<{
     type: "apply";
@@ -147,6 +151,10 @@ export type ReplayOptions = ApplyOptions & {
     conflictPolicy?: ConflictPolicy;
     checkpoint?: ReplayCheckpoint;
     onConflict?: (diag: ApplyDiagnostic) => void;
+    /** With "resync", a start without an epoch may set a surface back to a lower
+     * revision after a gap or a failure. Default true. Use false when the producer
+     * sends no epoch and never resets: then such a start is a late duplicate. */
+    allowRevisionReset?: boolean;
 };
 export type ReplayResult = {
     snapshots: readonly State[];
@@ -174,6 +182,16 @@ export declare function createHistoryBuffer({ maxSnapshots }?: {
 }): HistoryBuffer;
 /** Replay a sequence of surface events, capturing a snapshot after each applied event. */
 export declare function replay(events: Iterable<unknown>, options?: ReplayOptions): ReplayResult;
+/**
+ * Replay one stream that carries several surfaces. Each surface gets its own
+ * `ReplayResult`, with the snapshots of this call. Pass the returned map as
+ * `resume` to go on. A surface without a start has no entry: with "resync",
+ * `onConflict` reports it. An event that cannot be parsed belongs to no surface:
+ * "strict" throws, the other policies report it with `surfaceId: null`.
+ */
+export declare function replaySurfaces(events: Iterable<unknown>, options?: Omit<ReplayOptions, "initialState" | "checkpoint"> & {
+    resume?: ReadonlyMap<string, ReplayResult>;
+}): ReadonlyMap<string, ReplayResult>;
 /** Render a surface state as plain text without requiring a DOM. */
 export declare function renderText(state: State, options?: RenderTextOptions): string;
 /** Use a persistent, host-owned sibling region. Failures retain role=alert. */
