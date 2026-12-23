@@ -26,6 +26,33 @@ export type SurfacePatch<N> = {
     nodeId: string;
 });
 export type TreePatch<N> = SurfacePatch<N>;
+export type SetPatch<N extends SurfaceNode> = {
+    op: "set";
+    nodeId: string;
+    props?: Partial<Omit<N, "id" | "type" | "children">>;
+    unset?: readonly string[];
+    transition?: Transition;
+};
+export type MovePatch = {
+    op: "move";
+    nodeId: string;
+    parentId: string;
+    index?: number;
+    transition?: Transition;
+};
+export type AppendPatch = {
+    op: "append";
+    nodeId: string;
+    prop?: string;
+    text: string;
+    transition?: Transition;
+};
+export type TreeOperation<N extends SurfaceNode> = SurfacePatch<N> | SetPatch<N> | MovePatch | AppendPatch;
+export type TreeChanges = Readonly<{
+    placed: readonly string[];
+    removed: readonly string[];
+    updated: readonly string[];
+}>;
 export type TreeOptions<N extends SurfaceNode = SurfaceNode> = Readonly<{
     maxDepth?: number;
     maxNodes?: number;
@@ -35,7 +62,6 @@ export type TreeSessionOptions<N extends SurfaceNode = SurfaceNode> = TreeOption
     maxPatches?: number;
 }>;
 export type PatchTreeOptions<N extends SurfaceNode = SurfaceNode> = TreeSessionOptions<N> & Readonly<{
-    /** Opt into frozen, structurally shared snapshots for sequential updates. */
     immutable?: boolean;
 }>;
 export declare function nodeMap<N extends SurfaceNode>(root: SurfaceTree<N>, options?: TreeOptions<N>): Map<string, N> | null;
@@ -75,5 +101,12 @@ export type TreeSession<N extends SurfaceNode> = {
     stats(): TreeSessionStats;
     subscribe(listener: (event: TreeSessionEvent<N>) => void): () => void;
 };
-export declare function createTreeSession<N extends SurfaceNode>(root: SurfaceTree<N>, options?: TreeSessionOptions<N>): TreeSession<N> | null;
-export declare function patchTree<N extends SurfaceNode>(root: SurfaceTree<N>, patches: readonly SurfacePatch<N>[], options?: PatchTreeOptions<N>): SurfaceTree<N> | null;
+export type LiveTreeSession<N extends SurfaceNode> = Omit<TreeSession<N>, "apply"> & {
+    apply(patches: readonly TreeOperation<N>[]): SurfaceTree<N> | null;
+    /** Take a full snapshot. Nodes with the same id and content stay the same objects. Atomic. */
+    reset(root: SurfaceTree<N>): SurfaceTree<N> | null;
+    /** Ids of the last commit. null before the first one. A rejected batch does not change it. */
+    changes(): TreeChanges | null;
+};
+export declare function createTreeSession<N extends SurfaceNode>(root: SurfaceTree<N>, options?: TreeSessionOptions<N>): LiveTreeSession<N> | null;
+export declare function patchTree<N extends SurfaceNode>(root: SurfaceTree<N>, patches: readonly TreeOperation<N>[], options?: PatchTreeOptions<N>): SurfaceTree<N> | null;
