@@ -39,17 +39,41 @@ export type PatchTreeOptions<N extends SurfaceNode = SurfaceNode> = TreeSessionO
     immutable?: boolean;
 }>;
 export declare function nodeMap<N extends SurfaceNode>(root: SurfaceTree<N>, options?: TreeOptions<N>): Map<string, N> | null;
+export type TreeRejectionCategory = "invalid_input" | "max_patches" | "max_nodes" | "max_depth" | "unknown_node" | "out_of_range" | "duplicate_id" | "replacement_id_mismatch" | "validation_failed" | "uncloneable_payload" | "reentrant_apply";
+export type TreeResyncReason = "unknown_node" | "out_of_range" | "duplicate_id" | "replacement_id_mismatch" | "limit_exceeded" | "schema_violation" | "invalid_patch" | "reentrant_apply";
+export type TreeSessionStats = Readonly<{
+    size: number;
+    commits: number;
+    /** Rejected top-level batches. The category counts also include reentrant attempts. */
+    rejected: number;
+    lastChangedEntries: number;
+    /** Distinct IDs added, replaced or removed by the last commit. */
+    lastChangedNodes: number;
+    totalChangedNodes: number;
+    lastRejectionCategory: TreeRejectionCategory | null;
+    rejectionsByCategory: Readonly<Partial<Record<TreeRejectionCategory, number>>>;
+    lastResyncReason: TreeResyncReason | null;
+    subscriberCount: number;
+}>;
+export type TreeSessionEvent<N extends SurfaceNode> = {
+    type: "commit";
+    snapshot: SurfaceTree<N>;
+    changedEntries: number;
+    changedNodes: number;
+    size: number;
+} | {
+    type: "reject";
+    snapshot: SurfaceTree<N>;
+    rejectionCategory: TreeRejectionCategory;
+    resyncReason: TreeResyncReason;
+};
 export type TreeSession<N extends SurfaceNode> = {
     readonly size: number;
     snapshot(): SurfaceTree<N>;
     getNode(id: string): N | undefined;
     apply(patches: readonly SurfacePatch<N>[]): SurfaceTree<N> | null;
-    stats(): Readonly<{
-        size: number;
-        commits: number;
-        rejected: number;
-        lastChangedEntries: number;
-    }>;
+    stats(): TreeSessionStats;
+    subscribe(listener: (event: TreeSessionEvent<N>) => void): () => void;
 };
 export declare function createTreeSession<N extends SurfaceNode>(root: SurfaceTree<N>, options?: TreeSessionOptions<N>): TreeSession<N> | null;
 export declare function patchTree<N extends SurfaceNode>(root: SurfaceTree<N>, patches: readonly SurfacePatch<N>[], options?: PatchTreeOptions<N>): SurfaceTree<N> | null;

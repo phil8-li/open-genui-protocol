@@ -7,7 +7,15 @@ import {
   type SurfaceEvent,
 } from "./events.ts"
 export * from "./events.ts"
-export { createTreeSession, type TreeSession } from "./tree.ts"
+export {
+  createTreeSession,
+  type TreeRejectionCategory,
+  type TreeResyncReason,
+  type TreeSession,
+  type TreeSessionEvent,
+  type TreeSessionOptions,
+  type TreeSessionStats,
+} from "./tree.ts"
 
 export const GENUI_MAX_ITEMS = 128
 export const GENUI_MAX_TEXT_LENGTH = 4096
