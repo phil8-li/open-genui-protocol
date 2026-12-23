@@ -12,7 +12,7 @@ Nested interfaces with user values and actions, in four new entries. Code for 0.
 - `./dom`: `mountSurface` draws a session, keeps focus, selection, scroll and a running composition, and takes your own components.
 - `./react`: `Surface`, `useSurface`, `useSurfaceNode` and `useSurfaceChildren`. React 18 or newer is an optional peer.
 - `./inspect`: a recorder that redacts by default, replay, a trace inspector and a text outline. `inspector.html` shows them.
-- Main entry: `replaySurfaces` for a stream with several surfaces, `readFields`, and the options `offList`, `emptySelect`, `onDraftNotice` and `allowRevisionReset`.
+- Main entry: `replaySurfaces` for a stream with up to 64 surfaces (`maxSurfaces` changes it), `readFields`, and the options `offList`, `emptySelect`, `onDraftNotice` and `allowRevisionReset`.
 - Main entry and `./events`: an optional `epoch` on every event, in `State`, and in compact frames (version 2). Version 0.1.0 refuses events with an epoch.
 - `./tree`: the operations `set`, `move` and `append`, and `reset(root)` and `changes()` on a session. The main entry exports their types.
 - `bench-wide.mjs`, and the commands `test:smoke`, `test:regression`, `test:integration`, `test:performance`, `test:stress`, `test:soak` and `test:compatibility`.

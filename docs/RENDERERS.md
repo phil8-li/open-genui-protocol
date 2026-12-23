@@ -37,6 +37,11 @@ mounted.dispose()
   - If a focused control is removed or replaced with a non-focusable element, focus moves to the next focusable control in the surface, or to `root` with `tabindex="-1"`. Focus is never moved in any other case. Chart data-table rows are reused by index so value updates keep focus on the active radio.
 - **Buttons and pending actions:** A `ready` button is enabled. A `pending` button stays focusable with `aria-disabled="true"` and `aria-busy="true"` and ignores clicks. Native `disabled` is applied only when the button does not hold focus; while focused, `aria-disabled="true"` prevents focus loss and switches to `disabled` on `blur`. Action `failed`, `unknown`, and `message` text are exposed through `aria-describedby`.
 - **Select fields:** A select with no choice (`null`) renders its placeholder or an empty line, never the first option. An offered option with value `""` selects normally when the value is `""`. A user value absent from updated options appears as a final option marked `(not offered)` with `aria-invalid="true"`.
+- **Number fields:** A number is a text input. So the session gets what the user sees, and text that is no number is `bad_number` and not an empty value. There are no arrow buttons. The numeric keypad is requested only with a `min` of 0 or more, because such a keypad can lack a minus sign. In a browser whose language separates decimals with a comma, one comma is read as the point, and the field shows the point.
+- **Date fields:** A browser gives no text for a date with a missing part. The session then gets the value `unreadable`, which is `bad_format`, so no action sends the date as empty. The typed part stays on the screen until the value changes. A new element, for example after a reload, starts empty with the error.
+- **Errors:** An empty required control is marked as wrong only after the user changed it, or after an action was refused because of it. `input.problem` is there from the start. A table shows its problem in the caption and a chart above the drawing.
+- **Degraded nodes:** A control without `input` and a button without `action` are disabled. A selectable table has no radio buttons then, and a disclosure is open.
+- **Former passwords:** A field with `input.secret` stays a password field, also when the producer changes its `kind` or adds options.
 - **Refused inputs:** If `view.setInput()` returns `false` (for example after `maxInputs` is reached), the renderer restores the control to the session's current value.
 - **Surface status:** When `info().status === "failed"`, the renderer appends a `role="alert"` banner while keeping the existing content. When `info().missing` is non-empty, only the root `fallback` text renders; when requirements are met later, the full surface mounts again.
 - **Display limits:** To prevent a single legal event from creating millions of DOM elements, `table` caps rendering at `256` columns and `50,000` cells (`columns × rows`), and `chart` caps rendering at `64` series, `2,000` points, and `10,000` values. Nodes above these limits display an explicit limit message (`data-limit-exceeded="true"`) instead of cells or chart marks, and render normally again if reduced within bounds.
@@ -44,9 +49,16 @@ mounted.dispose()
 
 ### Custom DOM components
 
-Pass `options.components` to add custom catalog types or override any of the 13 core components. If a custom component throws during creation, update, or disposal (or returns no element), the renderer forwards the error to `options.onError`, replaces that node with plain fallback text (preserving any child `slot` on containers), and continues rendering the rest of the surface.
+Pass `options.components` to draw your own catalog types or to override any of the 13 core components. A new type must also be in the `catalog` of the session. Without it the session shows the node as text, and your component is never called. If a custom component throws during creation, update, or disposal (or returns no element), the renderer forwards the error to `options.onError`, replaces that node with plain fallback text (preserving any child `slot` on containers), and continues rendering the rest of the surface.
 
 ```js
+import { coreCatalog, createSurfaceSession } from "@phil8-li/open-genui-protocol/surface"
+import { mountSurface } from "@phil8-li/open-genui-protocol/dom"
+
+const catalog = { id: "shop", version: 1, components: { ...coreCatalog.components,
+  badge: { props: { text: { type: "string", required: true }, tone: { type: "string", enum: ["neutral", "positive"] } } } } }
+const session = createSurfaceSession({ catalog })
+
 const Badge = (ctx) => {
   const el = ctx.document.createElement("span")
   const update = (node) => {
@@ -57,10 +69,10 @@ const Badge = (ctx) => {
   return { element: el, update }
 }
 
-mountSurface(root, session, "dashboard", { components: { badge: Badge } })
+mountSurface(document.querySelector("main"), session, "dashboard", { components: { badge: Badge } })
 ```
 
-Return `slot` on `DomInstance` if the component accepts child nodes. Use `ctx.id(part)` for unique DOM ids, `ctx.setInput(value)` for user edits, `ctx.act()` to trigger the node's action, and `ctx.resolveAsset(asset)` to apply the host URL allowlist.
+Return `slot` on `DomInstance` if the component accepts child nodes. `dispose` runs once for each instance, and it may end the mount. Use `ctx.id(part)` for unique DOM ids, `ctx.setInput(value)` for user edits, `ctx.act()` to trigger the node's action, and `ctx.resolveAsset(asset)` to apply the host URL allowlist.
 
 ### Example stylesheet
 
@@ -133,10 +145,17 @@ const components = {
     <label>
       {String(node.props.label)}
       <input
+        type={node.input?.secret ? "password" : "text"}
+        disabled={!node.input || node.props.disabled === true}
         value={String(node.input?.value ?? "")}
         onChange={(e) => view.setInput(node.id, e.target.value)}
       />
     </label>
+  ),
+  button: ({ node, view }: SurfaceComponentProps) => (
+    <button disabled={!["ready", "failed"].includes(node.action?.state ?? "off")} onClick={() => view.act(node.id)}>
+      {String(node.props.text)}
+    </button>
   ),
 }
 
@@ -144,6 +163,16 @@ export function Panel({ session }: { session: SurfaceSession }) {
   return <Surface session={session} surfaceId="checkout" components={components} />
 }
 ```
+
+What `Surface` shows when your components do not cover it:
+
+| Case | Result |
+| --- | --- |
+| No component for the type of a node | `fallback` when you pass one, else the text of the node and its children in a `<div data-fallback="true">`. Nothing in it can be pressed. |
+| The surface failed | The content, then `<p role="alert" data-surface-alert="true">` with the code and the message |
+| The root `requires` something that is missing | `<p data-surface-fallback="true">` with the root's `fallback`, or "Unsupported surface requirements." |
+
+Your components decide about a node with `degraded`: it has no `input` and no `action`, so draw its control disabled, as above.
 
 ## Native platform mapping (guidance)
 

@@ -25,6 +25,7 @@ for (const entry of inspector.entries()) console.log(entry.kind, entry.outcome, 
 | The producer's new value does not show in a field | The user has a value there | This is the rule. Show `input.conflict`, and call `resolveConflict` or `clearInput`. |
 | The interface stops and `info().waiting` is `snapshot` | An event is lost | Pass `onSnapshotNeeded`, and let the producer answer with a `surface.started` of the present state. |
 | An unknown component shows as text or as a group | The catalog does not have it | `degraded` has the type and the reason. Add it to the catalog, or upgrade the package. |
+| An action is refused although a row or a point was chosen | The row or the point is gone: `input.problem` is `not_an_option` | The user chooses again. Keep the ids of rows stable when you send them again. |
 | A picture shows only its label | The renderer requests nothing by itself | Pass `resolveAsset`. |
 | The elements have no style | The package has no stylesheet | Start from [the example](RENDERERS.md#example-stylesheet). |
 | Focus or text is lost on each update | The application builds the root again | Call `mountSurface` once and keep the root in the page. |
@@ -98,7 +99,7 @@ A refused `surface.started` of a new surface asks for nothing: send a corrected 
 | `inactive_surface` | Another surface id, or an update after the end | Send the event to its own state. After the end, start again. |
 | `stale_revision` | The revision or the epoch does not match | If it is older, drop it. If it is newer, get a snapshot. |
 | `out_of_range`, `unknown_node`, `duplicate_id`, `replacement_id_mismatch` | A patch does not fit the state | Ask for a snapshot. |
-| `too_many_items` | More than 128 items | Remove before you insert, or use `./surface`. |
+| `too_many_items` | More than 128 items. In `replaySurfaces`: more than `maxSurfaces` surfaces | Remove before you insert, or use `./surface`. Raise `maxSurfaces`, or replay fewer surfaces at once. |
 
 ## Categories of `./tree`
 
@@ -119,7 +120,7 @@ The limits of `./surface` and their results are in [PROTOCOL.md](PROTOCOL.md#lim
 
 | Where | Limit |
 | --- | --- |
-| Main entry and `./events` | 512 KiB and 64 levels for one event, 256 patches, 128 items, 4,096 characters for a text, 128 options, a failure message of 200 characters. In `"resync"`: 64 waiting events or 4 MiB for each surface, 16 old epochs. |
+| Main entry and `./events` | 512 KiB and 64 levels for one event, 256 patches, 128 items, 4,096 characters for a text, 128 options, a failure message of 200 characters. In `"resync"`: 64 waiting events for each surface, 4 MiB of them in one call, 16 old epochs. `replaySurfaces`: 64 open surfaces, and as many that wait for their start; `maxSurfaces` changes both. |
 | Drafts of `renderKeyed` | 1,000 waiting values for one drafts map |
 | Compact frame | 4 MiB, 4,096 events |
 | `./tree` | 10,000 nodes, 64 levels, 256 operations. Options change them. |

@@ -116,7 +116,7 @@ Code for 0.1.0 compiles and runs without a change; [some behavior is better](doc
 ## Limits
 
 - An event has at most 4 MiB, 256 operations, 10,000 nodes and 64 levels in `./surface`. You can change these. The flat surface of the main entry has at most 128 items and 512 KiB. [All limits](docs/TROUBLESHOOTING.md#limits)
-- The session and the DOM renderer together are 31.8 KB (minified, gzip). [Sizes and speed](docs/PERFORMANCE.md)
+- The session and the DOM renderer together are 32.5 KB (minified, gzip). [Sizes and speed](docs/PERFORMANCE.md)
 - Tested in Chromium. Firefox, Safari as an application, system input methods and screen readers are not tested. [What was tested](docs/COMPATIBILITY.md)
 - Never use an action name or argument as proof of permission: a model can write any of them. [What the host must do](docs/PROTOCOL.md#what-the-host-must-do)
 

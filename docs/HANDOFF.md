@@ -21,7 +21,7 @@ Version 0.2.0 has two generations in one package:
 - Everything that [COMPATIBILITY.md](COMPATIBILITY.md) marks as not tested. First of all: Safari, Firefox, a system input method and a screen reader.
 - The CI matrix and the browser job are new and did not run on the CI service yet. Read their first run.
 - `npm audit` did not run. Run it once.
-- Two size targets and one memory target are missed. [The values](PERFORMANCE.md#size)
+- Three size targets and one memory target are missed. [The values](PERFORMANCE.md#size)
 - The wall-clock values were measured on a busy machine.
 
 ## Limits that come from the protocol

@@ -54,7 +54,7 @@ If a needed change passes a size limit, measure again and change the number in t
 ## Add a component
 
 1. Add it to `src/catalog.ts`. Use `owns` for the one property that the user controls and `emits` when it starts an action.
-2. Draw it in `src/dom.ts`. Add its closed lists of values to `ENUMS` in `src/inspect.ts`, or the recorder replaces them.
+2. Draw it in `src/dom.ts`, and disabled when the view has no `input` or no `action`. If the user's value names something that can go away, such as a row, add the check to `isOffered` in `src/components.ts`. Add its closed lists of values to `ENUMS` in `src/inspect.ts`, or the recorder replaces them.
 3. Add cases to `tests/dom-surface.test.mjs` and to the matrix in `tests/surface-browser.mjs` when it has a control.
 4. Add the row in [docs/PROTOCOL.md](docs/PROTOCOL.md#components) and in the native table of [docs/RENDERERS.md](docs/RENDERERS.md).
 

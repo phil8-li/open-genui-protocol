@@ -6,7 +6,7 @@ Version 0.2.0 closes the first list of requirements, except for the size targets
 
 1. Check `./dom` in Safari and Firefox, on a phone, with a system input method, and with a screen reader. The [replay page](../replay.html) and the [inspector](../inspector.html) are made for this.
 2. Repeat the wall-clock measurements on a quiet machine, and measure one slow device.
-3. Make `./surface` smaller. It has 31.5 KB as shipped, and the target was 18 KB. A split of the checkpoint into its own entry is the first idea to measure.
+3. Make `./surface` and `./dom` smaller. They have 31.9 KB and 14.9 KB as shipped, and the targets were 18 KB and 14 KB. A split of the checkpoint into its own entry is the first idea to measure.
 4. Run React 18 in a browser.
 
 ## Left out on purpose
@@ -16,6 +16,7 @@ Version 0.2.0 closes the first list of requirements, except for the size targets
 | Merging of concurrent edits, undo scopes, change proposals | No case here needs more than a conflict on one value |
 | Templates that repeat a part of the tree | `table` with rows covers the cases that we have |
 | Regular expressions and formulas | A pattern of a producer can hang the page |
+| Expiry of a surface or an action, for example an approval that ends at noon | The clock of a device is not proof, so only the service can decide. It gets `action.revision` with each request and refuses an old one with `rejected`. The producer sets `disabled` or removes the button when the time is over. The host calls `close(id)` for a surface that nobody needs. |
 | Virtual scrolling | A custom component of the host can do it |
 | A compact frame for protocol 2 | `set` and `append` already remove most of the bytes |
 | A producer library, transports, storage adapters | The messages are plain JSON, and `checkpoint()` returns plain JSON |

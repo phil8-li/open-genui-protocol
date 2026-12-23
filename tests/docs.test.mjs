@@ -50,6 +50,14 @@ const samples = {
       const { final: state } = replay(checkoutEvents), drafts = new Map([["delivery-note", "Door"]])`,
       `const view = session.surface(state.id); console.log(view.getNode("delivery-note").input.value, view.info().status)`, /^Door completed/],
   ],
+  "docs/RENDERERS.md": [
+    [`${DOM}; const document = { querySelector: () => dom.root }, runAuthorizedAction = async () => ({ status: "succeeded" })`, `
+      session.receive({ v: 2, type: "surface.started", data: { surfaceId: "checkout", revision: 0, root: { children: [{ id: "t", type: "text", text: "Hi" }] } } })
+      console.log(mounted.element("t"), dom.root.children.length)`, /^undefined 0/],
+    [`${DOM}; const document = { querySelector: () => dom.root }; dom.root.ownerDocument.createElement = ((make) => (tag) => Object.assign(make(tag), { dataset: {} }))(dom.root.ownerDocument.createElement)`, `
+      session.receive({ v: 2, type: "surface.started", data: { surfaceId: "dashboard", revision: 0, root: { children: [{ id: "b", type: "badge", text: "New", tone: "positive" }] } } })
+      const [badge] = dom.root.children; console.log(badge.tagName, badge.textContent, badge.dataset.tone, badge.getAttribute("data-degraded"))`, /^SPAN New positive null\n$/],
+  ],
   "docs/DEBUGGING.md": [
     [`${SESSION}; const socket = {}`, `socket.onmessage({ data: start }); console.log(recorder.recording().events.length, session.surfaceIds())`, /^1 \[ 'checkout' \]/],
     [`${SESSION}; const recording = { format: "open-genui-recording", version: 1, dropped: 0, events: [{ at: 0, event: JSON.parse(start) }] }`, `console.log(results[0].outcome)`, /^applied/],
@@ -75,7 +83,7 @@ const samples = {
 }
 
 test("every page with a js sample is checked here", () => {
-  assert.deepEqual(pages.filter((page) => blocks(page, "(?:js|ts|tsx)").length && !samples[page]), ["docs/RENDERERS.md"])
+  assert.deepEqual(pages.filter((page) => blocks(page, "(?:js|ts|tsx)").length && !samples[page]), [])
   // The browser suite runs the quick start.
   assert.equal(blocks("README.md", "html").length, 1)
 })
@@ -115,10 +123,9 @@ test("RENDERERS.md: the samples for ./dom and ./react are complete and have the 
   const files = new Map([
     ["mount.ts", mount.replace('document.querySelector("main")', "$&!").replace(/^/, `import type { ActionOutcome, ActionRequest } from "@phil8-li/open-genui-protocol/surface"
       declare function runAuthorizedAction(action: ActionRequest, signal: AbortSignal): Promise<ActionOutcome>\n`)],
-    ["custom.ts", custom.replace("const Badge = (ctx) =>", "const Badge: DomComponent = (ctx) =>").replace("const update = (node) =>", "const update: DomInstance[\"update\"] = (node) =>")
-      .replace(/^/, `import { mountSurface, type DomComponent, type DomInstance } from "@phil8-li/open-genui-protocol/dom"
-      import type { SurfaceSession } from "@phil8-li/open-genui-protocol/surface"
-      declare const root: HTMLElement, session: SurfaceSession\n`)],
+    ["custom.ts", custom.replace("const catalog =", "const catalog: Catalog =").replace('document.querySelector("main")', "$&!").replace("const Badge = (ctx) =>", "const Badge: DomComponent = (ctx) =>").replace("const update = (node) =>", "const update: DomInstance[\"update\"] = (node) =>")
+      .replace(/^/, `import type { DomComponent, DomInstance } from "@phil8-li/open-genui-protocol/dom"
+      import type { Catalog } from "@phil8-li/open-genui-protocol/surface"\n`)],
     ["react.tsx", react],
   ].map(([name, text]) => [`${root}/docs-sample-${name}`, text]))
   const options = { strict: true, noEmit: true, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext, jsx: ts.JsxEmit.ReactJSX }
@@ -128,6 +135,18 @@ test("RENDERERS.md: the samples for ./dom and ./react are complete and have the 
   host.getSourceFile = (name, target) => { const text = host.readFile(name); return text === undefined ? undefined : ts.createSourceFile(name, text, target) }
   const problems = ts.getPreEmitDiagnostics(ts.createProgram([...files.keys()], options, host))
   assert.deepEqual(problems.map(({ file, messageText }) => `${file?.fileName}: ${ts.flattenDiagnosticMessageText(messageText, "\n")}`), [])
+})
+
+test("RENDERERS.md: the React sample draws a form, and the button works", () => {
+  const [sample] = blocks("docs/RENDERERS.md", "tsx"), { outputText } = ts.transpileModule(sample, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.ReactJSX } })
+  const html = run(`${outputText}
+    import { createElement } from "react"; import { renderToStaticMarkup } from "react-dom/server"; import { createSurfaceSession } from "@phil8-li/open-genui-protocol/surface"
+    const session = createSurfaceSession({ onAction() {} }), draw = () => console.log(renderToStaticMarkup(createElement(Panel, { session })))
+    session.receive({ v: 2, type: "surface.started", data: { surfaceId: "checkout", revision: 0, root: { children: [{ id: "g", type: "group", children: [
+      { id: "f", type: "field", label: "Name", value: "Ada" }, { id: "w", type: "notice", text: "Final sale" }, { id: "b", type: "button", text: "Pay" }] }] } } })
+    draw(); session.receive({ type: "surface.completed", data: { surfaceId: "checkout", revision: 0 } }); draw()`)
+  assert.equal(html.split("\n")[0], '<section><label>Name<input type="text" value="Ada"/></label><div data-node-type="notice" data-fallback="true"><p>Final sale</p></div><button disabled="">Pay</button></section>')
+  assert.ok(html.split("\n")[1].endsWith("<button>Pay</button></section>"))
 })
 
 test("API.md names everything that the entries export", () => {

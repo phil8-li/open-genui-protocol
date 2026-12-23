@@ -136,7 +136,7 @@ Needs `react` 18 or newer in your project. See [the example](RENDERERS.md#react-
 
 | Name | Meaning |
 | --- | --- |
-| `Surface` | Props `session`, `surfaceId`, `components` and `fallback`. Draws the surface with your components. |
+| `Surface` | Props `session`, `surfaceId`, `components` and `fallback`. Draws the surface with your components, and [text for everything else](RENDERERS.md#react-adapter-phil8-liopen-genui-protocolreact). |
 | `useSurface(session, surfaceId)` | `SurfaceInfo`, or `undefined` before the start |
 | `useSurfaceNode(session, surfaceId, nodeId)` | `ViewNode`, or `undefined` |
 | `useSurfaceChildren(session, surfaceId, nodeId)` | Child ids |
@@ -151,7 +151,7 @@ It imports only types, so it adds no session code. [DEBUGGING.md](DEBUGGING.md) 
 | `createRecorder({ maxEvents?, maxBytes?, redact?, now? })` | `record(raw)`, `recording()`, `clear()`. Redacts by default. |
 | `replayInto(session, recording, { until? })` | Calls `session.receive` for each event of a `Recording` and returns the results. |
 | `createInspector({ limit? })` | `onTrace`, `entries(filter?)`, `counts()`, `explain(entry)`, `clear()` |
-| `redactEvent(event)` | One event with its content replaced |
+| `redactEvent(event)` | One event with its content replaced. It has no limit of depth. A cycle, which is not JSON, throws `RangeError`. |
 | `outline(view)` | A surface as text, one line for each node |
 
 ## Main entry
@@ -188,7 +188,7 @@ export function onEvent(event) {
 | --- | --- |
 | `apply(previous, event, options?)` | The next `State`. Throws `SurfaceError` and leaves `previous` alone. `ApplyOptions`: `maxBytes`, `maxDepth`, `wireBytes`, `immutable`, `observer`. |
 | `replay(events, options?)` | `ReplayResult`: `snapshots`, `final`, and a `checkpoint` with `"resync"`. `ReplayOptions` adds `initialState`, `checkpoint`, `conflictPolicy`, `onConflict`, `maxSnapshots`, `allowRevisionReset`. |
-| `replaySurfaces(events, options?)` | A map with one `ReplayResult` for each surface of a mixed stream. Pass the map as `resume` to go on. |
+| `replaySurfaces(events, options?)` | A map with one `ReplayResult` for each surface of a mixed stream. Pass the map as `resume` to go on. At most `maxSurfaces` open, 64 by default. |
 | `SurfaceError` | An `Error` with a stable `code` (`SurfaceErrorCode`) |
 | `createSelector(select, itemIds?)` | Reuses the last result for the same state. With `itemIds` it also reuses it while those items, the status and the error stay the same. List every item that `select` reads, and do not list any when it reads the revision or the order. |
 | `createHistoryBuffer({ maxSnapshots? })` | A `HistoryBuffer` with `push`, `current`, `back`, `forward`, `jumpToRevision`, `snapshots` and `size`. It keeps 128 states by default. |
@@ -333,7 +333,7 @@ console.log(session.stats().lastRejectionCategory, before.children.length) // un
 `LiveTreeSession` has `size`, `snapshot()`, `getNode(id)`, `apply(operations)`, `reset(root)`, `changes()`, `stats()` and `subscribe(listener)`. `reset` takes a full snapshot and keeps every node that did not change. `apply` and `reset` return `null` when they refuse.
 `changes()` has the ids of the last commit, for a renderer: `placed`, `removed` and `updated`.
 
-- `TreeSessionOptions`: `maxDepth`, `maxNodes`, `maxPatches` (256) and `validateNode(node)`. `validateNode` must have no side effects. It gets frozen nodes, and a `false` refuses the batch.
+- `TreeSessionOptions`: `maxDepth`, `maxNodes`, `maxPatches` (256) and `validateNode(node)`. `validateNode` must have no side effects. It gets frozen nodes, also for an operation that changes nothing, and a `false` refuses the batch.
 - Limits count after each operation. In a full tree, remove before you insert.
 - Use plain data. `patchTree` without `immutable` also takes values such as `Date` and `Map`. Shared memory is refused.
 - A replaced or changed node copies the child list of each ancestor, because `children` is a plain array. In a list of 10,000 siblings that is about 87 KB for one update. `./surface` does not have this cost.
