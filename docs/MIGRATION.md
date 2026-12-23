@@ -1,0 +1,182 @@
+# Upgrade from 0.1.0
+
+This page covers the main entry (`.`) and `./events`. Every export, type, option and result of 0.1.0 stays. You can upgrade and change no line.
+What you get without a change is in the first table. The options after it are new and off by default.
+
+## What changes without a change in your code
+
+| Situation | 0.1.0 | Now |
+| --- | --- | --- |
+| An update takes away the option that the user chose | The choice was deleted | The select shows another option, as before. The choice waits, and comes back with its option |
+| A text field with text gets options | The draft was deleted | The draft stays in your map. The select shows the producer's option |
+| A field changes its kind while the user composes with an input method | The input was replaced and the composition was lost | The input stays until the next render after the composition |
+| No `drafts` map, and a field changes between text and options | The text was lost | The field keeps the value and shows it again when it can |
+| A focused button is guarded by `actionKeys` and the user presses it | Focus went to `<body>` | The button has `aria-disabled="true"` and keeps focus. It gets `disabled` when it loses focus |
+| Text or a heading grows at its end | The reader's text selection was lost | The selection stays |
+| `<label>` | Not connected to its control | `for` and `id` connect them |
+| `"resync"`: two events change places | Everything after them was dropped | The gap closes when the late event arrives |
+| `"resync"`: an event for another surface | It stopped the stream | It is dropped, with the category `inactive_surface` |
+
+Check these if you depend on them:
+
+- **Markup.** A field's control has an `id` that starts with `genui-field-`, and its label has a `for`. A snapshot of the HTML changes. The id is the same for each mount of a surface. If two
+  roots of one page show the same surface, the second one gets a dot and a number at the end (write `\.` for the dot in a CSS selector). This needs the first root to be in the page: do not build both before you attach them.
+- **A delegated click listener.** A pressed, focused button is not `disabled` yet, so your own listener on a parent sees more clicks on it. `onSelect` does not run again.
+- **`resync` diagnostics.** A gap can now end with `outcome: "resynced"` and `resyncReason: "revision_gap"`. After a snapshot the reason is `"snapshot_reset"`, as before.
+- **A draft in your map is not always on screen.** The next section shows how to see that.
+
+## Read what the user sees: `readFields`
+
+In 0.1.0 a select without a value showed its first option, and nothing told you that nobody chose it.
+
+```js
+// Before: the map has only what the user touched.
+const plan = drafts.get("plan") // undefined, while the screen shows "Basic"
+
+// After
+import { readFields } from "@phil8-li/open-genui-protocol"
+const fields = readFields(state, { drafts })
+// [{ id: "plan", label: "Plan", value: "basic", source: "default" },
+//  { id: "city", label: "City", value: "oslo", source: "default", held: "Reykjavik" }]
+```
+
+`source` is `"draft"` (the user), `"server"` (the item's `value`), `"default"` (the first enabled option, nobody chose it) or `"none"`. `held` is a value of the user that the control does not show.
+Pass the same `draftKey`, `offList` and `emptySelect` that you give `renderKeyed`. Then `readFields`, `renderText` and the DOM agree. Without a `drafts` map, `readFields` cannot know what the user typed.
+
+Use it before you submit a form. If a field has `held`, ask the user.
+
+## Know when a value waits: `onDraftNotice`
+
+```js
+renderKeyed(root, state, {
+  drafts,
+  onDraftNotice: ({ kind, nodeId, value, shown }) => {
+    if (kind === "held") showHint(nodeId, `"${value}" is not available now. Shown: ${shown ?? "nothing"}`)
+    if (kind === "restored") hideHint(nodeId)
+  },
+})
+```
+
+- `held`: the control shows something else now. `restored`: the value is back. `off_list`: see the next section.
+- You get one notice for each change, after the DOM is up to date. If the handler throws, the DOM is complete, you still get the other notices, and `renderKeyed` throws the first error.
+- A newer choice of the user, or a value that you set in the map, replaces the value that waits.
+- At most 1,000 values wait for one map. The oldest goes first.
+- If a chosen option leaves, its draft leaves your map. `drafts.clear()` does not reach it. To forget it, use `createDraftScope().clear(surfaceId)` or a new map.
+
+## Keep the value on screen: `offList: "show"`
+
+```js
+renderKeyed(root, state, { drafts, offList: "show" }) // the default is "hold"
+```
+
+The user's value stays selected in one more last option, `<option data-off-list>`, and its draft stays in your map. The notice is `off_list`. The option goes away when the user chooses another one.
+Validate the value on your service: it is not in the producer's list. Pass `offList` to `renderText` and `readFields` too.
+
+## Show that nothing is chosen: `emptySelect: "placeholder"`
+
+```js
+renderKeyed(root, state, { drafts, emptySelect: "placeholder" }) // the default is "first"
+```
+
+A select without a draft and without a valid server value shows its `placeholder`, or an empty line, in a disabled and hidden `<option data-placeholder>`. `readFields` gives `value: undefined`. An option with the value `""` still
+counts as a choice.
+
+## Name each run of a surface: `epoch`
+
+In 0.1.0 a late copy of the first event could set a surface back to its start after a gap or a failure. Nothing on the wire told a copy from a real restart. Now the producer can name a run:
+
+```js
+// Before
+{ type: "surface.started", data: { surfaceId: "job", revision: 0, root } }
+// After: any new id for each run, and the same id on every event of the run
+{ type: "surface.started", data: { surfaceId: "job", epoch: "run-7", revision: 0, root } }
+{ type: "surface.updated", data: { surfaceId: "job", epoch: "run-7", baseRevision: 0, nextRevision: 1, patch } }
+```
+
+`epoch` follows the rules of an id: 1 to 128 letters, digits, `_`, `-` and `:`. `State` gets `epoch` when the event had one.
+
+**Upgrade every consumer before a producer sends `epoch`.** Version 0.1.0 refuses an event with an unknown key. A compact frame with an epoch starts with `2`, and 0.1.0 refuses it. Without an epoch the frame is version 1, byte for byte.
+
+What `conflictPolicy: "resync"` does with a `surface.started` for a surface that it already has:
+
+| Epochs | Revision of the start | Result |
+| --- | --- | --- |
+| The same | Above the current one. Equal is enough after a gap or a failure | Snapshot, `resynced` |
+| The same | Otherwise | `dropped`, `stale_revision` |
+| The start has a new one, or the surface had none | Any | New run, `resynced`. The old epoch retires |
+| The start has a retired one, or none while the surface has one | Any | `dropped`, `stale_revision` |
+| None on both sides | Above the current one, or any after a gap or a failure | Snapshot, `resynced` |
+
+- An update or a terminal event of a retired epoch is dropped. One of an unknown epoch opens a gap and waits for its start.
+- An event without an epoch does not belong to a run that has one. If it is not older than the surface, it opens a gap, so a producer that forgets the field is visible.
+- `apply`, `"strict"` and `"drop-stale"` do not change runs. An update of another epoch, or one without an epoch for a surface that has one, throws `stale_revision`. `"drop-stale"` drops only old events of the same run.
+- An epoch has no order. A run that this consumer never saw cannot be known as old.
+- `checkpoint.retiredEpochs` holds the last 16 names. Store it with the rest of the checkpoint.
+
+**If the producer cannot send an epoch** and never sets a surface back, refuse such starts:
+
+```js
+replay(events, { conflictPolicy: "resync", allowRevisionReset: false }) // the default is true
+```
+
+## Swapped, lost and doubled events
+
+```js
+const { final, checkpoint } = replay(events, { conflictPolicy: "resync" })
+if (checkpoint.resyncRequired) requestSnapshot(final.id, final.revision)
+```
+
+An event that arrives too early waits. When the missing one arrives, all of them apply in order. The event that closes the gap reports `resynced` with `revision_gap`, and the ones that waited report `applied` with their own `eventIndex`.
+
+- For each surface, 64 events or 4 MiB can wait. An event that does not fit is `dropped` with the category `event_too_large`, and `resyncRequired` stays true until its revision has passed.
+- A snapshot drops waiting events that it already contains, and those of other runs. It applies the rest. A `surface.failed` that waits at the revision of the snapshot is dropped too: the snapshot recovers from it.
+- If a waiting event cannot apply, the surface stays at the last good revision. Then only a snapshot helps.
+- Events wait only inside one `replay` call. A gap that you carry over with `checkpoint` needs a snapshot, as before.
+- An event that cannot be parsed, or is over `maxBytes`, opens a barrier that only a snapshot ends, as before. This also holds while a gap is open: the late event does not close it then. The same is true for a `surface.started` that cannot apply.
+- Behind such a barrier, events with an epoch wait for the snapshot. Without an epoch they are dropped, as before, unless a gap was open first. The producer may go on from the snapshot with other content, and nothing on the wire tells.
+
+## One stream, several surfaces: `replaySurfaces`
+
+```js
+// Before: `replay` threw, or stopped at the first event of the second surface.
+// After
+import { replaySurfaces } from "@phil8-li/open-genui-protocol"
+let surfaces = replaySurfaces(firstPart, { conflictPolicy: "resync" })
+surfaces = replaySurfaces(nextPart, { conflictPolicy: "resync", resume: surfaces })
+for (const { final } of surfaces.values()) renderKeyed(rootFor(final.id), final, { drafts: draftsFor(final.id) })
+```
+
+Each surface has its own `ReplayResult`, with the snapshots of this call. A surface without a start has no entry; `onConflict` names it. An event that cannot be parsed belongs to no surface: `"strict"` throws, and the other policies
+report it with `surfaceId: null` and go on.
+
+## Try an action again after a failed send
+
+`actionKeys` claims a button before `onSelect` runs, and there is no release in the option itself. Your set is the only state, so remove the entry and render again:
+
+```js
+const onSelect = async (buttonId) => {
+  try {
+    await send(surfaceId, buttonId)
+  } catch {
+    actionKeys.delete(JSON.stringify([surfaceId, buttonId]))
+    renderKeyed(root, state, options) // the button works again
+  }
+}
+```
+
+A failed request can still have reached your service. Give it an operation id, and remove duplicates there.
+
+## What this entry still cannot do
+
+These need another contract. The `./surface` entry has it.
+
+- Read a newer message in part. `apply` refuses an unknown component, property or operation.
+- Run a button while the surface streams, or update a surface after `surface.completed`.
+- Give an action an id, arguments, a result or a retry.
+- Nest nodes, or show a table, a chart, a checkbox or a progress bar.
+- Append to a text. Each update sends the whole text.
+
+## Go back
+
+Pin the version you had. Nothing in storage changes, except that a checkpoint can have `retiredEpochs` and a state can have `epoch`. Version 0.1.0 ignores both fields when you pass them to `replay`, but it
+drops `epoch` from the next state and refuses events that carry one. Let producers stop sending `epoch` first.
