@@ -618,7 +618,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
       const slot = slots.get(surfaceId), held = slot && nextHeld(slot)
       if (held) report(held.read, advance(held.read, held.read.event as OrderedEvent))
       else {
-        if (slot?.surface) dropOld(slot, slot.surface, slot.surface.epoch)
+        if (slot?.surface && slot.held.size) dropOld(slot, slot.surface, slot.surface.epoch)
         if (slot) watchGap(slot)
         return
       }

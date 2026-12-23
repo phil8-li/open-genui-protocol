@@ -617,7 +617,7 @@ export function createSurfaceSession(options = {}) {
             if (held)
                 report(held.read, advance(held.read, held.read.event));
             else {
-                if (slot?.surface)
+                if (slot?.surface && slot.held.size)
                     dropOld(slot, slot.surface, slot.surface.epoch);
                 if (slot)
                     watchGap(slot);
