@@ -45,7 +45,8 @@ export function readOutcome(value) {
 }
 export const corrects = (outcome, { status }) => OUTCOMES.indexOf(outcome.status) > OUTCOMES.indexOf(status);
 export const isSettled = ({ status }) => isOutcomeStatus(status);
-const placeKey = ({ surfaceId, epoch, nodeId }) => `${surfaceId} ${epoch ?? ""} ${nodeId}`;
+export const placeOf = (surfaceId, epoch, nodeId) => `${surfaceId} ${epoch ?? ""} ${nodeId}`;
+export const placeOfRecord = ({ surfaceId, epoch, nodeId }) => placeOf(surfaceId, epoch, nodeId);
 export class Ledger {
     entries = new Map();
     nodes = new Map();
@@ -54,22 +55,22 @@ export class Ledger {
     constructor(max) { this.max = max; }
     get(id) { return this.entries.get(id); }
     all() { return this.entries.values(); }
-    has(place) { return this.nodes.has(placeKey(place)); }
+    has(place) { return this.nodes.has(place); }
     last(place, test) {
         let found;
-        for (const id of this.nodes.get(placeKey(place)) ?? []) {
+        for (const id of this.nodes.get(place) ?? []) {
             const entry = this.entries.get(id);
             if (test(entry))
                 found = entry;
         }
         return found;
     }
-    answer(place) { return this.answers.get(placeKey(place)); }
+    answer(place) { return this.answers.get(place); }
     show(place, entry) {
         if (entry)
-            this.answers.set(placeKey(place), entry);
+            this.answers.set(place, entry);
         else
-            this.answers.delete(placeKey(place));
+            this.answers.delete(place);
     }
     makeRoom() {
         if (this.entries.size < this.max)
@@ -82,22 +83,22 @@ export class Ledger {
         return false;
     }
     add(entry) {
-        const { id } = entry.record, node = placeKey(entry.record), ids = this.nodes.get(node);
+        const { id } = entry.record, place = placeOfRecord(entry.record), ids = this.nodes.get(place);
         this.entries.set(id, entry);
         if (ids)
             ids.add(id);
         else
-            this.nodes.set(node, new Set([id]));
+            this.nodes.set(place, new Set([id]));
     }
     delete(entry) {
-        const { id } = entry.record, node = placeKey(entry.record), ids = this.nodes.get(node);
+        const { id } = entry.record, place = placeOfRecord(entry.record), ids = this.nodes.get(place);
         entry.cancelTimer?.();
         entry.controller?.abort();
-        if (this.answers.get(node) === entry)
-            this.answers.delete(node);
+        if (this.answers.get(place) === entry)
+            this.answers.delete(place);
         this.entries.delete(id);
         if (ids?.delete(id) && !ids.size)
-            this.nodes.delete(node);
+            this.nodes.delete(place);
     }
 }
 export function resolveArguments(args, data, read) {

@@ -28,8 +28,9 @@ export declare function readOutcome(value: unknown): ActionOutcome | undefined;
 /** Every result corrects a request without one. */
 export declare const corrects: (outcome: ActionOutcome, { status }: Pick<ActionRecord, "status">) => boolean;
 export declare const isSettled: ({ status }: ActionRecord) => boolean;
-/** A node in one run of its surface. */
-export type Place = Pick<ActionRecord, "surfaceId" | "epoch" | "nodeId">;
+/** Names a node in one run of its surface. No id has a space. */
+export declare const placeOf: (surfaceId: string, epoch: string | null, nodeId: string) => string;
+export declare const placeOfRecord: ({ surfaceId, epoch, nodeId }: ActionRecord) => string;
 export declare class Ledger {
     private readonly entries;
     /** Action ids of each place, oldest first. */
@@ -40,12 +41,12 @@ export declare class Ledger {
     constructor(max: number);
     get(id: string): LedgerEntry | undefined;
     all(): Iterable<LedgerEntry>;
-    has(place: Place): boolean;
+    has(place: string): boolean;
     /** The last entry of a node that matches. */
-    last(place: Place, test: (entry: LedgerEntry) => boolean): LedgerEntry | undefined;
-    answer(place: Place): LedgerEntry | undefined;
+    last(place: string, test: (entry: LedgerEntry) => boolean): LedgerEntry | undefined;
+    answer(place: string): LedgerEntry | undefined;
     /** From now on the node shows the answer of `entry`, or none. */
-    show(place: Place, entry?: LedgerEntry): void;
+    show(place: string, entry?: LedgerEntry): void;
     /** Makes room for one entry: the oldest settled one goes. False when every action is still open. */
     makeRoom(): LedgerEntry | boolean;
     add(entry: LedgerEntry): void;

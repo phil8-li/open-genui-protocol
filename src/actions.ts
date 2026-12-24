@@ -74,9 +74,9 @@ export function readOutcome(value: unknown): ActionOutcome | undefined {
 export const corrects = (outcome: ActionOutcome, { status }: Pick<ActionRecord, "status">): boolean => OUTCOMES.indexOf(outcome.status) > OUTCOMES.indexOf(status)
 export const isSettled = ({ status }: ActionRecord): boolean => isOutcomeStatus(status)
 
-/** A node in one run of its surface. */
-export type Place = Pick<ActionRecord, "surfaceId" | "epoch" | "nodeId">
-const placeKey = ({ surfaceId, epoch, nodeId }: Place): string => `${surfaceId} ${epoch ?? ""} ${nodeId}`
+/** Names a node in one run of its surface. No id has a space. */
+export const placeOf = (surfaceId: string, epoch: string | null, nodeId: string): string => `${surfaceId} ${epoch ?? ""} ${nodeId}`
+export const placeOfRecord = ({ surfaceId, epoch, nodeId }: ActionRecord): string => placeOf(surfaceId, epoch, nodeId)
 
 export class Ledger {
   private readonly entries = new Map<string, LedgerEntry>()
@@ -89,22 +89,22 @@ export class Ledger {
 
   get(id: string): LedgerEntry | undefined { return this.entries.get(id) }
   all(): Iterable<LedgerEntry> { return this.entries.values() }
-  has(place: Place): boolean { return this.nodes.has(placeKey(place)) }
+  has(place: string): boolean { return this.nodes.has(place) }
   /** The last entry of a node that matches. */
-  last(place: Place, test: (entry: LedgerEntry) => boolean): LedgerEntry | undefined {
+  last(place: string, test: (entry: LedgerEntry) => boolean): LedgerEntry | undefined {
     let found: LedgerEntry | undefined
-    for (const id of this.nodes.get(placeKey(place)) ?? []) {
+    for (const id of this.nodes.get(place) ?? []) {
       const entry = this.entries.get(id)!
       if (test(entry)) found = entry
     }
     return found
   }
 
-  answer(place: Place): LedgerEntry | undefined { return this.answers.get(placeKey(place)) }
+  answer(place: string): LedgerEntry | undefined { return this.answers.get(place) }
   /** From now on the node shows the answer of `entry`, or none. */
-  show(place: Place, entry?: LedgerEntry): void {
-    if (entry) this.answers.set(placeKey(place), entry)
-    else this.answers.delete(placeKey(place))
+  show(place: string, entry?: LedgerEntry): void {
+    if (entry) this.answers.set(place, entry)
+    else this.answers.delete(place)
   }
 
   /** Makes room for one entry: the oldest settled one goes. False when every action is still open. */
@@ -118,20 +118,20 @@ export class Ledger {
   }
 
   add(entry: LedgerEntry): void {
-    const { id } = entry.record, node = placeKey(entry.record), ids = this.nodes.get(node)
+    const { id } = entry.record, place = placeOfRecord(entry.record), ids = this.nodes.get(place)
     this.entries.set(id, entry)
     if (ids) ids.add(id)
-    else this.nodes.set(node, new Set([id]))
+    else this.nodes.set(place, new Set([id]))
   }
 
   /** Stops the timer, tells the handler to stop, and forgets the entry. */
   delete(entry: LedgerEntry): void {
-    const { id } = entry.record, node = placeKey(entry.record), ids = this.nodes.get(node)
+    const { id } = entry.record, place = placeOfRecord(entry.record), ids = this.nodes.get(place)
     entry.cancelTimer?.()
     entry.controller?.abort()
-    if (this.answers.get(node) === entry) this.answers.delete(node)
+    if (this.answers.get(place) === entry) this.answers.delete(place)
     this.entries.delete(id)
-    if (ids?.delete(id) && !ids.size) this.nodes.delete(node)
+    if (ids?.delete(id) && !ids.size) this.nodes.delete(place)
   }
 }
 
