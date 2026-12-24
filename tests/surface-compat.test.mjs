@@ -351,7 +351,6 @@ test("a checkpoint of version 0.2.0 loads, and its newest answer is there", () =
   const later = open(undefined, {})
   later.session.restore(JSON.parse(JSON.stringify(cleared.checkpoint())))
   assert.equal(later.view.getNode("a").action.last, undefined)
-  for (const last of [1, "yes", null]) assert.equal(open(undefined, {}).session.restore({ ...saved, actions: [{ ...saved.actions[0], last }] }).code, "invalid_checkpoint")
 })
 
 test("version 0.2.0 and this one read each other's checkpoints", async (t) => {

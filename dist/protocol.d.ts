@@ -65,6 +65,9 @@ export declare function detach(raw: unknown, maxBytes: number, maxDepth: number)
 };
 /** Freezes parsed JSON and returns the length of its longest string. Text such as 1e999 becomes Infinity when parsed, so check numbers again. */
 export declare function seal(value: object, room: number): number;
+/** Each one corrects those before it. The service knows more than a broken connection, so its refusal corrects a failure. What it did
+ * counts more than what it refused: the same id can go out again after a refusal, also from another page. Nothing corrects a success. */
+export declare const OUTCOMES: readonly unknown[];
 export declare const isOutcomeStatus: (value: unknown) => value is ActionOutcome["status"];
 export declare function readEvent(raw: unknown, limits: ReadLimits): Reading;
 export declare const MAX_EVENT_BYTES: number;

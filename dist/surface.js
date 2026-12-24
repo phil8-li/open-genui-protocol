@@ -163,13 +163,14 @@ export function createSurfaceSession(options = {}) {
         const salted = secret && !wanted.repeat && wanted.key === undefined, extra = wanted.repeat ? randomBits() : salted ? salt ??= randomBits() : undefined;
         return { id: actionId(s.id, s.epoch, entry.id, wanted, args, extra, salted), args, missing, problems, sent, secret, blank };
     }
+    const placeOf = (s, nodeId) => ({ surfaceId: s.id, epoch: s.epoch, nodeId });
     function sentBefore(s, entry, wanted, prepared) {
-        if (!ledger.has(s.id, entry.id))
+        const place = placeOf(s, entry.id), same = ({ record }) => record.name === wanted.name;
+        if (!ledger.has(place))
             return undefined;
-        const same = ({ record }) => record.epoch === s.epoch && record.name === wanted.name;
         if (wanted.repeat)
-            return ledger.last(s.id, entry.id, same);
-        return ledger.get((prepared ?? prepare(s, entry, wanted)).id) ?? ledger.last(s.id, entry.id, (item) => item.opaque && isSecretId(item.record.id) && same(item));
+            return ledger.last(place, same);
+        return ledger.get((prepared ?? prepare(s, entry, wanted)).id) ?? ledger.last(place, (item) => item.opaque && isSecretId(item.record.id) && same(item));
     }
     function blocked(s, { props }, { name }) {
         if (props.disabled === true || !onAction || (allowed && !allowed.has(name)) || s.status === "failed")
@@ -180,9 +181,9 @@ export function createSurfaceSession(options = {}) {
         const wanted = intent(entry, look);
         if (!wanted)
             return undefined;
-        const record = sentBefore(s, entry, wanted)?.record, status = wanted.repeat && record?.status !== "failed" && record?.status !== "rejected" ? undefined : record?.status;
-        const state = status === "pending" || status === "unknown" ? status : status === "succeeded" ? "done" : blocked(s, look, wanted) ?? (status ? "failed" : "ready");
-        const last = ledger.last(s.id, entry.id, (item) => !!item.last && item.record.epoch === s.epoch)?.record;
+        const record = sentBefore(s, entry, wanted)?.record, last = ledger.answer(placeOf(s, entry.id))?.record, status = record?.status;
+        const failed = status === "failed" || status === "rejected";
+        const state = status && !failed && !wanted.repeat ? (status === "succeeded" ? "done" : status) : blocked(s, look, wanted) ?? (failed ? "failed" : "ready");
         return Object.freeze({ name: wanted.name, state, ...(record?.message ? { message: record.message } : {}),
             ...(last ? { last: Object.freeze({ id: last.id, status: last.status, ...(last.message ? { message: last.message } : {}) }) } : {}) });
     }
@@ -240,7 +241,7 @@ export function createSurfaceSession(options = {}) {
     function absorb(s, commit, patch) {
         const updated = [];
         for (const nodeId of commit.removed)
-            ledger.mark({ surfaceId: s.id, epoch: s.epoch, nodeId });
+            ledger.show(placeOf(s, nodeId));
         if (s.inputs.size) {
             for (const entry of commit.updated)
                 syncInput(s, entry);
@@ -386,7 +387,7 @@ export function createSurfaceSession(options = {}) {
         item.record = Object.freeze({ ...record, args, attempt, status: "pending" });
         item.sent = sent;
         item.opaque = false;
-        ledger.mark(record);
+        ledger.show(record);
         const earlier = item.controller, controller = item.controller = new AbortController(), { id } = record;
         item.cancelTimer = schedule(() => {
             if (item.record.status !== "pending" || item.record.attempt !== attempt)
@@ -407,8 +408,7 @@ export function createSurfaceSession(options = {}) {
             };
             const finished = (value) => {
                 const outcome = readOutcome(value);
-                const counts = item.record.attempt === attempt || outcome?.status === "succeeded" || (outcome?.status === "rejected" && item.record.status !== "pending");
-                if (outcome && counts && ledger.get(id) === item)
+                if (outcome && ledger.get(id) === item && (item.record.attempt === attempt || outcome.status !== "failed"))
                     settle(item, outcome);
             };
             try {
@@ -426,11 +426,11 @@ export function createSurfaceSession(options = {}) {
     }
     function settle(item, outcome) {
         const { message: _message, ...record } = item.record;
-        if (!corrects(outcome, item.record))
+        if (!corrects(outcome, record))
             return false;
         item.cancelTimer?.();
         item.record = Object.freeze({ ...record, ...outcome });
-        ledger.mark(record, item);
+        ledger.show(record, item);
         const s = slots.get(record.surfaceId)?.surface;
         if (outcome.status === "succeeded" && s)
             for (const [key, value] of item.sent ?? sentValues(s, item.record)) {
@@ -881,7 +881,7 @@ export function createSurfaceSession(options = {}) {
                     }) });
             }
         return { format: "open-genui-checkpoint", version: 1, surfaces,
-            actions: Array.from(ledger.all(), ({ record, secret, last = false }) => ({ ...record, ...(secret || !inputs ? { args: null } : {}), last })) };
+            actions: Array.from(ledger.all(), (item) => ({ ...item.record, args: item.secret || !inputs ? null : item.record.args, last: ledger.answer(item.record) === item })) };
     }
     function restore(raw) {
         const refused = (code, message) => {
@@ -920,7 +920,7 @@ export function createSurfaceSession(options = {}) {
             return refused("invalid_checkpoint", `The checkpoint has more than ${limits.maxActions} actions without a result.`);
         together(() => {
             const gone = [];
-            for (const item of actions)
+            for (const { last, ...item } of actions)
                 if (!ledger.get(item.record.id)) {
                     const room = ledger.makeRoom();
                     if (typeof room === "object")
@@ -928,8 +928,8 @@ export function createSurfaceSession(options = {}) {
                     if (!room)
                         continue;
                     ledger.add(item);
-                    if (item.last !== false)
-                        ledger.mark(item.record, isSettled(item.record) ? item : undefined);
+                    if (last !== false)
+                        ledger.show(item.record, isSettled(item.record) ? item : undefined);
                 }
             trace({ kind: "restore", outcome: "restored", surfaceId: null, ids: made.slice(0, 100).map(({ id }) => id) });
             for (const s of made)
@@ -986,7 +986,7 @@ export function createSurfaceSession(options = {}) {
     function readAction(saved) {
         const good = isRecord(saved) && isNodeId(saved.id) && isNodeId(saved.surfaceId) && (saved.epoch === null || isNodeId(saved.epoch)) && isNodeId(saved.nodeId) &&
             typeof saved.name === "string" && (saved.args === null || isRecord(saved.args)) && isWhole(saved.revision) && isWhole(saved.attempt) && saved.attempt > 0 &&
-            typeof saved.createdAt === "number" && (saved.last === undefined || typeof saved.last === "boolean") && (saved.message === undefined || isMessage(saved.message)) &&
+            typeof saved.createdAt === "number" && (saved.message === undefined || isMessage(saved.message)) &&
             (saved.status === "pending" || saved.status === "unknown" || !!readOutcome({ status: saved.status }));
         if (!good)
             return fail("invalid_event", "The checkpoint has a bad action.");

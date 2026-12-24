@@ -1,6 +1,6 @@
 // The ledger of one session: what was sent, under which id, and how it ended.
 import { isBinding, isInputRef } from "./live-tree.ts"
-import { isOutcomeStatus, isRecord, lookup, put } from "./protocol.ts"
+import { isOutcomeStatus, isRecord, lookup, OUTCOMES, put } from "./protocol.ts"
 import type { ActionOutcome, ActionRecord, InputValue, Json, JsonObject } from "./surface-types.ts"
 
 /** The `action` property of a node, or the node id for a protocol 1 button. */
@@ -14,8 +14,6 @@ export type LedgerEntry = {
   secret: boolean
   /** The arguments are gone: the checkpoint did not hold them. */
   opaque: boolean
-  /** The view of its node shows this answer. At most one for a node in an epoch. */
-  last?: boolean | undefined
   controller?: AbortController
   cancelTimer?: () => void
 }
@@ -72,38 +70,41 @@ export function readOutcome(value: unknown): ActionOutcome | undefined {
   return typeof message === "string" && message ? { status, message: message.slice(0, 4096) } : { status }
 }
 
-const RANK: Readonly<Record<string, number>> = { failed: 1, rejected: 2, succeeded: 3 }
-/** The service knows more than a broken connection, so its refusal corrects a failure. What it did counts more than what it refused:
- * the same id can go out again after a refusal, also from another page. Nothing corrects a success. */
-export const corrects = (outcome: ActionOutcome, { status }: ActionRecord): boolean => RANK[outcome.status] > (RANK[status] ?? 0)
-export const isSettled = ({ status }: ActionRecord): boolean => status === "succeeded" || status === "failed" || status === "rejected"
+/** Every result corrects a request without one. */
+export const corrects = (outcome: ActionOutcome, { status }: Pick<ActionRecord, "status">): boolean => OUTCOMES.indexOf(outcome.status) > OUTCOMES.indexOf(status)
+export const isSettled = ({ status }: ActionRecord): boolean => isOutcomeStatus(status)
+
+/** A node in one run of its surface. */
+export type Place = Pick<ActionRecord, "surfaceId" | "epoch" | "nodeId">
+const placeKey = ({ surfaceId, epoch, nodeId }: Place): string => `${surfaceId} ${epoch ?? ""} ${nodeId}`
 
 export class Ledger {
   private readonly entries = new Map<string, LedgerEntry>()
-  /** Action ids of each node, oldest first. */
+  /** Action ids of each place, oldest first. */
   private readonly nodes = new Map<string, Set<string>>()
+  /** The request whose answer a node shows: the one that ended last. */
+  private readonly answers = new Map<string, LedgerEntry>()
   private readonly max: number
   constructor(max: number) { this.max = max }
 
   get(id: string): LedgerEntry | undefined { return this.entries.get(id) }
   all(): Iterable<LedgerEntry> { return this.entries.values() }
-  has(surfaceId: string, nodeId: string): boolean { return this.nodes.has(`${surfaceId} ${nodeId}`) }
+  has(place: Place): boolean { return this.nodes.has(placeKey(place)) }
   /** The last entry of a node that matches. */
-  last(surfaceId: string, nodeId: string, test: (entry: LedgerEntry) => boolean): LedgerEntry | undefined {
+  last(place: Place, test: (entry: LedgerEntry) => boolean): LedgerEntry | undefined {
     let found: LedgerEntry | undefined
-    for (const id of this.nodes.get(`${surfaceId} ${nodeId}`) ?? []) {
+    for (const id of this.nodes.get(placeKey(place)) ?? []) {
       const entry = this.entries.get(id)!
       if (test(entry)) found = entry
     }
     return found
   }
 
+  answer(place: Place): LedgerEntry | undefined { return this.answers.get(placeKey(place)) }
   /** From now on the node shows the answer of `entry`, or none. */
-  mark({ surfaceId, epoch, nodeId }: Pick<ActionRecord, "surfaceId" | "epoch" | "nodeId">, entry?: LedgerEntry): void {
-    for (const id of this.nodes.get(`${surfaceId} ${nodeId}`) ?? []) {
-      const item = this.entries.get(id)!
-      if (item.record.epoch === epoch) item.last = item === entry
-    }
+  show(place: Place, entry?: LedgerEntry): void {
+    if (entry) this.answers.set(placeKey(place), entry)
+    else this.answers.delete(placeKey(place))
   }
 
   /** Makes room for one entry: the oldest settled one goes. False when every action is still open. */
@@ -117,7 +118,7 @@ export class Ledger {
   }
 
   add(entry: LedgerEntry): void {
-    const { id, surfaceId, nodeId } = entry.record, node = `${surfaceId} ${nodeId}`, ids = this.nodes.get(node)
+    const { id } = entry.record, node = placeKey(entry.record), ids = this.nodes.get(node)
     this.entries.set(id, entry)
     if (ids) ids.add(id)
     else this.nodes.set(node, new Set([id]))
@@ -125,9 +126,10 @@ export class Ledger {
 
   /** Stops the timer, tells the handler to stop, and forgets the entry. */
   delete(entry: LedgerEntry): void {
-    const { id, surfaceId, nodeId } = entry.record, node = `${surfaceId} ${nodeId}`, ids = this.nodes.get(node)
+    const { id } = entry.record, node = placeKey(entry.record), ids = this.nodes.get(node)
     entry.cancelTimer?.()
     entry.controller?.abort()
+    if (this.answers.get(node) === entry) this.answers.delete(node)
     this.entries.delete(id)
     if (ids?.delete(id) && !ids.size) this.nodes.delete(node)
   }

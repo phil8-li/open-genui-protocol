@@ -430,20 +430,23 @@ test("two pages and one id: both end with the answer of the service", () => {
   assert.deepEqual([service("rejected"), service("failed"), states()], [["stale", "stale"], ["stale", "stale"], ["done", "done"]])
 })
 
-test("a refusal of an earlier attempt counts when no attempt runs", async () => {
+test("a refusal of an earlier attempt counts like its success, a broken connection does not", async () => {
   const answers = [], { view, session, clock } = open([pay()], { actionTimeoutMs: 10, onAction: () => new Promise((resolve) => { answers.push(resolve) }) }, data)
   const { id } = view.act("pay").action, settled = async () => { await null; await null }
   clock.advance(10)
   session.retryAction(id)
-  answers[0]({ status: "rejected", message: "No" })
+  answers[0]({ status: "failed", message: "Offline" })
   await settled()
   assert.equal(state(view), "pending")
   clock.advance(10)
   session.retryAction(id)
-  clock.advance(10)
   answers[1]({ status: "rejected", message: "Refused" })
   await settled()
-  assert.deepEqual([state(view), last(view).message], ["failed", "Refused"])
+  assert.deepEqual([state(view), last(view).message, clock.pending()], ["failed", "Refused", 0])
+  // The attempt that still ran was the one that the service did after all.
+  answers[2]({ status: "succeeded" })
+  await settled()
+  assert.equal(state(view), "done")
 })
 
 test("random answers, offers, runs, removals and reloads on two pages: every button shows what a simple list says", () => {

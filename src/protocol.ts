@@ -283,8 +283,10 @@ function boundedText(value: string, at: string, skipped: string[]): string {
   return value.slice(0, (value.charCodeAt(MAX_MESSAGE - 1) & 0xfc00) === 0xd800 ? MAX_MESSAGE - 1 : MAX_MESSAGE)
 }
 
-export const isOutcomeStatus = (value: unknown): value is ActionOutcome["status"] =>
-  value === "succeeded" || value === "failed" || value === "rejected"
+/** Each one corrects those before it. The service knows more than a broken connection, so its refusal corrects a failure. What it did
+ * counts more than what it refused: the same id can go out again after a refusal, also from another page. Nothing corrects a success. */
+export const OUTCOMES: readonly unknown[] = ["failed", "rejected", "succeeded"]
+export const isOutcomeStatus = (value: unknown): value is ActionOutcome["status"] => OUTCOMES.includes(value)
 
 export function readEvent(raw: unknown, limits: ReadLimits): Reading {
   let surfaceId: string | null = null, epoch: string | null = null, base: number | undefined

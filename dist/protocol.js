@@ -301,7 +301,8 @@ function boundedText(value, at, skipped) {
     skip(skipped, at);
     return value.slice(0, (value.charCodeAt(MAX_MESSAGE - 1) & 0xfc00) === 0xd800 ? MAX_MESSAGE - 1 : MAX_MESSAGE);
 }
-export const isOutcomeStatus = (value) => value === "succeeded" || value === "failed" || value === "rejected";
+export const OUTCOMES = ["failed", "rejected", "succeeded"];
+export const isOutcomeStatus = (value) => OUTCOMES.includes(value);
 export function readEvent(raw, limits) {
     let surfaceId = null, epoch = null, base;
     try {
