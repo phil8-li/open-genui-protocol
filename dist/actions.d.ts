@@ -25,18 +25,27 @@ export declare const isSecretId: (id: string) => boolean;
 /** The same intent has the same id in every session. `salt` makes an id that nobody can predict or guess back. */
 export declare function actionId(surfaceId: string, epoch: string | null, nodeId: string, { name, key }: Intent, args: JsonObject, salt?: string, secret?: boolean): string;
 export declare function readOutcome(value: unknown): ActionOutcome | undefined;
+/** Every result corrects a request without one. */
+export declare const corrects: (outcome: ActionOutcome, { status }: Pick<ActionRecord, "status">) => boolean;
 export declare const isSettled: ({ status }: ActionRecord) => boolean;
+/** Names a node in one run of its surface. No id has a space. */
+export declare const placeOf: (surfaceId: string, epoch: string | null, nodeId: string) => string;
+export declare const placeOfRecord: ({ surfaceId, epoch, nodeId }: ActionRecord) => string;
 export declare class Ledger {
     private readonly entries;
-    /** Action ids of each node, oldest first. */
+    /** Action ids of each place, oldest first. */
     private readonly nodes;
+    /** The request whose answer a node shows: the one that ended last. */
+    readonly answers: Map<string, LedgerEntry>;
     private readonly max;
     constructor(max: number);
     get(id: string): LedgerEntry | undefined;
     all(): Iterable<LedgerEntry>;
-    has(surfaceId: string, nodeId: string): boolean;
+    has(place: string): boolean;
     /** The last entry of a node that matches. */
-    last(surfaceId: string, nodeId: string, test: (entry: LedgerEntry) => boolean): LedgerEntry | undefined;
+    last(place: string, test: (entry: LedgerEntry) => boolean): LedgerEntry | undefined;
+    /** From now on the node shows the answer of `entry`, or none. */
+    show(place: string, entry?: LedgerEntry): void;
     /** Makes room for one entry: the oldest settled one goes. False when every action is still open. */
     makeRoom(): LedgerEntry | boolean;
     add(entry: LedgerEntry): void;

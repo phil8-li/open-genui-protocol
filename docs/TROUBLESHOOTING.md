@@ -21,6 +21,8 @@ for (const entry of inspector.entries()) console.log(entry.kind, entry.outcome, 
 | A button does nothing and `action.state` is `waiting` | The producer is not done | Send `surface.completed`, or set `liveAction: true` on the button. |
 | A button is off | It is disabled, the surface failed, `onAction` is absent, or `allowActions` does not have the name | `view.act(id)` returns the code. |
 | A button works only once | The same intent runs once | For a new intent change an argument or the `key`. For a button that may repeat, send `repeat: true`. |
+| A button is `ready` again and nobody sees why the service refused | The offer changed, so the button offers a new action without a message | Show `action.message ?? action.last?.message`. `./dom` does it. |
+| A failed surface is announced twice in React | The page has its own message beside the alert of `Surface` | Pass `renderAlert={() => null}`, or draw the message there. |
 | An action stays `pending`, then becomes `unknown` | `onAction` returned nothing and no result came within `actionTimeoutMs` | Return the outcome, call `settleAction`, or send `surface.action`. |
 | The producer's new value does not show in a field | The user has a value there | This is the rule. Show `input.conflict`, and call `resolveConflict` or `clearInput`. |
 | The interface stops and `info().waiting` is `snapshot` | An event is lost | Pass `onSnapshotNeeded`, and let the producer answer with a `surface.started` of the present state. |

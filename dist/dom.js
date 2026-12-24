@@ -17,6 +17,7 @@ const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined)
 const fmt = (v) => (v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v));
 const problemText = (n) => { const p = n.input?.problem; return p ? PROBLEMS[p] ?? p : ""; };
 const valOf = (n, k) => (n.input ? n.input.value : n.props[k]);
+const answerText = (status, message) => message || (status === "failed" || status === "rejected" ? "Failed." : status === "unknown" ? "Outcome unknown." : "");
 const isOff = (n) => n.props.disabled === true || !n.input;
 const toNumberText = (v) => (/^[^.,]*,[^.,]*$/.test(v) && (1.5).toLocaleString().includes(",") ? v.replace(",", ".") : v);
 const detach = (n) => { n?.parentNode?.removeChild(n); };
@@ -172,6 +173,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
     }
     catch { } };
     const actNode = (nodeId) => {
+        instances.get(nodeId)?.inst.press?.();
         const result = curView()?.act(nodeId) ?? { ok: false, code: "disposed", message: "Surface closed." };
         if (!result.ok)
             for (const p of result.problems ?? [])
@@ -219,10 +221,26 @@ export function mountSurface(root, session, surfaceId, options = {}) {
         setText(el, text);
         return el;
     }
-    function syncError(host, parent, cur, n, id, before) {
-        const el = syncOpt(parent, cur, problemText(n), "p", { id, "data-part": "error" }, before);
-        setAttr(host, "aria-describedby", el ? id : null);
+    function syncError(host, parent, cur, n, id, answer, before = answer.el) {
+        const el = syncOpt(parent, cur, problemText(n), "p", { id, "data-part": "error" }, before), said = answer.sync(n);
+        setAttr(host, "aria-describedby", el && said ? `${id} ${said}` : el ? id : said);
         return el;
+    }
+    function makeAnswer(parent, id, tag = "p") {
+        const answer = {
+            el: null,
+            press() { answer.el ??= parent.appendChild(h(tag, { id, "data-part": "message", role: "status" })); },
+            sync({ action }) {
+                const state = action?.state, last = answerText(action?.last?.status, action?.last?.message);
+                const text = answerText(state, action?.message) || (last && (state === "pending" || state === "done") ? `Earlier request: ${last}` : last);
+                if (text || state === "pending")
+                    answer.press();
+                if (answer.el)
+                    setText(answer.el, text);
+                return text ? id : null;
+            },
+        };
+        return answer;
     }
     const addListen = (bucket, target, type, fn, opts) => {
         target.addEventListener(type, fn, opts);
@@ -406,17 +424,18 @@ export function mountSurface(root, session, surfaceId, options = {}) {
         let descEl = null, errEl = null, confWrap = null, confMsg = null;
         const confListen = [];
         let revealed = false, last;
+        const answer = makeAnswer(container, id("msg"));
         const inst = {
             sync(control, node, offList) {
                 const p = node.props, ids = [], user = node.input?.source === "user";
                 last = [control, node, offList];
                 if (user)
                     revealed = false;
-                descEl = syncOpt(container, descEl, str(p.description), "p", { id: id("desc"), "data-part": "description" }, errEl ?? confWrap);
+                descEl = syncOpt(container, descEl, str(p.description), "p", { id: id("desc"), "data-part": "description" }, errEl ?? confWrap ?? answer.el);
                 if (descEl)
                     ids.push(id("desc"));
                 const err = str(p.error) || (user || revealed || node.input?.problem !== "required" ? problemText(node) : "") || (offList ? PROBLEMS.not_an_option : "");
-                errEl = syncOpt(container, errEl, err, "p", { id: id("err"), "data-part": "error" }, confWrap);
+                errEl = syncOpt(container, errEl, err, "p", { id: id("err"), "data-part": "error" }, confWrap ?? answer.el);
                 if (errEl)
                     ids.push(id("err"));
                 const conflict = node.input?.conflict;
@@ -430,7 +449,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                             addListen(confListen, b, "click", () => curView()?.resolveConflict(nodeId, k));
                             confWrap.appendChild(b);
                         }
-                        container.appendChild(confWrap);
+                        container.insertBefore(confWrap, answer.el);
                     }
                     setText(confMsg, `Updated: ${fmt(conflict.value)}`);
                     ids.push(id("conflict"));
@@ -440,10 +459,14 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                     detach(confWrap);
                     confWrap = confMsg = null;
                 }
+                const said = answer.sync(node);
+                if (said)
+                    ids.push(said);
                 setAttrs(control, { "aria-invalid": err ? "true" : null, "aria-describedby": ids.length ? ids.join(" ") : null });
             },
             reveal() { revealed = true; if (last)
                 inst.sync(...last); },
+            press: answer.press,
             dispose: () => clearListen(confListen),
         };
         return inst;
@@ -528,7 +551,8 @@ export function mountSurface(root, session, surfaceId, options = {}) {
             case "button": {
                 const wrap = h("div"), btn = h("button", { type: "button" });
                 wrap.appendChild(btn);
-                let msgEl = null, state = "ready", propOff = false;
+                const answer = makeAnswer(wrap, id("msg"), "span");
+                let state = "ready", propOff = false;
                 const hardOff = () => propOff || state === "waiting" || state === "off" || state === "done";
                 const applyDisable = (focused) => {
                     const off = hardOff();
@@ -547,12 +571,10 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                     for (const e of [wrap, btn])
                         setAttrs(e, { "data-tone": tone, "data-action-state": state });
                     applyDisable(getActive(root, doc) === btn);
-                    const msg = av?.message || (state === "failed" ? "Failed." : state === "unknown" ? "Outcome unknown." : "");
-                    msgEl = syncOpt(wrap, msgEl, msg, "span", { id: id("msg"), "data-part": "message" });
-                    setAttr(btn, "aria-describedby", msgEl ? id("msg") : null);
+                    setAttr(btn, "aria-describedby", answer.sync(n));
                 };
                 update(node);
-                return { element: wrap, update };
+                return { element: wrap, update, press: answer.press };
             }
             case "field": {
                 const wrap = h("div"), ctrlId = id("control"), labelEl = h("label", { for: ctrlId });
@@ -701,7 +723,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                     desc.sync(el, n, offList);
                 };
                 update(node);
-                return { element: wrap, update, reveal: desc.reveal, dispose() { clearListen(ctrlListen); desc.dispose(); } };
+                return { element: wrap, update, reveal: desc.reveal, press: desc.press, dispose() { clearListen(ctrlListen); desc.dispose(); } };
             }
             case "checkbox": {
                 const wrap = h("div"), row = h("div", { "data-part": "row" }), cid = id("control");
@@ -724,7 +746,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                     desc.sync(inp, n, false);
                 };
                 update(node);
-                return { element: wrap, update, reveal: desc.reveal, dispose: desc.dispose };
+                return { element: wrap, update, reveal: desc.reveal, press: desc.press, dispose: desc.dispose };
             }
             case "disclosure": {
                 const wrap = h("div"), btn = h("button", { type: "button", id: id("toggle"), "aria-controls": id("panel") });
@@ -771,10 +793,11 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                 const capText = h("span");
                 caption.appendChild(capText);
                 let lastHKey = "", lastSel = "", wasOver = false, errEl = null;
+                const answer = makeAnswer(caption, id("msg"));
                 const update = (n) => {
                     const p = n.props, label = str(p.label), cols = readPairs(p.columns, "key", "label"), v = curView();
                     const over = overTable(cols.length, v ? v.getChildIds(node.id).length : 0);
-                    errEl = syncError(table, caption, errEl, n, id("err"));
+                    errEl = syncError(table, caption, errEl, n, id("err"), answer);
                     setAttr(table, "data-limit-exceeded", over ? "true" : null);
                     setBool(thead, "hidden", over);
                     setBool(tbody, "hidden", over);
@@ -814,7 +837,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                     }
                 };
                 update(node);
-                return { element: table, slot: tbody, update };
+                return { element: table, slot: tbody, update, press: answer.press };
             }
             case "row": {
                 const tr = h("tr"), radioListen = [];
@@ -895,6 +918,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                 const details = h("details", { "data-part": "data" }), sum = h("summary"), { table: tbl, caption: cap, headRow, tbody } = mkTable();
                 append(details, sum, tbl);
                 fig.appendChild(details);
+                const answer = makeAnswer(fig, id("msg"));
                 let curNode = node, lastKey = "", lastSel = "";
                 const syncSel = (sel) => {
                     lastSel = sel;
@@ -936,7 +960,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                     setText(sum, `Data table: ${lbl}`);
                     setText(cap, lbl);
                     summaryEl = syncOpt(fig, summaryEl, str(p.summary), "p", { "data-part": "summary" }, errEl ?? limitEl ?? svg);
-                    errEl = syncError(fig, fig, errEl, n, id("err"), limitEl ?? svg);
+                    errEl = syncError(fig, fig, errEl, n, id("err"), answer, limitEl ?? svg);
                     setAttr(fig, "data-kind", kind);
                     const rp = Array.isArray(p.points) ? p.points : [], rs = Array.isArray(p.series) ? p.series : [];
                     let count = rp.length, total = 0, over = rs.length > 64 || count > 2_000;
@@ -1040,7 +1064,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                         syncSel(sel);
                 };
                 update(node);
-                return { element: fig, update };
+                return { element: fig, update, press: answer.press };
             }
             case "asset": {
                 const wrap = h("div");

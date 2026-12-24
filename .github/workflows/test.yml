@@ -5,12 +5,16 @@ permissions:
 jobs:
   typescript:
     runs-on: ubuntu-latest
+    timeout-minutes: 6
     strategy:
       fail-fast: false
       matrix:
         node: [22, 24, 26]
     steps:
       - uses: actions/checkout@v4
+        with:
+          # One test loads version 0.2.0 from the history.
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
@@ -65,6 +69,7 @@ jobs:
 
   browser:
     runs-on: ubuntu-latest
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

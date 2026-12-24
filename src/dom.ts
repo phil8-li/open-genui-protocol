@@ -65,7 +65,8 @@ export type MountedSurface = {
 type MovableParent = HTMLElement & { moveBefore?(node: Node, child: Node | null): void }
 type ListenerEntry = [EventTarget, string, EventListener, boolean | AddEventListenerOptions | undefined]
 type SelRange = readonly [number, number, "forward" | "backward" | "none"]
-type BuiltInInstance = DomInstance & { syncRow?: () => void; reveal?: () => void }
+type BuiltInInstance = DomInstance & { syncRow?: () => void; reveal?: () => void; press?: () => void }
+type Answer = { el: HTMLElement | null; press(): void; sync(node: ViewNode): string | null }
 type ManagedNode = {
   id: string
   type: string
@@ -100,6 +101,7 @@ const num = (v: unknown): number | undefined => (typeof v === "number" && Number
 const fmt = (v: unknown): string => (v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v))
 const problemText = (n: ViewNode): string => { const p = n.input?.problem; return p ? PROBLEMS[p] ?? p : "" }
 const valOf = (n: ViewNode, k: string): unknown => (n.input ? n.input.value : n.props[k])
+const answerText = (status?: string, message?: string): string => message || (status === "failed" || status === "rejected" ? "Failed." : status === "unknown" ? "Outcome unknown." : "")
 /** Without an input the session takes no value here: a degraded node, for example. */
 const isOff = (n: ViewNode): boolean => n.props.disabled === true || !n.input
 /** Where a comma separates the decimals, one comma counts as the point. The field shows the point then, so nobody is misled. */
@@ -237,6 +239,7 @@ export function mountSurface(
   const curView = () => session.surface(surfaceId)
   const reportError = (err: unknown, nodeId: string) => { try { options.onError?.(err, nodeId) } catch { /* ignore */ } }
   const actNode = (nodeId: string): ActResult => {
+    instances.get(nodeId)?.inst.press?.()
     const result = curView()?.act(nodeId) ?? { ok: false, code: "disposed", message: "Surface closed." }
     if (!result.ok) for (const p of result.problems ?? []) instances.get(p.nodeId)?.inst.reveal?.()
     return result
@@ -279,10 +282,29 @@ export function mountSurface(
     return el
   }
 
-  function syncError(host: HTMLElement, parent: HTMLElement, cur: HTMLElement | null, n: ViewNode, id: string, before?: Node): HTMLElement | null {
-    const el = syncOpt(parent, cur, problemText(n), "p", { id, "data-part": "error" }, before)
-    setAttr(host, "aria-describedby", el ? id : null)
+  function syncError(host: HTMLElement, parent: HTMLElement, cur: HTMLElement | null, n: ViewNode, id: string, answer: Answer, before: Node | null = answer.el): HTMLElement | null {
+    const el = syncOpt(parent, cur, problemText(n), "p", { id, "data-part": "error" }, before), said = answer.sync(n)
+    setAttr(host, "aria-describedby", el && said ? `${id} ${said}` : el ? id : said)
     return el
+  }
+
+  /** The answer to the last request of a control, at the end of `parent`. A screen reader announces a text that comes into a status that is
+   * there already. So the status is there from the press on, and it stays. */
+  function makeAnswer(parent: HTMLElement, id: string, tag = "p"): Answer {
+    const answer: Answer = {
+      el: null,
+      press() { answer.el ??= parent.appendChild(h(tag, { id, "data-part": "message", role: "status" })) },
+      /** Returns the id of the text for the description of the control. */
+      sync({ action }) {
+        const state = action?.state, last = answerText(action?.last?.status, action?.last?.message)
+        // Beside a request that runs or is done, an older answer must say that it is older.
+        const text = answerText(state, action?.message) || (last && (state === "pending" || state === "done") ? `Earlier request: ${last}` : last)
+        if (text || state === "pending") answer.press()
+        if (answer.el) setText(answer.el, text)
+        return text ? id : null
+      },
+    }
+    return answer
   }
 
   const addListen = (bucket: ListenerEntry[], target: EventTarget, type: string, fn: EventListener, opts?: boolean | AddEventListenerOptions) => {
@@ -412,16 +434,17 @@ export function mountSurface(
     let descEl: HTMLElement | null = null, errEl: HTMLElement | null = null, confWrap: HTMLElement | null = null, confMsg: HTMLElement | null = null
     const confListen: ListenerEntry[] = []
     let revealed = false, last: [HTMLElement, ViewNode, boolean] | undefined
+    const answer = makeAnswer(container, id("msg"))
     const inst = {
       sync(control: HTMLElement, node: ViewNode, offList: boolean) {
         const p = node.props, ids: string[] = [], user = node.input?.source === "user"
         last = [control, node, offList]
         if (user) revealed = false
-        descEl = syncOpt(container, descEl, str(p.description), "p", { id: id("desc"), "data-part": "description" }, errEl ?? confWrap)
+        descEl = syncOpt(container, descEl, str(p.description), "p", { id: id("desc"), "data-part": "description" }, errEl ?? confWrap ?? answer.el)
         if (descEl) ids.push(id("desc"))
         // An empty required control is not wrong before the user changed it or tried to send it.
         const err = str(p.error) || (user || revealed || node.input?.problem !== "required" ? problemText(node) : "") || (offList ? PROBLEMS.not_an_option : "")
-        errEl = syncOpt(container, errEl, err, "p", { id: id("err"), "data-part": "error" }, confWrap)
+        errEl = syncOpt(container, errEl, err, "p", { id: id("err"), "data-part": "error" }, confWrap ?? answer.el)
         if (errEl) ids.push(id("err"))
         const conflict = node.input?.conflict
         if (conflict) {
@@ -433,14 +456,17 @@ export function mountSurface(
               addListen(confListen, b, "click", () => curView()?.resolveConflict(nodeId, k))
               confWrap.appendChild(b)
             }
-            container.appendChild(confWrap)
+            container.insertBefore(confWrap, answer.el)
           }
           setText(confMsg!, `Updated: ${fmt(conflict.value)}`)
           ids.push(id("conflict"))
         } else if (confWrap) { clearListen(confListen); detach(confWrap); confWrap = confMsg = null }
+        const said = answer.sync(node)
+        if (said) ids.push(said)
         setAttrs(control, { "aria-invalid": err ? "true" : null, "aria-describedby": ids.length ? ids.join(" ") : null })
       },
       reveal() { revealed = true; if (last) inst.sync(...last) },
+      press: answer.press,
       dispose: () => clearListen(confListen),
     }
     return inst
@@ -517,7 +543,8 @@ export function mountSurface(
       case "button": {
         const wrap = h("div"), btn = h("button", { type: "button" }) as HTMLButtonElement
         wrap.appendChild(btn)
-        let msgEl: HTMLElement | null = null, state: ActionView["state"] = "ready", propOff = false
+        const answer = makeAnswer(wrap, id("msg"), "span")
+        let state: ActionView["state"] = "ready", propOff = false
         const hardOff = () => propOff || state === "waiting" || state === "off" || state === "done"
         const applyDisable = (focused: boolean) => {
           const off = hardOff()
@@ -532,12 +559,10 @@ export function mountSurface(
           setText(btn, str(p.text))
           for (const e of [wrap, btn]) setAttrs(e, { "data-tone": tone, "data-action-state": state })
           applyDisable(getActive(root, doc) === btn)
-          const msg = av?.message || (state === "failed" ? "Failed." : state === "unknown" ? "Outcome unknown." : "")
-          msgEl = syncOpt(wrap, msgEl, msg, "span", { id: id("msg"), "data-part": "message" })
-          setAttr(btn, "aria-describedby", msgEl ? id("msg") : null)
+          setAttr(btn, "aria-describedby", answer.sync(n))
         }
         update(node)
-        return { element: wrap, update }
+        return { element: wrap, update, press: answer.press }
       }
 
       case "field": {
@@ -645,7 +670,7 @@ export function mountSurface(
           desc.sync(el, n, offList)
         }
         update(node)
-        return { element: wrap, update, reveal: desc.reveal, dispose() { clearListen(ctrlListen); desc.dispose() } }
+        return { element: wrap, update, reveal: desc.reveal, press: desc.press, dispose() { clearListen(ctrlListen); desc.dispose() } }
       }
 
       case "checkbox": {
@@ -663,7 +688,7 @@ export function mountSurface(
           desc.sync(inp, n, false)
         }
         update(node)
-        return { element: wrap, update, reveal: desc.reveal, dispose: desc.dispose }
+        return { element: wrap, update, reveal: desc.reveal, press: desc.press, dispose: desc.dispose }
       }
 
       case "disclosure": {
@@ -706,10 +731,11 @@ export function mountSurface(
         const capText = h("span")
         caption.appendChild(capText)
         let lastHKey = "", lastSel = "", wasOver = false, errEl: HTMLElement | null = null
+        const answer = makeAnswer(caption, id("msg"))
         const update = (n: ViewNode) => {
           const p = n.props, label = str(p.label), cols = readPairs<TableCol>(p.columns, "key", "label"), v = curView()
           const over = overTable(cols.length, v ? v.getChildIds(node.id).length : 0)
-          errEl = syncError(table, caption, errEl, n, id("err"))
+          errEl = syncError(table, caption, errEl, n, id("err"), answer)
           setAttr(table, "data-limit-exceeded", over ? "true" : null); setBool(thead, "hidden", over); setBool(tbody, "hidden", over)
           if (over) {
             overTables.add(node.id)
@@ -732,7 +758,7 @@ export function mountSurface(
           if ((hChanged || sel !== lastSel) && v) { lastSel = sel; for (const cid of v.getChildIds(node.id)) instances.get(cid)?.inst.syncRow?.() }
         }
         update(node)
-        return { element: table, slot: tbody, update }
+        return { element: table, slot: tbody, update, press: answer.press }
       }
 
       case "row": {
@@ -793,6 +819,7 @@ export function mountSurface(
         const svg = addSvg(fig, "svg", { "aria-hidden": "true", viewBox: "0 0 400 180", "data-part": "drawing" }) as HTMLElement
         const details = h("details", { "data-part": "data" }), sum = h("summary"), { table: tbl, caption: cap, headRow, tbody } = mkTable()
         append(details, sum, tbl); fig.appendChild(details)
+        const answer = makeAnswer(fig, id("msg"))
         let curNode = node, lastKey = "", lastSel = ""
 
         const syncSel = (sel: string) => {
@@ -823,7 +850,7 @@ export function mountSurface(
           curNode = n; const p = n.props, lbl = str(p.label), kind = str(p.kind, "bar")
           setText(titleEl, lbl); setText(sum, `Data table: ${lbl}`); setText(cap, lbl)
           summaryEl = syncOpt(fig, summaryEl, str(p.summary), "p", { "data-part": "summary" }, errEl ?? limitEl ?? svg)
-          errEl = syncError(fig, fig, errEl, n, id("err"), limitEl ?? svg)
+          errEl = syncError(fig, fig, errEl, n, id("err"), answer, limitEl ?? svg)
           setAttr(fig, "data-kind", kind)
 
           const rp = Array.isArray(p.points) ? p.points : [], rs = Array.isArray(p.series) ? p.series : []
@@ -901,7 +928,7 @@ export function mountSurface(
           if (sel !== lastSel) syncSel(sel)
         }
         update(node)
-        return { element: fig, update }
+        return { element: fig, update, press: answer.press }
       }
 
       case "asset": {

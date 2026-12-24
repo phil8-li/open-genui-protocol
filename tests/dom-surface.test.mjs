@@ -960,6 +960,79 @@ test("React shows a known component that the host does not draw, a failure, and 
   assert.ok(!draw("s", { fallback: () => null }).includes("This cannot be undone"))
   session.receive({ type: "surface.failed", data: { surfaceId: "s", revision: 0, error: { code: "http.503", message: "The service is down." } } })
   assert.match(draw("s"), /<p role="alert" data-surface-alert="true">http\.503: The service is down\.<\/p>$/)
+  // A page with its own message leaves the alert out, or draws it.
+  assert.equal(draw("s", { renderAlert: () => null }), html)
+  assert.equal(draw("s", { renderAlert: ({ error }) => createElement("em", null, error.code) }), `${html}<em>http.503</em>`)
   session.receive({ v: 2, type: "surface.started", data: { surfaceId: "m", revision: 0, root: { requires: ["map"], children: [{ id: "x", type: "text", text: "Hidden" }] } } })
   assert.equal(draw("m"), '<p data-surface-fallback="true">Unsupported surface requirements.</p>')
+})
+
+test("a button shows the answer to its last request in one status element that is there before the answer", () => {
+  const pay = { id: "pay", type: "button", text: "Pay", liveAction: true, action: { name: "pay", args: { total: { $bind: "/total" } } } }
+  for (const answerFirst of [true, false]) {
+    const { root } = enhanceSyntheticDom(), session = createSurfaceSession({ onAction() {} })
+    session.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { data: { total: 0 }, children: [pay] } } })
+    const mounted = mountSurface(root, session, "s"), view = session.surface("s"), btn = findDeep(mounted.element("pay"), (e) => e.tagName === "BUTTON")
+    const status = () => findDeep(mounted.element("pay"), (e) => e.getAttribute("data-part") === "message"), seen = () => [status().textContent, btn.getAttribute("aria-describedby"), btn.getAttribute("data-action-state")]
+    let revision = 0
+    const offer = (value) => session.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: revision, nextRevision: ++revision, patch: [{ op: "data", path: "/total", value }] } })
+    assert.equal(status(), null)
+    btn.dispatchEvent("click")
+    const el = status(), { id } = session.actions()[0], described = el.id || el.getAttribute("id")
+    assert.deepEqual([el.getAttribute("role"), ...seen()], ["status", "", null, "pending"])
+    if (!answerFirst) offer(1)
+    session.settleAction(id, { status: "rejected", message: "The price changed." })
+    if (answerFirst) offer(1)
+    assert.deepEqual([status() === el, ...seen()], [true, "The price changed.", described, "ready"])
+    // A new press takes it away. A late answer to the first request says that it is an older one.
+    btn.dispatchEvent("click")
+    assert.deepEqual([status() === el, ...seen()], [true, "", null, "pending"])
+    session.settleAction(id, { status: "succeeded", message: "Paid" })
+    assert.deepEqual(seen(), ["Earlier request: Paid", described, "pending"])
+    session.settleAction(session.actions()[1].id, { status: "rejected" })
+    assert.deepEqual(seen(), ["Failed.", described, "failed"])
+    offer(2)
+    assert.deepEqual([status() === el, ...seen()], [true, "Failed.", described, "ready"])
+    mounted.dispose()
+  }
+})
+
+test("every control with an action shows its answer in a status element that is there from the press on, also when it may repeat", () => {
+  const action = { name: "go", repeat: true }, control = (tag) => (el) => findDeep(el, (e) => e.tagName === tag), radio = (el) => findDeep(el, (e) => e.getAttribute("type") === "radio")
+  const points = { points: ["Mon"], series: [{ name: "p95", values: [12] }] }, choose = (el) => { const input = radio(el); input.checked = true; return input }
+  const cases = [
+    [{ type: "button", text: "Add" }, (el) => control("BUTTON")(el).dispatchEvent("click"), control("BUTTON")],
+    [{ type: "field", label: "Note", description: "Short", error: "Check it" }, (el) => { const input = control("INPUT")(el); input.value += "a"; input.dispatchEvent("input"); input.dispatchEvent("change") }, control("INPUT")],
+    [{ type: "field", label: "Plan", options: [{ value: "a", label: "A" }] }, (el) => { const input = control("SELECT")(el); input.value = "a"; input.dispatchEvent("change") }, control("SELECT")],
+    [{ type: "checkbox", label: "Agree" }, (el) => { const input = control("INPUT")(el); input.checked = !input.checked; input.dispatchEvent("change") }, control("INPUT")],
+    [{ type: "table", label: "Rooms", selectable: true, columns: [{ key: "n", label: "N" }], children: [{ id: "r", type: "row", cells: { n: 1 } }] }, (el) => choose(el).dispatchEvent("change"), (el) => el],
+    [{ type: "chart", label: "Latency", ...points }, (el) => { const input = choose(el); findDeep(el, (e) => e.tagName === "TBODY").dispatchEvent("change", { target: input }) }, (el) => el],
+  ]
+  for (const [node, press, owner] of cases) for (const atOnce of [false, true]) {
+    const name = `${node.type}${node.options ? " with options" : ""}, ${atOnce ? "at once" : "later"}`, answers = []
+    const { root } = enhanceSyntheticDom(), session = createSurfaceSession({ onAction: () => atOnce ? answers.shift() : undefined })
+    session.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [{ id: "c", liveAction: true, action, ...node }] } } })
+    session.receive({ type: "surface.completed", data: { surfaceId: "s", revision: 0 } })
+    const mounted = mountSurface(root, session, "s"), el = mounted.element("c"), statuses = () => allDeep(el, (e) => e.getAttribute("role") === "status"), text = () => statuses().map((e) => e.textContent)
+    const described = () => (owner(el).getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean).map((id) => findDeep(el, (e) => e.getAttribute("id") === id)?.textContent), before = described()
+    const go = (outcome) => { answers.push(outcome); press(el); if (atOnce) return; const { id } = session.actions().at(-1); assert.deepEqual([text(), described()], [[""], before], name); session.settleAction(id, outcome) }
+    assert.deepEqual(text(), [], name)
+    go({ status: "rejected", message: "Out of stock." })
+    assert.deepEqual([text(), described()], [["Out of stock."], [...before, "Out of stock."]], name)
+    const [status] = statuses()
+    // The next request has its own answer, in the same element.
+    go({ status: "failed" })
+    assert.deepEqual([text(), described(), statuses()[0] === status], [["Failed."], [...before, "Failed."], true], name)
+    go({ status: "succeeded" })
+    assert.deepEqual([text(), described()], [[""], before], name)
+    mounted.dispose()
+  }
+  // A control without an action sends nothing, so it has no status.
+  const { root } = enhanceSyntheticDom(), session = createSurfaceSession({ onAction() {} })
+  session.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [{ id: "c", type: "checkbox", label: "Agree" }] } } })
+  const mounted = mountSurface(root, session, "s"), input = findDeep(mounted.element("c"), (e) => e.tagName === "INPUT")
+  input.checked = true
+  input.dispatchEvent("change")
+  assert.deepEqual([session.surface("s").getNode("c").input.value, findDeep(root, (e) => e.getAttribute("role") === "status")], [true, null])
+  mounted.dispose()
 })

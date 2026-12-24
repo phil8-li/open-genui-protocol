@@ -1,6 +1,6 @@
 // The ledger of one session: what was sent, under which id, and how it ended.
 import { isBinding, isInputRef } from "./live-tree.ts"
-import { isOutcomeStatus, isRecord, lookup, put } from "./protocol.ts"
+import { cut, isOutcomeStatus, isRecord, lookup, OUTCOMES, put } from "./protocol.ts"
 import type { ActionOutcome, ActionRecord, InputValue, Json, JsonObject } from "./surface-types.ts"
 
 /** The `action` property of a node, or the node id for a protocol 1 button. */
@@ -67,29 +67,43 @@ export function actionId(surfaceId: string, epoch: string | null, nodeId: string
 export function readOutcome(value: unknown): ActionOutcome | undefined {
   if (!isRecord(value) || !isOutcomeStatus(value.status)) return undefined
   const { status, message } = value
-  return typeof message === "string" && message ? { status, message: message.slice(0, 4096) } : { status }
+  return typeof message === "string" && message ? { status, message: cut(message) } : { status }
 }
 
-export const isSettled = ({ status }: ActionRecord): boolean => status === "succeeded" || status === "failed" || status === "rejected"
+/** Every result corrects a request without one. */
+export const corrects = (outcome: ActionOutcome, { status }: Pick<ActionRecord, "status">): boolean => OUTCOMES.indexOf(outcome.status) > OUTCOMES.indexOf(status)
+export const isSettled = ({ status }: ActionRecord): boolean => isOutcomeStatus(status)
+
+/** Names a node in one run of its surface. No id has a space. */
+export const placeOf = (surfaceId: string, epoch: string | null, nodeId: string): string => `${surfaceId} ${epoch ?? ""} ${nodeId}`
+export const placeOfRecord = ({ surfaceId, epoch, nodeId }: ActionRecord): string => placeOf(surfaceId, epoch, nodeId)
 
 export class Ledger {
   private readonly entries = new Map<string, LedgerEntry>()
-  /** Action ids of each node, oldest first. */
+  /** Action ids of each place, oldest first. */
   private readonly nodes = new Map<string, Set<string>>()
+  /** The request whose answer a node shows: the one that ended last. */
+  readonly answers = new Map<string, LedgerEntry>()
   private readonly max: number
   constructor(max: number) { this.max = max }
 
   get(id: string): LedgerEntry | undefined { return this.entries.get(id) }
   all(): Iterable<LedgerEntry> { return this.entries.values() }
-  has(surfaceId: string, nodeId: string): boolean { return this.nodes.has(`${surfaceId} ${nodeId}`) }
+  has(place: string): boolean { return this.nodes.has(place) }
   /** The last entry of a node that matches. */
-  last(surfaceId: string, nodeId: string, test: (entry: LedgerEntry) => boolean): LedgerEntry | undefined {
+  last(place: string, test: (entry: LedgerEntry) => boolean): LedgerEntry | undefined {
     let found: LedgerEntry | undefined
-    for (const id of this.nodes.get(`${surfaceId} ${nodeId}`) ?? []) {
+    for (const id of this.nodes.get(place) ?? []) {
       const entry = this.entries.get(id)!
       if (test(entry)) found = entry
     }
     return found
+  }
+
+  /** From now on the node shows the answer of `entry`, or none. */
+  show(place: string, entry?: LedgerEntry): void {
+    if (entry) this.answers.set(place, entry)
+    else this.answers.delete(place)
   }
 
   /** Makes room for one entry: the oldest settled one goes. False when every action is still open. */
@@ -103,19 +117,20 @@ export class Ledger {
   }
 
   add(entry: LedgerEntry): void {
-    const { id, surfaceId, nodeId } = entry.record, node = `${surfaceId} ${nodeId}`, ids = this.nodes.get(node)
+    const { id } = entry.record, place = placeOfRecord(entry.record), ids = this.nodes.get(place)
     this.entries.set(id, entry)
     if (ids) ids.add(id)
-    else this.nodes.set(node, new Set([id]))
+    else this.nodes.set(place, new Set([id]))
   }
 
   /** Stops the timer, tells the handler to stop, and forgets the entry. */
   delete(entry: LedgerEntry): void {
-    const { id, surfaceId, nodeId } = entry.record, node = `${surfaceId} ${nodeId}`, ids = this.nodes.get(node)
+    const { id } = entry.record, place = placeOfRecord(entry.record), ids = this.nodes.get(place)
     entry.cancelTimer?.()
     entry.controller?.abort()
+    if (this.answers.get(place) === entry) this.answers.delete(place)
     this.entries.delete(id)
-    if (ids?.delete(id) && !ids.size) this.nodes.delete(node)
+    if (ids?.delete(id) && !ids.size) this.nodes.delete(place)
   }
 }
 

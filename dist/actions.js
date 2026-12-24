@@ -1,5 +1,5 @@
 import { isBinding, isInputRef } from "./live-tree.js";
-import { isOutcomeStatus, isRecord, lookup, put } from "./protocol.js";
+import { cut, isOutcomeStatus, isRecord, lookup, OUTCOMES, put } from "./protocol.js";
 export function intentOf(nodeId, action, emits) {
     const { name, args, key, repeat } = action ?? { name: nodeId };
     return { name: name, args: isRecord(args) ? args : {}, ...(typeof key === "string" ? { key } : {}),
@@ -41,25 +41,35 @@ export function readOutcome(value) {
     if (!isRecord(value) || !isOutcomeStatus(value.status))
         return undefined;
     const { status, message } = value;
-    return typeof message === "string" && message ? { status, message: message.slice(0, 4096) } : { status };
+    return typeof message === "string" && message ? { status, message: cut(message) } : { status };
 }
-export const isSettled = ({ status }) => status === "succeeded" || status === "failed" || status === "rejected";
+export const corrects = (outcome, { status }) => OUTCOMES.indexOf(outcome.status) > OUTCOMES.indexOf(status);
+export const isSettled = ({ status }) => isOutcomeStatus(status);
+export const placeOf = (surfaceId, epoch, nodeId) => `${surfaceId} ${epoch ?? ""} ${nodeId}`;
+export const placeOfRecord = ({ surfaceId, epoch, nodeId }) => placeOf(surfaceId, epoch, nodeId);
 export class Ledger {
     entries = new Map();
     nodes = new Map();
+    answers = new Map();
     max;
     constructor(max) { this.max = max; }
     get(id) { return this.entries.get(id); }
     all() { return this.entries.values(); }
-    has(surfaceId, nodeId) { return this.nodes.has(`${surfaceId} ${nodeId}`); }
-    last(surfaceId, nodeId, test) {
+    has(place) { return this.nodes.has(place); }
+    last(place, test) {
         let found;
-        for (const id of this.nodes.get(`${surfaceId} ${nodeId}`) ?? []) {
+        for (const id of this.nodes.get(place) ?? []) {
             const entry = this.entries.get(id);
             if (test(entry))
                 found = entry;
         }
         return found;
+    }
+    show(place, entry) {
+        if (entry)
+            this.answers.set(place, entry);
+        else
+            this.answers.delete(place);
     }
     makeRoom() {
         if (this.entries.size < this.max)
@@ -72,20 +82,22 @@ export class Ledger {
         return false;
     }
     add(entry) {
-        const { id, surfaceId, nodeId } = entry.record, node = `${surfaceId} ${nodeId}`, ids = this.nodes.get(node);
+        const { id } = entry.record, place = placeOfRecord(entry.record), ids = this.nodes.get(place);
         this.entries.set(id, entry);
         if (ids)
             ids.add(id);
         else
-            this.nodes.set(node, new Set([id]));
+            this.nodes.set(place, new Set([id]));
     }
     delete(entry) {
-        const { id, surfaceId, nodeId } = entry.record, node = `${surfaceId} ${nodeId}`, ids = this.nodes.get(node);
+        const { id } = entry.record, place = placeOfRecord(entry.record), ids = this.nodes.get(place);
         entry.cancelTimer?.();
         entry.controller?.abort();
+        if (this.answers.get(place) === entry)
+            this.answers.delete(place);
         this.entries.delete(id);
         if (ids?.delete(id) && !ids.size)
-            this.nodes.delete(node);
+            this.nodes.delete(place);
     }
 }
 export function resolveArguments(args, data, read) {

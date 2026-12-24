@@ -5,7 +5,7 @@ These are development machine numbers. They are not from a phone, a slow laptop 
 | | |
 | --- | --- |
 | Before | 0.1.0, commit `5c7de43` |
-| After | 0.2.0. Speed and memory: commit `88a4514`. Size: this version, which checks more before an action is sent. The two in turn gave median ratios of 0.98 to 1.16 for one `set` and 0.99 to 1.02 for the batch of 256 inserts, and one version against itself 0.98 to 1.07. |
+| After | Speed and memory: commit `88a4514`, before 0.2.0 was released. The released version checks more before an action is sent: the two in turn gave median ratios of 0.98 to 1.16 for one `set` and 0.99 to 1.02 for the batch of 256 inserts, and one version against itself 0.98 to 1.07. Size: 0.2.1. |
 | Machine | Apple M5 Pro, 15 cores, 48 GB, macOS 27.2.1 |
 | Runtime | Node.js 24.24.0 (V8 13.6), headless Chromium 153 |
 | Load | Other jobs ran at the same time, with a load average of 85 to 210. "CPU" is the time of the main thread, without other processes. Wall time (no mark) includes them, so its p95 can be too high. |
@@ -70,9 +70,9 @@ Bytes after gzip. "Shipped" is the entry with every file that it imports. "Minif
 
 | Entry | Shipped, before | Shipped, after | Minified, after |
 | --- | ---: | ---: | ---: |
-| `./surface` | – | 32,148 | 23,413 |
-| `./dom` | – | 14,956 | 10,566 |
-| `./react` | – | 1,852 | 1,389 |
+| `./surface` | – | 32,433 | 23,572 |
+| `./dom` | – | 15,309 | 10,844 |
+| `./react` | – | 1,868 | 1,402 |
 | `./inspect` | – | 3,143 | 2,600 |
 | `.` | 27,338 | 33,992 | 23,921 |
 | `./events` | 4,413 | 3,905 | 2,979 |
@@ -80,13 +80,13 @@ Bytes after gzip. "Shipped" is the entry with every file that it imports. "Minif
 
 | A page that imports only | Minified, before | Minified, after |
 | --- | ---: | ---: |
-| `createSurfaceSession` and `mountSurface` | – | 32,559 |
-| `createSurfaceSession` and `Surface` | – | 23,491 |
+| `createSurfaceSession` and `mountSurface` | – | 33,004 |
+| `createSurfaceSession` and `Surface` | – | 23,679 |
 | `apply` and `renderKeyed` | 10,052 | 11,559 |
 | `createTreeSession` | 3,524 | 8,080 |
 
 We wanted `./surface` at 18,432 bytes, `./dom` at 14,336 bytes, `./inspect` at 3,072 bytes and the file `tree.js` at 9,216 bytes (it has 11,115). All four targets are missed: checkpoints, the action list, recovery, the checks of what the user sees, the redaction by position and the new tree operations need the code.
-`tests/size.test.mjs` fails when an entry grows by more than 3%.
+`tests/size.test.mjs` fails when an entry grows by more than 3%. Version 0.2.1 added 285 bytes to `./surface`, 353 to `./dom` and 16 to `./react` and kept the limits of 0.2.0: `./surface` has 22 bytes left and `./dom` 70. So the next feature has to remove something first, or say here why the limit must rise.
 
 ## What to expect at scale
 

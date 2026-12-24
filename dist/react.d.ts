@@ -13,4 +13,6 @@ export declare function Surface(props: {
     surfaceId: string;
     components: Readonly<Record<string, ComponentType<SurfaceComponentProps>>>;
     fallback?: ComponentType<SurfaceComponentProps>;
+    /** Draws the message of a failed surface in place of the default alert. Return null when the page says it already. */
+    renderAlert?: (info: SurfaceInfo) => ReactNode;
 }): ReactElement | null;

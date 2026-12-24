@@ -262,8 +262,10 @@ export function Surface(props: {
   surfaceId: string
   components: Readonly<Record<string, ComponentType<SurfaceComponentProps>>>
   fallback?: ComponentType<SurfaceComponentProps>
+  /** Draws the message of a failed surface in place of the default alert. Return null when the page says it already. */
+  renderAlert?: (info: SurfaceInfo) => ReactNode
 }): ReactElement | null {
-  const { session, surfaceId, components, fallback } = props
+  const { session, surfaceId, components, fallback, renderAlert } = props
   const info = useSurface(session, surfaceId)
   const childIds = useSurfaceChildren(session, surfaceId, surfaceId)
   if (!info) return null
@@ -283,7 +285,7 @@ export function Surface(props: {
         fallback,
       }),
     ),
-    info.status === "failed" ? createElement("p", { role: "alert", "data-surface-alert": "true" },
-      info.error ? `${info.error.code}: ${info.error.message}` : "Surface failed.") : null,
+    info.status !== "failed" ? null : renderAlert ? renderAlert(info) : createElement("p", { role: "alert", "data-surface-alert": "true" },
+      info.error ? `${info.error.code}: ${info.error.message}` : "Surface failed."),
   )
 }

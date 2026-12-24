@@ -1,11 +1,11 @@
 // The headless session: events in any order become surfaces, user values and an action ledger. No DOM, no network, no storage.
-import { actionId, intentOf, isSecretId, isSettled, Ledger, randomBits, readOutcome, resolveArguments, sameArguments, type Intent, type LedgerEntry } from "./actions.ts"
+import { actionId, corrects, intentOf, isSecretId, isSettled, Ledger, placeOf, placeOfRecord, randomBits, readOutcome, resolveArguments, sameArguments, type Intent, type LedgerEntry } from "./actions.ts"
 import { coreCatalog } from "./catalog.ts"
 import { accepts, holds, inputArgument, isOffered, ownedValue, problemOf, readCatalog, resolve, show, type Component, type Shown } from "./components.ts"
 import { isNodeId, isTransition } from "./events.ts"
 import type { State } from "./index.ts"
 import { isBinding, LiveTree, type Commit, type Entry, type StoreRules } from "./live-tree.ts"
-import { detach, equal, fail, Fault, isRecord, isTag, isWhole, jsonDepth, lookup, MAX_EVENT_BYTES, MAX_MESSAGE, readEvent, seal, textBytes, unsupportedOp, type Reading } from "./protocol.ts"
+import { cut, detach, equal, fail, Fault, isRecord, isTag, isWhole, jsonDepth, lookup, MAX_EVENT_BYTES, MAX_MESSAGE, readEvent, seal, textBytes, unsupportedOp, type Reading } from "./protocol.ts"
 import type {
   ActCode, ActionOutcome, ActionRecord, ActionRequest, ActionView, ActResult, InputProblem, InputValue, InputView, Json, ProtocolEvent, ReceiveResult,
   RestoreResult, SnapshotRequest, SurfaceChange, SurfaceCheckpoint, SurfaceClock, SurfaceCode, SurfaceHello, SurfaceInfo, SurfaceLimits, SurfaceMeta, SurfaceOp,
@@ -241,12 +241,12 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
   }
 
   /** The ledger entry of what the node offers now. A new offer with the same node id has none. */
-  function sentBefore(s: Surface, entry: Entry, wanted: Intent, prepared?: Prepared): LedgerEntry | undefined {
-    if (!ledger.has(s.id, entry.id)) return undefined
-    const same = ({ record }: LedgerEntry) => record.epoch === s.epoch && record.name === wanted.name
-    if (wanted.repeat) return ledger.last(s.id, entry.id, same)
+  function sentBefore(s: Surface, entry: Entry, wanted: Intent, place: string, prepared?: Prepared): LedgerEntry | undefined {
+    const same = ({ record }: LedgerEntry) => record.name === wanted.name
+    if (!ledger.has(place)) return undefined
+    if (wanted.repeat) return ledger.last(place, same)
     // After a restore nobody can tell whether the password is the same one, so the earlier request counts.
-    return ledger.get((prepared ?? prepare(s, entry, wanted)).id) ?? ledger.last(s.id, entry.id, (item) => item.opaque && isSecretId(item.record.id) && same(item))
+    return ledger.get((prepared ?? prepare(s, entry, wanted)).id) ?? ledger.last(place, (item) => item.opaque && isSecretId(item.record.id) && same(item))
   }
 
   function blocked(s: Surface, { props }: Shown, { name }: Intent): "off" | "waiting" | undefined {
@@ -257,9 +257,11 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
   function actionOf(s: Surface, entry: Entry, look: Shown): ActionView | undefined {
     const wanted = intent(entry, look)
     if (!wanted) return undefined
-    const record = sentBefore(s, entry, wanted)?.record, status = wanted.repeat && record?.status !== "failed" && record?.status !== "rejected" ? undefined : record?.status
-    const state = status === "pending" || status === "unknown" ? status : status === "succeeded" ? "done" : blocked(s, look, wanted) ?? (status ? "failed" : "ready")
-    return Object.freeze({ name: wanted.name, state, ...(record?.message ? { message: record.message } : {}) })
+    const place = placeOf(s.id, s.epoch, entry.id), record = sentBefore(s, entry, wanted, place)?.record, last = ledger.answers.get(place)?.record, status = record?.status
+    const failed = status === "failed" || status === "rejected"
+    const state = status && !failed && !wanted.repeat ? (status === "succeeded" ? "done" : status) : blocked(s, look, wanted) ?? (failed ? "failed" : "ready")
+    return Object.freeze({ name: wanted.name, state, ...(record?.message ? { message: record.message } : {}),
+      ...(last ? { last: Object.freeze({ id: last.id, ...readOutcome(last)! }) } : {}) })
   }
 
   function build(s: Surface, entry: Entry): ViewNode {
@@ -317,6 +319,8 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
   /** User values, cached views and the list of changed nodes after the tree changed. `s.revision` is already the new one. */
   function absorb(s: Surface, commit: Commit, patch: readonly SurfaceOp[]): string[] {
     const updated: string[] = []
+    // A node that comes back later is a new one. An answer that arrives while it is away waits for it. Without an answer no node needs its name here.
+    if (ledger.answers.size) for (const nodeId of commit.removed) ledger.show(placeOf(s.id, s.epoch, nodeId))
     if (s.inputs.size) {
       for (const entry of commit.updated) syncInput(s, entry)
       for (const entry of commit.fresh) syncInput(s, entry)
@@ -400,7 +404,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
     if (!entry) return refuse(s, nodeId, "unknown_node", `The surface has no node "${nodeId}". Read the ids again with getChildIds.`)
     const look = shown(s, entry), wanted = offers(s, look) ? intent(entry, look) : undefined
     if (!wanted) return refuse(s, nodeId, "no_action", `Node "${nodeId}" offers no action. Only a node whose view has "action" can act.`)
-    const prepared = prepare(s, entry, wanted), last = sentBefore(s, entry, wanted, prepared)
+    const prepared = prepare(s, entry, wanted), last = sentBefore(s, entry, wanted, placeOf(s.id, s.epoch, nodeId), prepared)
     // A repeated intent is a new request, except after a failure: the service may have done the first one, and the answer got lost.
     // After `rejected` nothing was done, and a service that remembers its answers would refuse the old id for ever.
     const old = !wanted.repeat || (last?.record.status === "failed" && last.record.args && sameArguments(last.record.args, prepared.args)) ? last : undefined
@@ -442,6 +446,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
     item.record = Object.freeze({ ...record, args, attempt, status: "pending" })
     item.sent = sent
     item.opaque = false
+    ledger.show(placeOfRecord(item.record))
     const earlier = item.controller, controller = item.controller = new AbortController(), { id } = record
     item.cancelTimer = schedule(() => {
       if (item.record.status !== "pending" || item.record.attempt !== attempt) return
@@ -455,15 +460,11 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
       // A listener can close the surface or settle the action.
       if (ledger.get(id) !== item || item.record.status !== "pending" || item.record.attempt !== attempt) return
       const request: ActionRequest = Object.freeze({ id, surfaceId: record.surfaceId, epoch: record.epoch, nodeId: record.nodeId, name: record.name, args, revision: record.revision, attempt })
-      const failed = (error: unknown) => {
-        const text = error instanceof Error ? error.message : ""
-        // A late error of an earlier attempt says nothing about the one that runs now.
-        if (ledger.get(id) === item && item.record.attempt === attempt) settle(item, text ? { status: "failed", message: text.slice(0, 4096) } : { status: "failed" })
-      }
       const finished = (value: unknown) => {
-        const outcome = readOutcome(value)
-        if (outcome && ledger.get(id) === item && (item.record.attempt === attempt || outcome.status === "succeeded")) settle(item, outcome)
+        // What the service did stays done, whichever attempt brings the news. A refusal or an error of an earlier attempt says nothing about the one after it.
+        if (ledger.get(id) === item && (item.record.attempt === attempt || readOutcome(value)?.status === "succeeded")) settle(item, value)
       }
+      const failed = (error: unknown) => finished({ status: "failed", message: error instanceof Error && error.message })
       try {
         const answer: unknown = onAction!(request, { signal: controller.signal })
         // No answer, or one that is not an outcome: the result comes later, or the time runs out.
@@ -474,12 +475,12 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
     return Object.freeze({ ok: true, action: item.record })
   }
 
-  function settle(item: LedgerEntry, outcome: ActionOutcome): boolean {
-    const { message: _message, ...record } = item.record
-    // The first success is final. A success can still correct an earlier failure, because the service knows better than a broken connection.
-    if (record.status === "succeeded" || (isSettled(item.record) && outcome.status !== "succeeded")) return false
+  function settle(item: LedgerEntry, value: unknown): boolean {
+    const { message: _message, ...record } = item.record, outcome = readOutcome(value)
+    if (!outcome || !corrects(outcome, record)) return false
     item.cancelTimer?.()
     item.record = Object.freeze({ ...record, ...outcome })
+    ledger.show(placeOfRecord(item.record), item)
     const s = slots.get(record.surfaceId)?.surface
     if (outcome.status === "succeeded" && s) for (const [key, value] of item.sent ?? sentValues(s, item.record)) {
       const owned = s.inputs.get(key)
@@ -776,9 +777,9 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
     const { event, skipped } = read, { surfaceId } = event.data
     let step: Step
     if (event.type === "surface.action") {
-      const item = ledger.get(event.data.actionId), { status, message } = event.data
+      const item = ledger.get(event.data.actionId)
       step = item?.record.surfaceId !== surfaceId ? { outcome: "ignored", code: "unknown_action", message: "No action with this id waits here. Send the id of the request." }
-        : settle(item, message ? { status, message } : { status }) ? { outcome: "applied" } : stale("stale_revision", "The action already has a result.")
+        : settle(item, event.data) ? { outcome: "applied" } : stale("stale_revision", "The action already has a result.")
     } else step = event.type === "surface.started" ? start(read, event) : advance(read, event)
     report(read, step)
     drain(surfaceId)
@@ -889,7 +890,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
         }) })
     }
     return { format: "open-genui-checkpoint", version: 1, surfaces,
-      actions: Array.from(ledger.all(), ({ record, secret }) => secret || !inputs ? { ...record, args: null } : record) }
+      actions: Array.from(ledger.all(), (item) => ({ ...item.record, args: item.secret || !inputs ? null : item.record.args, last: ledger.answers.get(placeOfRecord(item.record)) === item })) }
   }
 
   function restore(raw: unknown): RestoreResult {
@@ -898,7 +899,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
       return Object.freeze({ ok: false, code, message })
     }
     if (disposed) return refused("invalid_checkpoint", "The session is disposed. Create a new one.")
-    const made: Surface[] = [], actions: LedgerEntry[] = []
+    const made: Surface[] = [], actions: (LedgerEntry & { last: boolean })[] = []
     try {
       const { value } = detach(raw, Math.min(limits.maxEventBytes * (limits.maxSurfaces + 1), 2 ** 29), 2 * wireLimits.maxDepth + 32)
       if (!isRecord(value) || value.format !== "open-genui-checkpoint" || !Number.isSafeInteger(value.version)) return refused("invalid_checkpoint", "This is not a checkpoint. Pass the result of checkpoint().")
@@ -918,16 +919,20 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
     if (unsettled > limits.maxActions) return refused("invalid_checkpoint", `The checkpoint has more than ${limits.maxActions} actions without a result.`)
     // Every surface is there before a listener hears of the first one.
     together(() => {
-      const gone: LedgerEntry[] = []
-      for (const item of actions) if (!ledger.get(item.record.id)) {
+      const touched: LedgerEntry[] = []
+      for (const { last, ...item } of actions) if (!ledger.get(item.record.id)) {
         const room = ledger.makeRoom()
-        if (typeof room === "object") gone.push(room)
-        if (room) ledger.add(item)
+        if (typeof room === "object") touched.push(room)
+        if (!room) continue
+        ledger.add(item)
+        if (last) ledger.show(placeOfRecord(item.record), isSettled(item.record) ? item : undefined)
+        // A surface that was open before has listeners and views.
+        if (slots.get(item.record.surfaceId)?.surface) touched.push(item)
       }
       trace({ kind: "restore", outcome: "restored", surfaceId: null, ids: made.slice(0, 100).map(({ id }) => id) })
       for (const s of made) install(s.slot, s)
       for (const s of made) deliver(Object.freeze({ ...changed(s, "opened", NONE, true), placed: Object.freeze([...s.view.getChildIds(s.id)].reverse()) }))
-      for (const item of gone) actionChanged(item)
+      for (const item of touched) actionChanged(item)
     })
     // Events that came before the restore can close their gap now.
     for (const { id } of made) drain(id)
@@ -968,16 +973,18 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
   }
 
   const isMessage = (value: unknown): value is string => typeof value === "string" && value.length <= MAX_MESSAGE
-  function readAction(saved: unknown): LedgerEntry {
+  function readAction(saved: unknown): LedgerEntry & { last: boolean } {
     const good = isRecord(saved) && isNodeId(saved.id) && isNodeId(saved.surfaceId) && (saved.epoch === null || isNodeId(saved.epoch)) && isNodeId(saved.nodeId) &&
       typeof saved.name === "string" && (saved.args === null || isRecord(saved.args)) && isWhole(saved.revision) && isWhole(saved.attempt) && saved.attempt > 0 &&
-      typeof saved.createdAt === "number" && (saved.message === undefined || isMessage(saved.message)) &&
-      (saved.status === "pending" || saved.status === "unknown" || !!readOutcome({ status: saved.status }))
+      typeof saved.createdAt === "number" && (saved.message === undefined || isMessage(saved.message)) && (saved.last === undefined || typeof saved.last === "boolean") &&
+      (saved.status === "pending" || saved.status === "unknown" || !!readOutcome(saved))
     if (!good) return fail("invalid_event", "The checkpoint has a bad action.")
     const { id, surfaceId, epoch, nodeId, name, args, revision, attempt, status, message, createdAt } = saved as unknown as ActionRecord
     // Nobody waits for the answer any more, so nobody knows how it ended.
     return { record: Object.freeze({ id, surfaceId, epoch, nodeId, name, args, revision, attempt, status: status === "pending" ? "unknown" : status, ...(message ? { message } : {}), createdAt }),
-      secret: args === null, opaque: args === null }
+      secret: args === null, opaque: args === null,
+      // Version 0.2.0 did not write which answer a node shows. Then its newest request decides. What this session knows about the node is newer than the file.
+      last: saved.last !== false && !ledger.has(placeOf(surfaceId, epoch, nodeId)) }
   }
 
   // ---------------------------------------------------------------- session
@@ -994,8 +1001,8 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
     },
     actions: (surfaceId) => Object.freeze(Array.from(ledger.all(), ({ record }) => record).filter((record) => surfaceId === undefined || record.surfaceId === surfaceId)),
     settleAction(id, outcome) {
-      const item = ledger.get(id), result = readOutcome(outcome)
-      return !!item && !!result && settle(item, result)
+      const item = ledger.get(id)
+      return !!item && settle(item, outcome)
     },
     retryAction,
     checkpoint,
@@ -1062,7 +1069,7 @@ export function toFlatState(view: SurfaceView): { state: State; omitted: readonl
   } else view.getChildIds(view.id).forEach(visit)
   const code = info.error?.code.replace(/[^\w:-]/g, "_") ?? ""
   return { state: { id: view.id, revision: info.revision, status: info.status, items,
-    ...(info.error ? { error: { code: isNodeId(code) ? code : "error", message: info.error.message.slice(0, 200).trim() || "The surface failed." } } : {}) }, omitted }
+    ...(info.error ? { error: { code: isNodeId(code) ? code : "error", message: cut(info.error.message, 200).trim() || "The surface failed." } } : {}) }, omitted }
 }
 
 const transition = (props: ViewNode["props"]) => isTransition(props.transition) ? { transition: props.transition } : {}
