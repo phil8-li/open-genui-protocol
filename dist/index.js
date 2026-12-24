@@ -1149,8 +1149,12 @@ export function replaySurfaces(events, options) {
             replayers.set(event.data.surfaceId, replayer);
         }
         replayer.receive(parsed, eventIndex);
-        if (!started && replayer.started)
+        if (started)
+            continue;
+        if (replayer.started)
             open += 1;
+        else if (replayers.size - open > maxSurfaces)
+            replayers.delete(event.data.surfaceId);
     }
     const results = new Map();
     for (const [surfaceId, replayer] of replayers) {

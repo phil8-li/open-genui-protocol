@@ -1519,7 +1519,10 @@ export function replaySurfaces(
       replayers.set(event.data.surfaceId, replayer)
     }
     replayer.receive(parsed, eventIndex)
-    if (!started && replayer.started) open += 1
+    if (started) continue
+    if (replayer.started) open += 1
+    // A start that cannot be applied leaves a surface that waits, so it needs room among them too.
+    else if (replayers.size - open > maxSurfaces) replayers.delete(event.data.surfaceId)
   }
   const results = new Map<string, ReplayResult>()
   for (const [surfaceId, replayer] of replayers) {

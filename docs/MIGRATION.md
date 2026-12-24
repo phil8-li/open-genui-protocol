@@ -155,7 +155,7 @@ for (const { final } of surfaces.values()) renderKeyed(rootFor(final.id), final,
 Each surface has its own `ReplayResult`, with the snapshots of this call. A surface without a start has no entry; `onConflict` names it. An event that cannot be parsed belongs to no surface: `"strict"` throws, and the other policies
 report it with `surfaceId: null` and go on.
 
-At most 64 surfaces open in one call, and as many can wait for their start. Pass `maxSurfaces` to change it. An event for one surface too many is refused with `too_many_items`: `"strict"` throws, and the other policies report it with
+At most 64 surfaces open in one call, and as many can wait for their start. Pass `maxSurfaces` to change it. A surface whose start was refused, for example for a repeated id, waits too: it is forgotten when there is no room, and a correct start opens it at any time. An event for one surface too many is refused with `too_many_items`: `"strict"` throws, and the other policies report it with
 its `surfaceId` and go on. Surfaces in `resume` always go on.
 
 ## Try an action again after a failed send
@@ -227,7 +227,7 @@ Pin the commit that you had before. The package writes nothing by itself, so the
 
 - **A producer that sends `epoch` or protocol 2.** Stop that first. Version 0.1.0 refuses such events.
 - **Stored `State` and `ReplayCheckpoint`.** They stay usable. A state can have `epoch` and a checkpoint can have `retiredEpochs`. Version 0.1.0 ignores both fields when you pass them to `replay`, but it drops `epoch` from the next state.
-- **Surfaces in a session.** `toFlatState(view)` gives a state for the old entry, and `view.inputs()` gives the user's values. `omitted` names every node that the old entry cannot show. Actions with arguments have no form there.
+- **Surfaces in a session.** `toFlatState(view)` gives a state for the old entry, and `view.inputs()` gives the user's values. `omitted` names every node that the old entry cannot show. A control that offers nothing, for example a degraded one, comes as text. Actions with arguments have no form there.
 - **Stored session checkpoints.** Version 0.1.0 cannot read them. Keep the files. They work again after the next upgrade.
 
 ```js

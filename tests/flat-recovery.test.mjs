@@ -302,6 +302,29 @@ test("replaySurfaces has a bound for open surfaces and for surfaces that wait fo
   for (const maxSurfaces of [0, 1.5, NaN, "2"]) assert.throws(() => replaySurfaces([], { maxSurfaces }), RangeError)
 })
 
+test("replaySurfaces: a start that cannot be applied needs room among the surfaces that wait", () => {
+  const options = { conflictPolicy: "resync", maxSurfaces: 2 }, twice = [text("p", "1"), text("p", "2")], good = [text("p", "0")]
+  const run = (events, more) => {
+    const seen = []
+    const result = replaySurfaces(events, { ...options, ...more, onConflict: ({ surfaceId, outcome, rejectionCategory }) => seen.push([surfaceId, outcome, rejectionCategory]) })
+    return { seen, shown: [...result].map(([id, { final }]) => [id, final.revision]) }
+  }
+  const bad = { twice, many: Array.from({ length: 129 }, (_, i) => text(`n${i}`, "x")), itself: [text("ITSELF", "x")] }
+  for (const [name, children] of Object.entries(bad)) {
+    const failing = (id) => start(id, children.map((item) => item.id === "ITSELF" ? { ...item, id } : item)), code = { twice: "duplicate_id", many: "too_many_items", itself: "duplicate_id" }[name]
+    // Two wait after their failure, so their later events are dropped. The third has no room, and its later event says so.
+    const { seen, shown } = run([failing("a"), failing("b"), failing("c"), ...["a", "b", "c"].map((id) => update(id, 0, [put("p", "1")]))])
+    assert.deepEqual(seen, [["a", "resync_required", code], ["b", "resync_required", code], ["c", "resync_required", code], ["a", "dropped", null], ["b", "dropped", null], ["c", "rejected", "too_many_items"]], name)
+    assert.deepEqual(shown, [])
+    // A correct start still opens each one, and one that is open already takes no room among the waiting ones.
+    assert.deepEqual(run([failing("a"), failing("b"), failing("c"), start("c", good), start("a", good), failing("a"), failing("d")]).shown, [["a", 0], ["c", 0]], name)
+  }
+  // Nothing is kept for them, however many there are.
+  const ids = Array.from({ length: 5000 }, (_, i) => `s${i}`)
+  const { seen } = run([...ids.map((id) => start(id, twice)), ...ids.map((id) => update(id, 0, [put("p", "1")]))])
+  assert.equal(seen.filter(([, , code]) => code === "too_many_items").length, 5000 - 2)
+})
+
 test("replaySurfaces: the waiting events of all surfaces share one limit of bytes, and an applied one gives its room back", () => {
   const big = (id, base) => update(id, base, Array.from({ length: 100 }, () => put("p", "x".repeat(4000)))), size = JSON.stringify(big("s0", 1)).length, room = Math.floor(4 * 1024 * 1024 / size)
   const ids = Array.from({ length: room + 3 }, (_, i) => `s${i}`), full = []
