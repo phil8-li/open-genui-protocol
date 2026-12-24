@@ -676,7 +676,7 @@ function editProps(p, cur, imm) {
     }
     return out;
 }
-function applyMove(p, maxD, track, tx) {
+function applyMove(p, maxD, track, tx, noop) {
     const { root } = tx, id = p.nodeId, did = p.parentId;
     if (!isId(id) || !isId(did))
         return "invalid_input";
@@ -706,8 +706,10 @@ function applyMove(p, maxD, track, tx) {
         }
     }
     const oi = tx.loc(opid, t);
-    if (same && oi === di)
+    if (same && oi === di) {
+        noop?.push(id);
         return;
+    }
     const src = tx.own(opid), [moved] = src.list.splice(oi, 1);
     const dst = same ? src : tx.own(did);
     dst.list.splice(di, 0, moved);
@@ -782,7 +784,7 @@ function transact(store, patches, o, track) {
             continue;
         }
         if (op === "move") {
-            const err = applyMove(p, o.maxDepth, track, ov ??= new Overlay(store.index, root));
+            const err = applyMove(p, o.maxDepth, track, ov ??= new Overlay(store.index, root), val ? same : undefined);
             if (err)
                 return err;
             continue;

@@ -537,7 +537,7 @@ function editProps<N extends SurfaceNode>(p: SetPatch<N> | AppendPatch, cur: Rec
   return out
 }
 
-function applyMove<N extends SurfaceNode>(p: MovePatch, maxD: number, track: boolean, tx: Overlay<N>): TreeRejectionCategory | undefined {
+function applyMove<N extends SurfaceNode>(p: MovePatch, maxD: number, track: boolean, tx: Overlay<N>, noop?: string[]): TreeRejectionCategory | undefined {
   const { root } = tx, id = p.nodeId, did = p.parentId
   if (!isId(id) || !isId(did)) return "invalid_input"
   const t = tx.get(id), dest = tx.box(did)
@@ -556,7 +556,7 @@ function applyMove<N extends SurfaceNode>(p: MovePatch, maxD: number, track: boo
     if (nd + h > maxD) { h = tx.height(id, t.node, true); if (nd + h > maxD) return "max_depth" }
   }
   const oi = tx.loc(opid, t)
-  if (same && oi === di) return
+  if (same && oi === di) { noop?.push(id); return }
   const src = tx.own(opid), [moved] = src.list.splice(oi, 1)
   const dst = same ? src : tx.own(did)
   dst.list.splice(di, 0, moved)
@@ -611,7 +611,7 @@ function transact<N extends SurfaceNode>(
       tx.own(pid).list[pos] = n
       continue
     }
-    if (op === "move") { const err = applyMove(p as MovePatch, o.maxDepth, track, ov ??= new Overlay(store.index, root)); if (err) return err; continue }
+    if (op === "move") { const err = applyMove(p as MovePatch, o.maxDepth, track, ov ??= new Overlay(store.index, root), val ? same : undefined); if (err) return err; continue }
 
     let pid: string, idx: unknown, t: Entry<N> | null | undefined
     if (op === "insert") { if (!isId(p.parentId)) return "invalid_input"; pid = p.parentId; idx = p.index }

@@ -685,6 +685,7 @@ test("reentrant getter touching another session does not corrupt leaf fast-path 
 test("an operation that changes nothing asks validateNode, like a replacement by an equal node", () => {
   const root = () => ({ id: "r", children: [group("g", "T", leaf("a", "t")), leaf("b", "u")] }), equal = {
     "replace": [{ op: "replace", nodeId: "a", node: leaf("a", "t") }], "set": [{ op: "set", nodeId: "a", props: { text: "t" } }], "append": [{ op: "append", nodeId: "a", text: "" }],
+    "move": [{ op: "move", nodeId: "a", parentId: "g", index: 0 }], "move without an index": [{ op: "move", nodeId: "a", parentId: "g" }],
     "set beside a change": [{ op: "set", nodeId: "a", props: { text: "t" } }, { op: "set", nodeId: "b", props: { text: "new" } }], "set of a group": [{ op: "set", nodeId: "g", props: { title: "T" } }],
   }
   for (const [name, patch] of Object.entries(equal)) for (const refused of ["a", "g"]) {
