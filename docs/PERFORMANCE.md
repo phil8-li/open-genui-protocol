@@ -70,8 +70,8 @@ Bytes after gzip. "Shipped" is the entry with every file that it imports. "Minif
 
 | Entry | Shipped, before | Shipped, after | Minified, after |
 | --- | ---: | ---: | ---: |
-| `./surface` | – | 32,434 | 23,606 |
-| `./dom` | – | 15,085 | 10,669 |
+| `./surface` | – | 32,433 | 23,571 |
+| `./dom` | – | 15,309 | 10,844 |
 | `./react` | – | 1,868 | 1,402 |
 | `./inspect` | – | 3,143 | 2,600 |
 | `.` | 27,338 | 33,992 | 23,921 |
@@ -80,13 +80,13 @@ Bytes after gzip. "Shipped" is the entry with every file that it imports. "Minif
 
 | A page that imports only | Minified, before | Minified, after |
 | --- | ---: | ---: |
-| `createSurfaceSession` and `mountSurface` | – | 32,870 |
-| `createSurfaceSession` and `Surface` | – | 23,715 |
+| `createSurfaceSession` and `mountSurface` | – | 33,002 |
+| `createSurfaceSession` and `Surface` | – | 23,677 |
 | `apply` and `renderKeyed` | 10,052 | 11,559 |
 | `createTreeSession` | 3,524 | 8,080 |
 
 We wanted `./surface` at 18,432 bytes, `./dom` at 14,336 bytes, `./inspect` at 3,072 bytes and the file `tree.js` at 9,216 bytes (it has 11,115). All four targets are missed: checkpoints, the action list, recovery, the checks of what the user sees, the redaction by position and the new tree operations need the code.
-`tests/size.test.mjs` fails when an entry grows by more than 3%. Version 0.2.1 added 286 bytes to `./surface`, 129 to `./dom` and 16 to `./react` and kept the limits of 0.2.0: `./surface` has 21 bytes left. So the next feature has to remove something first, or say here why the limit must rise.
+`tests/size.test.mjs` fails when an entry grows by more than 3%. Version 0.2.1 added 285 bytes to `./surface`, 353 to `./dom` and 16 to `./react` and kept the limits of 0.2.0: `./surface` has 22 bytes left and `./dom` 70. So the next feature has to remove something first, or say here why the limit must rise.
 
 ## What to expect at scale
 

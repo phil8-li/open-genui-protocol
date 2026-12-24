@@ -18,9 +18,9 @@ Version 0.2.1 has two generations in one package:
 
 ## Checked for 0.2.1
 
-- `action.last`, every order of results, and two pages with one id: a random test against a simple list, and 18 breaks of one line each that the tests notice.
+- `action.last`, every order of results, late answers of earlier attempts, and two pages with one id: a random test against a simple list, and 24 breaks of one line each that the tests notice.
 - Checkpoints from 0.2.0 to this version and back, with the real files of both.
-- The answer beside its button in Chromium: one text change in one `role="status"` element, and the description of the button.
+- The answer at each control in Chromium: one text change in one `role="status"` element, and the description of the control.
 
 ## Not checked, or not good enough
 
