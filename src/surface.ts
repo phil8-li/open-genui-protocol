@@ -1047,9 +1047,9 @@ export function toFlatState(view: SurfaceView): { state: State; omitted: readonl
     if (type === "group") {
       if (props.title !== undefined) add(id, text("heading", node, props.title))
     } else if (type === "heading") add(id, text("heading", node, props.text ?? ""))
-    // Protocol 1 has no disabled button, so a button that must not run becomes text.
-    else if (type === "button") add(id, text(props.disabled === true ? "text" : "button", node, props.text ?? ""))
-    else if (type === "field") add(id, flatField(node, short))
+    // Protocol 1 has no disabled controls, so a button that must not run and a field that takes no value become text.
+    else if (type === "button") add(id, text(node.action && props.disabled !== true ? "button" : "text", node, props.text ?? ""))
+    else if (type === "field") add(id, node.input ? flatField(node, short) : text("text", node, fieldText(props)))
     else if (words === undefined && isRecord(props.cells)) add(id, text("text", node, Object.values(props.cells).filter((cell) => typeof cell !== "object").join(", ")))
     else add(id, text("text", node, typeof words === "string" ? words : type === "text" ? "" : `[${type}]`))
     if (!node.degraded || type === "group") view.getChildIds(id).forEach(visit)
@@ -1065,6 +1065,13 @@ export function toFlatState(view: SurfaceView): { state: State; omitted: readonl
 }
 
 const transition = (props: ViewNode["props"]) => isTransition(props.transition) ? { transition: props.transition } : {}
+
+/** The label, and the value as the user would see it. */
+function fieldText({ label = "", value, kind, options }: ViewNode["props"]): string {
+  const option = Array.isArray(options) ? options.find((choice) => isRecord(choice) && choice.value === value) : undefined
+  const words = isRecord(option) ? option.label : kind === "password" || typeof value === "object" ? "" : value ?? ""
+  return words === "" ? String(label) : `${label}: ${words}`
+}
 
 function flatField({ id, props }: ViewNode, short: (value: unknown) => value is string): State["items"][number] | undefined {
   const { label = "", placeholder, options } = props, value = typeof props.value === "number" ? String(props.value) : props.value ?? undefined

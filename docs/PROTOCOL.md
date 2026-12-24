@@ -183,7 +183,7 @@ Removal, replacement, another component, a snapshot and a new epoch keep the use
 it while the control is away, so earlier steps of a workflow stay part of the request. A value that was typed into a password field never enters a checkpoint, the trace or a stored action.
 Its `input` has `secret: true`, also after the producer changed the `kind`. Never draw such a value as readable text.
 
-`input.problem` is one of `required`, `too_long`, `bad_number`, `too_small`, `too_large`, `bad_format`, `not_an_option`. The last one means that the value is no option of the field, no child of the table, or no point of the chart, for example because the chosen row is gone.
+`input.problem` is one of `required`, `too_long`, `bad_number`, `too_small`, `too_large`, `bad_format`, `not_an_option`. The last one means that the value is no option of the field, no row of the table, or no point of the chart, for example because the chosen row is gone. A row counts when it is a child of the table and is shown as a `row` that is not degraded. The table is reported as changed when its chosen row stops to count, or counts again.
 An action whose arguments name a control with a problem is refused with `invalid_input`. These checks help the user. The service must check again.
 
 ## Actions
@@ -240,6 +240,7 @@ for (const [id, value] of drafts) session.surface(state.id).setInput(id, value)
 ```
 
 **Back to protocol 1.** `toFlatState(view)` returns `{ state, omitted }`. `state` has at most 128 items of 4,096 characters, fits in one event of 512 KiB, and passes `apply`. `omitted` names every visible node that does not fit.
+Protocol 1 cannot switch a control off. So a button that is disabled, degraded or has a malformed `action` becomes a text, and a degraded field becomes a text with its label and its value, without the value of a password.
 `view.inputs()` has the drafts. Actions with arguments, nesting and data have no form in protocol 1.
 
 ## Limits

@@ -181,6 +181,24 @@ test("toFlatState: every item passes the first version, and what does not fit is
   assert.deepEqual(old.items, state.items)
 })
 
+test("toFlatState: a control that offers nothing becomes text, because the first version cannot switch it off", () => {
+  const later = (id, fallback) => ({ id, type: "later", fallback }), options = [{ value: "a", label: "Plan A" }]
+  const { view } = open([
+    later("b", { type: "button", text: "Delete all", action: { name: "nuke" } }), { id: "odd", type: "button", text: "Odd", action: 123 }, { id: "off", type: "button", text: "Off", disabled: true },
+    later("f", { type: "field", label: "Name", value: "Ada" }), later("empty", { type: "field", label: "City" }), later("n", { type: "field", kind: "number", label: "Count", value: 0 }), later("sel", { type: "field", label: "Plan", value: "a", options }),
+    later("pw", { type: "field", kind: "password", label: "Password", value: "hunter2" }), later("c", { type: "checkbox", label: "Agree" }),
+    { id: "ok", type: "button", text: "Send" }, { id: "named", type: "button", text: "Go", action: { name: "go" } }, { id: "city", type: "field", label: "City", value: "Oslo" },
+  ], { onAction() {} })
+  const { state, omitted } = toFlatState(view), words = (id, value) => ({ id, type: "text", text: value })
+  assert.deepEqual([state.items, omitted], [[
+    words("b", "Delete all"), words("odd", "Odd"), words("off", "Off"), words("f", "Name: Ada"), words("empty", "City"), words("n", "Count: 0"), words("sel", "Plan: Plan A"), words("pw", "Password"), words("c", "Agree"),
+    { id: "ok", type: "button", text: "Send" }, { id: "named", type: "button", text: "Go" }, { id: "city", type: "field", label: "City", value: "Oslo" },
+  ], []])
+  assert.deepEqual(apply(undefined, { type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: state.items } } }).items, state.items)
+  // Without a host that takes actions the buttons still are buttons: the old entry has its own way to run them.
+  assert.deepEqual(toFlatState(open([{ id: "go", type: "button", text: "Go", action: { name: "go" } }], { onAction: null }).view).state.items, [{ id: "go", type: "button", text: "Go" }])
+})
+
 test("toFlatState: the first version takes the state as one event, whatever the texts and the ids are", () => {
   const accepts = (state) => apply(undefined, { type: "surface.started", data: { surfaceId: state.id, revision: state.revision, root: { children: state.items } } }).items
   const missing = open([text("t")], {}, { requires: ["alien"], fallback: "Update" }, stream("fallback")).view, flat = toFlatState(missing).state

@@ -1051,9 +1051,9 @@ export function toFlatState(view) {
         else if (type === "heading")
             add(id, text("heading", node, props.text ?? ""));
         else if (type === "button")
-            add(id, text(props.disabled === true ? "text" : "button", node, props.text ?? ""));
+            add(id, text(node.action && props.disabled !== true ? "button" : "text", node, props.text ?? ""));
         else if (type === "field")
-            add(id, flatField(node, short));
+            add(id, node.input ? flatField(node, short) : text("text", node, fieldText(props)));
         else if (words === undefined && isRecord(props.cells))
             add(id, text("text", node, Object.values(props.cells).filter((cell) => typeof cell !== "object").join(", ")));
         else
@@ -1072,6 +1072,11 @@ export function toFlatState(view) {
             ...(info.error ? { error: { code: isNodeId(code) ? code : "error", message: info.error.message.slice(0, 200).trim() || "The surface failed." } } : {}) }, omitted };
 }
 const transition = (props) => isTransition(props.transition) ? { transition: props.transition } : {};
+function fieldText({ label = "", value, kind, options }) {
+    const option = Array.isArray(options) ? options.find((choice) => isRecord(choice) && choice.value === value) : undefined;
+    const words = isRecord(option) ? option.label : kind === "password" || typeof value === "object" ? "" : value ?? "";
+    return words === "" ? String(label) : `${label}: ${words}`;
+}
 function flatField({ id, props }, short) {
     const { label = "", placeholder, options } = props, value = typeof props.value === "number" ? String(props.value) : props.value ?? undefined;
     if (!short(label) || (value !== undefined && !short(value)) || (placeholder !== undefined && !short(placeholder)))
