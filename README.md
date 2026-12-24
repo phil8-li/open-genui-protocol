@@ -84,7 +84,7 @@ python3 -m http.server 8080 --bind 127.0.0.1
 
 Type a name at once. The price goes from $120 to $118 and your text, cursor and focus stay. After 8 seconds, press Book.
 
-Next: [connect your transport](docs/PROTOCOL.md), [style the elements or use React](docs/RENDERERS.md), or run without a DOM (`node examples/headless.mjs` in a clone).
+Next: [connect your transport](docs/PROTOCOL.md), [style the elements or use React](docs/RENDERERS.md), or run without a DOM (`node examples/headless.mjs` in a clone). [examples/interactive-surface](examples/interactive-surface/README.md) is a whole page: four agents, one connection, a service with a ledger, and a reload.
 
 ## Main concepts
 

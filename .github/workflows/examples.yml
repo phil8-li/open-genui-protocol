@@ -1,0 +1,24 @@
+# The reference application installs other packages too, so a failure here does not block the tests of the library.
+name: Examples
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  interactive-surface:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: examples/interactive-surface
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: examples/interactive-surface/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+        env:
+          CHROME_BIN: /usr/bin/google-chrome

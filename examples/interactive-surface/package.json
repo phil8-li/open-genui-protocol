@@ -1,0 +1,35 @@
+{
+  "name": "interactive-surface",
+  "private": true,
+  "type": "module",
+  "description": "Four agents update one page over one connection while a person works in it.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node build.mjs && node server.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node build.mjs && node --test tests/scenarios.test.mjs tests/browser.test.mjs && node tests/stress.mjs --rounds 150 --seed 1",
+    "stress": "node build.mjs && node tests/stress.mjs",
+    "bench": "node build.mjs && node tests/bench.mjs"
+  },
+  "dependencies": {
+    "@phil8-li/open-design-system": "https://codeload.github.com/phil8-li/open-design-system/tar.gz/b04d0f4884ffd5b347573ae1c07748378b5bc932",
+    "@phil8-li/open-genui-protocol": "https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/71496826cf36f8ee8c5c6a973cb23ee138bfd7b1",
+    "@phil8-li/open-icon-library": "https://codeload.github.com/phil8-li/open-icon-library/tar.gz/5c5d40e5c5b47e22133363849acd099394b70f99",
+    "@phil8-li/open-illustration": "https://codeload.github.com/phil8-li/open-illustration/tar.gz/3ae2d56418d1cb18940a6e5e345baa75c9c731ab",
+    "@phil8-li/open-resumable-chat-stream": "https://codeload.github.com/phil8-li/open-resumable-chat-stream/tar.gz/8511afcdcb2410bea4273e28e391ff5ce6a9e564",
+    "react": "19.2.4",
+    "react-dom": "19.2.4"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.17",
+    "@types/react-dom": "19.2.3",
+    "axe-core": "4.10.3",
+    "esbuild": "0.28.1",
+    "playwright-core": "1.63.0",
+    "typescript": "5.9.3"
+  }
+}

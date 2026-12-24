@@ -1,0 +1,87 @@
+/* The small stylesheet of the design system has only the variables that its own components use. The page needs more of them. */
+@import "@phil8-li/open-design-system/css/palette.css";
+@import "@phil8-li/open-design-system/css/tokens.css";
+@import "@phil8-li/open-design-system/react/desktop.css";
+
+body { margin: 0; background: var(--canvas); color: var(--foreground); font: var(--type-body-sm-weight) var(--type-body-sm-size) / var(--type-body-sm-leading) var(--font-sans); }
+main { overflow-wrap: anywhere; display: grid; gap: var(--space-lg); max-width: 1120px; margin-inline: auto; padding: var(--space-2xl) var(--page-gutter) var(--space-5xl); }
+h1, h2, h3, p, ul { margin: 0; padding: 0; }
+h1 { font-size: var(--type-h3-size); line-height: var(--type-h3-leading); font-weight: var(--type-h3-weight); letter-spacing: var(--type-h3-tracking); }
+h2 { font-size: var(--type-h4-size); line-height: var(--type-h4-leading); font-weight: var(--type-h4-weight); letter-spacing: var(--type-h4-tracking); }
+h3 { font-size: var(--type-body-sm-size); font-weight: var(--type-body-sm-strong-weight); }
+header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-sm); }
+.icon { flex: none; }
+.quiet, .connection { color: var(--muted-foreground); }
+.problem { color: var(--alert-text); font-size: var(--type-caption-size); line-height: var(--type-caption-leading); }
+.connection { display: flex; align-items: center; gap: var(--space-xs); }
+.connection[data-connection="lost"] { color: var(--warning-text); }
+
+.agents { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, max(11em, 10rem)), 1fr)); gap: var(--space-md); list-style: none; outline: none; }
+.agent { gap: 0; padding: var(--space-sm) var(--space-md); background: var(--muted); }
+.cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-lg); align-items: start; }
+/* The form is the tallest card, so the others share the second column. The order of the page stays the order for the keyboard. */
+@media (min-width: 861px) { .cards { grid-template-rows: auto auto 1fr; } .cards > :first-child { grid-row: 1 / span 3; } .cards > :not(:first-child) { grid-column: 2; } }
+.card { display: grid; gap: var(--space-lg); min-width: 0; padding: var(--space-xl); border: 1px solid var(--hairline); border-radius: var(--radius-3xl); background: var(--card); }
+.scene { display: grid; justify-items: center; gap: var(--space-md); text-align: center; }
+.scene.card { padding-block: var(--space-5xl); }
+.scene p { max-width: 44ch; }
+
+.stack { display: grid; gap: var(--space-md); }
+.inset { padding-top: var(--space-md); }
+.row { display: flex; flex-wrap: wrap; align-items: start; gap: var(--space-sm); }
+.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12em), 1fr)); gap: var(--space-md); }
+.value > p:first-child { font-size: var(--type-h4-size); line-height: var(--type-h4-leading); font-weight: var(--type-h4-weight); font-variant-numeric: tabular-nums; }
+.field { display: grid; gap: var(--space-2xs); min-width: 0; align-content: start; }
+.field > label { font-weight: var(--type-body-sm-strong-weight); }
+.field > label .quiet, .field > .check { font-weight: var(--type-body-sm-weight); }
+.check { display: flex; align-items: center; gap: var(--space-sm); min-height: var(--min-target); }
+.check input { width: 16px; height: 16px; margin: 0; accent-color: var(--primary); }
+/* The design system has no select. This is the native one with the look of its Input. */
+.select { width: 100%; min-width: 0; min-height: var(--row-height); padding-inline: var(--space-sm); border: 1px solid transparent; border-radius: var(--radius-3xl); background: color-mix(in srgb, var(--input) 50%, transparent); color: inherit; font: inherit; }
+.select:focus-visible { outline: none; border-color: var(--ring); }
+.select[aria-invalid] { border-color: var(--destructive); }
+.conflict { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); padding: var(--space-sm) var(--space-md); border-radius: var(--radius-lg); background: var(--muted); }
+.conflict span { flex: 1 1 100%; }
+.disclose { justify-self: start; text-align: start; }
+.disclose .icon { transition: transform var(--duration-hover) var(--ease-reveal); }
+.disclose:dir(rtl) .icon { transform: rotate(180deg); }
+.disclose[aria-expanded="true"] .icon { transform: rotate(90deg); }
+/* The words on these two come from an agent, so they can be long. */
+.disclose, .action button { max-width: 100%; overflow-wrap: anywhere; }
+.action { display: grid; gap: var(--space-xs); justify-items: start; }
+/* A message under one of two buttons must not move the other one. */
+.row > .action { display: contents; }
+.row > .action > p { flex: 1 1 100%; order: 1; }
+.action button[aria-disabled] { opacity: .5; cursor: default; }
+.action[data-state="rejected"] p, .action[data-state="failed"] p { color: var(--alert-text); }
+.action[data-state="succeeded"] p { color: var(--positive-text); }
+.action [aria-busy] .icon, .connection[data-connection="connecting"] .icon { animation: turn 1s linear infinite; }
+@keyframes turn { to { transform: rotate(1turn); } }
+
+.notice { display: flex; gap: var(--space-sm); padding: var(--space-md); border-radius: var(--radius-lg); background: var(--muted); }
+.notice .icon { margin-top: 3px; }
+.notice[data-tone="success"] .icon { color: var(--positive-text); }
+.notice[data-tone="warning"] .icon { color: var(--warning-text); }
+.scroll { max-height: 240px; overflow: auto; border: 1px solid var(--hairline); border-radius: var(--radius-lg); scrollbar-color: var(--scrollbar-thumb) transparent; }
+.scroll:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+table { width: 100%; border-collapse: collapse; }
+/* A number stays in one piece. */
+[data-align="end"] { overflow-wrap: break-word; }
+th, td { padding: var(--space-xs) var(--space-md); text-align: start; }
+th { position: sticky; top: 0; background: var(--card); color: var(--muted-foreground); font-weight: var(--type-caption-weight); }
+tr + tr td { border-top: 1px solid var(--hairline); }
+[data-align="end"], .number { text-align: end; font-variant-numeric: tabular-nums; }
+.chart { display: grid; grid-template-columns: fit-content(40%) minmax(20%, 1fr) auto; gap: var(--space-xs) var(--space-sm); padding-top: var(--space-sm); list-style: none; }
+.chart li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; }
+.chart .number { min-width: 3.5em; }
+.bar { height: 8px; }
+.bar i { display: block; height: 100%; border-radius: var(--radius-xs); background: var(--chart-1); }
+.failures { border-top: 1px solid var(--hairline); padding-top: var(--space-md); }
+.failures .row { padding-top: var(--space-sm); }
+/* One line where it fits. With large or wide letters the words go on in the next line. */
+.failures button, .agent button { max-width: 100%; height: auto; min-height: 2rem; padding-block: var(--space-2xs); white-space: normal; }
+
+@media (max-width: 860px) { .cards { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 480px) { .card { padding: var(--space-lg); } .select { font-size: var(--type-body-size); } }
+@media (pointer: coarse) { .check { min-height: var(--touch-target); } }
+@media (prefers-reduced-motion: reduce) { .disclose .icon { transition: none; } .icon { animation: none !important; } }

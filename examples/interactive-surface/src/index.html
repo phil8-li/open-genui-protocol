@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Trip plan</title>
+  <link rel="icon" href="data:,">
+  <script>
+    // The design system reads the class `dark`. This page follows the system.
+    const dark = matchMedia("(prefers-color-scheme: dark)")
+    const paint = () => document.documentElement.classList.toggle("dark", dark.matches)
+    dark.addEventListener("change", paint)
+    paint()
+  </script>
+  <link rel="stylesheet" href="page.css">
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="page.js"></script>
+</body>
+</html>
