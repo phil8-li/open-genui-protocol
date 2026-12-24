@@ -14,7 +14,7 @@ A person always sees what happened to a request. Code for 0.2.0 compiles and run
 
 ### Changed
 
-- `./dom` draws `action.last` beside its button when the present offer has no message of its own. A button that repeats its action shows the message of its last one. The message is in an element with `role="status"` that is there from the press on and stays, empty when there is nothing to say. Check a stylesheet that gives `[data-part="message"]` a background, a border or a padding. The [example stylesheet](docs/RENDERERS.md#example-stylesheet) puts a gap between the button and its message.
+- `./dom` draws `action.last` beside its button when the present offer has no message of its own. The message is in an element with `role="status"` that is there from the press on and stays, empty when there is nothing to say. Check a stylesheet that gives `[data-part="message"]` a background, a border or a padding. The [example stylesheet](docs/RENDERERS.md#example-stylesheet) puts a gap between the button and its message.
 - `./surface` is 0.8% larger and `./dom` 0.9%. [Sizes](docs/PERFORMANCE.md#size)
 - CI: each job of the test workflow stops after 6 minutes.
 
