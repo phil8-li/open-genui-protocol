@@ -77,6 +77,7 @@ In a `./tree` batch, each touched parent gets one child list that the batch may 
 | An optional `epoch` names a run | A stricter comparison of revisions | A restart at revision 0 is legal |
 | User values belong to the session | Values in the control | A control can go away and come back |
 | An action id is made from the content | A random id | It has to be the same after a reload |
+| The last answer of a node is part of its view, in `action.last` | The answer in `action.message` of the new offer | A host must be able to tell an answer to this offer from one to an earlier offer |
 | A plain JSON catalog with a small checker | A schema library | Size, a dependency, and use from other languages |
 | `moveBefore` when the browser has it | Only `insertBefore` | `insertBefore` ends a composition and loses focus |
 

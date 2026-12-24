@@ -4,7 +4,7 @@ For the next maintainer. How to work on the code is in [AGENTS.md](../AGENTS.md)
 
 ## State
 
-Version 0.2.0 has two generations in one package:
+Version 0.2.1 has two generations in one package:
 
 - **Protocol 1**: `.`, `./events` and `./tree`, from 0.1.0. They get corrections and no new features. Do not remove them. Consumers pin commits, so nobody can count them.
 - **Protocol 2**: `./surface`, `./dom`, `./react` and `./inspect`. New work goes here.
@@ -16,10 +16,15 @@ Version 0.2.0 has two generations in one package:
 - 100,000 random operations against a simple tree for each of the two trees, 3,000 streams in random order, and 600 seconds in real time: 0 wrong states.
 - Old, new and old version on 1,000 surfaces and on 1,000 stored states: no difference.
 
+## Checked for 0.2.1
+
+- `action.last`, every order of results, and two pages with one id: a random test against a simple list, and 18 breaks of one line each that the tests notice.
+- Checkpoints from 0.2.0 to this version and back, with the real files of both.
+- The answer beside its button in Chromium: one text change in one `role="status"` element, and the description of the button.
+
 ## Not checked, or not good enough
 
 - Everything that [COMPATIBILITY.md](COMPATIBILITY.md) marks as not tested. First of all: Safari, Firefox, a system input method and a screen reader.
-- The CI matrix and the browser job are new and did not run on the CI service yet. Read their first run.
 - `npm audit` did not run. Run it once.
 - Three size targets and one memory target are missed. [The values](PERFORMANCE.md#size)
 - The wall-clock values were measured on a busy machine.

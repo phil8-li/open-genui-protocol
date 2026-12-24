@@ -7,7 +7,7 @@ What was tested, with which version, and what was not. "Not tested" means that n
 | Where | State | What ran |
 | --- | --- | --- |
 | Node.js 22.24.0, 24.24.0, 26.8.2 on macOS | Tested | Clean install, build, type check, the full test suite, the packed archive in empty folders with and without React, and the 74 tests of 0.1.0 with the new files |
-| Node.js 22, 24, 26 on Linux | Set up in CI | The workflow file has these jobs. They did not run before this version was written. |
+| Node.js 22, 24, 26 on Linux | Tested in CI | The jobs of [test.yml](../.github/workflows/test.yml), also with the Chrome of the runner. They passed for 0.2.0. |
 | Node.js below 22 | Not supported | `engines` asks for 22 |
 | Chromium 153, headless shell and full browser | Tested | 93 combinations of a control and an event, with and without `Element.moveBefore`; a composition through the debugging protocol; 5,000 random events against a fresh mount; keyboard order; 1,000 mounts |
 | WebKit of macOS 27.2 | Partly tested | Ten checks of `renderKeyed` during development, before the last fixes. Not `./dom`. |
@@ -51,7 +51,7 @@ A producer cannot know the version of a consumer by itself. Send `session.hello(
 | Data | Written by | Read by |
 | --- | --- | --- |
 | `State` and `ReplayCheckpoint` as JSON | Any version | Any version. 0.1.0 ignores `epoch` and `retiredEpochs`. |
-| `SurfaceCheckpoint`, `version: 1` | `./surface` | `./surface`. A higher version gives `unsupported_checkpoint` and changes nothing. |
+| `SurfaceCheckpoint`, `version: 1` | `./surface` | `./surface`. 0.2.0 and 0.2.1 read each other's: 0.2.0 skips `last` of an action, and 0.2.1 works without it. A higher version gives `unsupported_checkpoint` and changes nothing. |
 | `Recording`, `version: 1` | `./inspect` | `./inspect`. Another version gives no events. |
 
 Old, new and old again was tested: 1,000 running surfaces with 2,542 fields, and 1,000 stored replay states of which 444 had lost an event. There was no difference in items, drafts or revision. [How to go back](MIGRATION.md#go-back)

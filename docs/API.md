@@ -32,7 +32,7 @@ session.receive({ v: 2, type: "surface.started", data: { surfaceId: "invoice", e
 const view = session.surface("invoice")
 console.log(view.act("yes").action.status) // pending
 await new Promise((done) => setTimeout(done))
-console.log(view.getNode("yes").action) // { name: "approve", state: "done", message: "Approved 40" }
+console.log(view.getNode("yes").action) // { name: "approve", state: "done", message: "Approved 40", last: { id: "a_…", status: "succeeded", message: "Approved 40" } }
 console.log(view.act("yes").code) // already_done
 ```
 
@@ -59,7 +59,7 @@ Returns a `SurfaceSession`. It throws `RangeError` for a limit or a timeout that
 | `surfaceIds()` | Ids of the open surfaces. |
 | `subscribe(listener)` | Calls `listener(change)` after each commit. Returns the function that stops it. |
 | `actions(surfaceId?)` | The `ActionRecord` list. |
-| `settleAction(id, outcome)` | Records a result that arrived another way. `false` when the id is unknown or the action already has that kind of result. |
+| `settleAction(id, outcome)` | Records a result that arrived another way. `false` when the id is unknown or the result corrects nothing: a refusal corrects a failure, and a success corrects both. |
 | `retryAction(id)` | `ActResult`. Sends a failed, rejected or unknown action again. |
 | `checkpoint({ inputs? })` | `SurfaceCheckpoint`, plain JSON. |
 | `restore(checkpoint)` | `RestoreResult`. Restores everything or nothing. |
@@ -70,7 +70,7 @@ Returns a `SurfaceSession`. It throws `RangeError` for a limit or a timeout that
 | Member of `SurfaceView` | Result |
 | --- | --- |
 | `id`, `size`, `info()` | The id, the number of nodes, and `SurfaceInfo` (revision, epoch, status, `waiting`, `missing`, error). |
-| `getNode(id)` | `ViewNode`: `type`, resolved `props`, and `degraded`, `input` or `action` where they apply. |
+| `getNode(id)` | `ViewNode`: `type`, resolved `props`, and `degraded`, `input` or `action` where they apply. `action.message` belongs to what the node offers now, and [`action.last`](PROTOCOL.md#actions) is the answer to its last request. |
 | `getChildIds(id)`, `getParentId(id)`, `getNextId(id)` | The structure. The root container has the id of the surface. |
 | `getData(pointer?)`, `snapshot()` | The data of the surface, and the whole surface as a `WireRoot` without user values. |
 | `inputs()` | What the user sees in each control, in document order. |
@@ -136,7 +136,7 @@ Needs `react` 18 or newer in your project. See [the example](RENDERERS.md#react-
 
 | Name | Meaning |
 | --- | --- |
-| `Surface` | Props `session`, `surfaceId`, `components` and `fallback`. Draws the surface with your components, and [text for everything else](RENDERERS.md#react-adapter-phil8-liopen-genui-protocolreact). |
+| `Surface` | Props `session`, `surfaceId`, `components`, `fallback` and `renderAlert(info)`. Draws the surface with your components, and [text for everything else](RENDERERS.md#react-adapter-phil8-liopen-genui-protocolreact). `renderAlert` replaces the alert of a failed surface, or leaves it out with `() => null`. |
 | `useSurface(session, surfaceId)` | `SurfaceInfo`, or `undefined` before the start |
 | `useSurfaceNode(session, surfaceId, nodeId)` | `ViewNode`, or `undefined` |
 | `useSurfaceChildren(session, surfaceId, nodeId)` | Child ids |
