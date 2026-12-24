@@ -1195,7 +1195,36 @@ try {
       assert.equal(await page.getByRole("button", { name: "Pay" }).isEnabled(), true)
       await cdp.detach()
     }
-    console.log("Answers passed: ./dom and ./react show a refusal next to its button before and after the new offer, and a live region gets it one time (no screen reader was used)")
+    // Every control of ./dom that can send a request, also a repeated one, which has no `pending` in its view.
+    const controls = [
+      [{ type: "button", text: "Add" }, (el) => el.getByRole("button").click(), "button"],
+      [{ type: "field", label: "Note" }, async (el) => { await el.getByRole("textbox").fill("a"); await el.getByRole("textbox").blur() }, "textbox"],
+      [{ type: "checkbox", label: "Agree" }, (el) => el.getByRole("checkbox").click(), "checkbox"],
+      [{ type: "table", label: "Rooms", selectable: true, columns: [{ key: "n", label: "N" }], children: [{ id: "r", type: "row", cells: { n: 1 } }] }, (el) => el.getByRole("radio").click(), "table"],
+      [{ type: "chart", label: "Latency", points: ["Mon"], series: [{ name: "p95", values: [12] }] }, (el) => el.locator("rect[data-point]").click(), "figure"],
+    ]
+    for (const [node, press, role] of controls) {
+      await page.goto(`${baseUrl}/__test__`)
+      await page.evaluate(async ({ node, sessionModUrl }) => {
+        const { createSurfaceSession } = await import(sessionModUrl), { mountSurface } = await import("/dist/dom.js"), session = window.__s = createSurfaceSession({ onAction() {} })
+        session.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [{ id: "c", liveAction: true, action: { name: "go", repeat: true }, ...node }] } } })
+        session.receive({ type: "surface.completed", data: { surfaceId: "s", revision: 0 } })
+        mountSurface(document.querySelector("#root"), session, "s")
+      }, { node, sessionModUrl })
+      await press(page.locator("#root"))
+      const told = await page.evaluate(async () => {
+        const status = document.querySelector('[role="status"]'), told = []
+        new MutationObserver(() => told.push(status.textContent)).observe(status, { childList: true, characterData: true, subtree: true })
+        window.__s.settleAction(window.__s.actions()[0].id, { status: "rejected", message: "Not today." })
+        await new Promise((done) => setTimeout(done, 30))
+        return [told, document.querySelectorAll('[role="status"], [role="alert"]').length]
+      })
+      assert.deepEqual(told, [["Not today."], 1], node.type)
+      const cdp = await page.context().newCDPSession(page), { nodes } = await cdp.send("Accessibility.getFullAXTree")
+      assert.equal(nodes.find((other) => other.role?.value === role)?.description?.value, "Not today.", `${node.type}: the description`)
+      await cdp.detach()
+    }
+    console.log("Answers passed: ./dom and ./react show a refusal next to its button before and after the new offer, ./dom also at each other control, and a live region gets it one time (no screen reader was used)")
   }
 
   // ------------------------------------------------------------------ 6. inspector.html: every interface at every step, no other host
