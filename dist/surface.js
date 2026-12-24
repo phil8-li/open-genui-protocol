@@ -112,7 +112,10 @@ export function createSurfaceSession(options = {}) {
         const owns = component?.definition.owns, owned = owns === undefined ? undefined : s.inputs.get(inputKey(owns, nodeId));
         return owned && holds(component, owned.value) ? owned : undefined;
     }
-    const hasRow = (s, table, id) => s.tree.get(id)?.parent === table;
+    function hasRow(s, table, id) {
+        const row = s.tree.get(id), look = row?.parent === table ? shown(s, row) : undefined;
+        return look?.type === "row" && !look.degraded;
+    }
     function inputOf(s, entry, look) {
         const { component, props } = look, { owns } = component.definition;
         if (owns === undefined)
@@ -249,14 +252,21 @@ export function createSurfaceSession(options = {}) {
             }
         }
         review(s, updated.length ? commit.updated.filter((entry) => !updated.includes(entry.id)) : commit.updated, updated, true);
-        if (s.pickers.size && (commit.placed.length || commit.removed.length))
-            for (const table of s.pickers) {
-                const input = table.view?.input;
-                if (s.tree.get(table.id) !== table || !input?.value)
-                    s.pickers.delete(table);
-                else if (hasRow(s, table, String(input.value)) === (input.problem === "not_an_option"))
-                    review(s, [table], updated, false);
-            }
+        const pick = (table) => {
+            const input = table.view?.input;
+            if (s.tree.get(table.id) !== table || !input?.value)
+                s.pickers.delete(table);
+            else if (hasRow(s, table, String(input.value)) === (input.problem === "not_an_option"))
+                review(s, [table], updated, false);
+        };
+        if (s.pickers.size) {
+            if (commit.placed.length || commit.removed.length)
+                s.pickers.forEach(pick);
+            else
+                for (const { id, parent } of commit.updated)
+                    if (parent && s.pickers.has(parent) && parent.view?.input?.value === id)
+                        pick(parent);
+        }
         if (s.tree.senders.size)
             for (const id of [...updated, ...commit.removed, ...commit.fresh.map((entry) => entry.id)])
                 review(s, s.tree.senders.get(id) ?? NONE, updated, false);

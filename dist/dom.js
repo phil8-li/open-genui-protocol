@@ -858,6 +858,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                             tr.insertBefore(radioTd, tr.children[0] ?? null);
                         }
                         const on = sel === node.id;
+                        setBool(radio, "disabled", !!curNode.degraded);
                         if (!on && radio.checked)
                             radio.checked = false;
                         setAttrs(radio, { name: `${prefix}${pid}-sel`, "aria-label": `Select ${(keys.length ? fmt(own(keys[0])) : "") || node.id}` });

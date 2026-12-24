@@ -25,7 +25,7 @@ for (const entry of inspector.entries()) console.log(entry.kind, entry.outcome, 
 | The producer's new value does not show in a field | The user has a value there | This is the rule. Show `input.conflict`, and call `resolveConflict` or `clearInput`. |
 | The interface stops and `info().waiting` is `snapshot` | An event is lost | Pass `onSnapshotNeeded`, and let the producer answer with a `surface.started` of the present state. |
 | An unknown component shows as text or as a group | The catalog does not have it | `degraded` has the type and the reason. Add it to the catalog, or upgrade the package. |
-| An action is refused although a row or a point was chosen | The row or the point is gone: `input.problem` is `not_an_option` | The user chooses again. Keep the ids of rows stable when you send them again. |
+| An action is refused although a row or a point was chosen | The row or the point is gone, or the row is degraded: `input.problem` is `not_an_option` | The user chooses again. Keep the ids of rows stable when you send them again. |
 | A picture shows only its label | The renderer requests nothing by itself | Pass `resolveAsset`. |
 | The elements have no style | The package has no stylesheet | Start from [the example](RENDERERS.md#example-stylesheet). |
 | Focus or text is lost on each update | The application builds the root again | Call `mountSurface` once and keep the root in the page. |

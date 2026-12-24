@@ -43,7 +43,7 @@ type Surface = {
   readonly id: string
   readonly tree: LiveTree
   readonly inputs: Map<string, Owned>
-  /** Tables whose view shows a selected row. When rows come or go, the row can be gone. */
+  /** Tables whose view shows a selected row. When rows come, go or change, the row can be gone or unusable. */
   readonly pickers: Set<Entry>
   readonly view: SurfaceView
   readonly slot: Slot
@@ -182,7 +182,11 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
     return owned && holds(component!, owned.value) ? owned : undefined
   }
 
-  const hasRow = (s: Surface, table: Entry, id: string): boolean => s.tree.get(id)?.parent === table
+  /** Only what a renderer offers as a choice: a child that is shown as a row, and not in place of something unknown. */
+  function hasRow(s: Surface, table: Entry, id: string): boolean {
+    const row = s.tree.get(id), look = row?.parent === table ? shown(s, row) : undefined
+    return look?.type === "row" && !look.degraded
+  }
 
   function inputOf(s: Surface, entry: Entry, look: Shown): InputView | undefined {
     const { component, props } = look, { owns } = component.definition
@@ -325,10 +329,14 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
       }
     }
     review(s, updated.length ? commit.updated.filter((entry) => !updated.includes(entry.id)) : commit.updated, updated, true)
-    if (s.pickers.size && (commit.placed.length || commit.removed.length)) for (const table of s.pickers) {
+    const pick = (table: Entry) => {
       const input = table.view?.input
       if (s.tree.get(table.id) !== table || !input?.value) s.pickers.delete(table)
       else if (hasRow(s, table, String(input.value)) === (input.problem === "not_an_option")) review(s, [table], updated, false)
+    }
+    if (s.pickers.size) {
+      if (commit.placed.length || commit.removed.length) s.pickers.forEach(pick)
+      else for (const { id, parent } of commit.updated) if (parent && s.pickers.has(parent) && parent.view?.input?.value === id) pick(parent)
     }
     // What an action sends decides whether it was sent before.
     if (s.tree.senders.size) for (const id of [...updated, ...commit.removed, ...commit.fresh.map((entry) => entry.id)]) review(s, s.tree.senders.get(id) ?? NONE, updated, false)

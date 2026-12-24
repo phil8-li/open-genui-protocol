@@ -307,6 +307,41 @@ test("a chosen row or point that is gone is a problem, and an action does not se
   assert.deepEqual([view.act("pay").ok, calls[0].args], [true, { row: "r3", point: "1" }])
 })
 
+test("only a child that is shown as a row can be chosen, and the table follows when that changes", () => {
+  const row = (id, more = {}) => ({ id, type: "row", cells: { n: id }, ...more })
+  const { view, send, calls, changes } = open([
+    { id: "t", type: "table", label: "T", selectable: true, columns: [{ key: "n", label: "N" }], children: [row("r1"), row("bound", { cells: { $bind: "/cells" } }), text("note"), { id: "bad", type: "row" }, { id: "later", type: "row_v9", fallback: { type: "row", cells: { n: 1 } } }] },
+    { id: "pay", type: "button", text: "Pay", liveAction: true, action: { name: "pay", args: { row: { $input: "t" } }, repeat: true } },
+  ], { onAction: () => ({ status: "succeeded" }) }, { data: { cells: { n: 2 } } })
+  const problem = () => view.getNode("t").input.problem
+  for (const id of ["note", "bad", "later"]) {
+    assert.equal(view.setInput("t", id), true)
+    assert.deepEqual([problem(), view.act("pay").code, calls.length], ["not_an_option", "invalid_input", 0], id)
+  }
+  // The chosen row changes and not the list: the row stops to be a choice, and is one again.
+  for (const [id, away, back] of [
+    ["r1", { op: "set", nodeId: "r1", props: { requires: ["row@9"] } }, { op: "set", nodeId: "r1", unset: ["requires"] }],
+    ["r1", { op: "replace", nodeId: "r1", node: { id: "r1", type: "text", text: "Gone" } }, { op: "replace", nodeId: "r1", node: row("r1") }],
+    ["r1", { op: "replace", nodeId: "r1", node: { id: "r1", type: "row" } }, { op: "replace", nodeId: "r1", node: row("r1") }],
+    ["bound", { op: "data", path: "/cells", value: "words" }, { op: "data", path: "/cells", value: { n: 3 } }],
+  ]) {
+    view.setInput("t", id)
+    assert.equal(problem(), undefined)
+    const sent = calls.length
+    send(away)
+    assert.deepEqual([problem(), [...changes.at(-1).updated].sort()], ["not_an_option", [id, "t"].sort()], JSON.stringify(away))
+    assert.deepEqual([view.act("pay").code, calls.length], ["invalid_input", sent])
+    send(back)
+    assert.deepEqual([problem(), [...changes.at(-1).updated].sort()], [undefined, [id, "t"].sort()], JSON.stringify(back))
+    assert.deepEqual([view.act("pay").ok, calls.at(-1).args], [true, { row: id }])
+  }
+  // A row that is not chosen leaves the table as it is.
+  view.setInput("t", "r1")
+  const before = view.getNode("t")
+  send({ op: "data", path: "/cells", value: "words" })
+  assert.equal(view.getNode("t"), before)
+})
+
 test("a snapshot and a restore check the chosen row too", () => {
   const row = (id) => ({ id, type: "row", cells: { n: id } }), table = (...ids) => ({ id: "t", type: "table", label: "T", selectable: true, columns: [{ key: "n", label: "N" }], children: ids.map(row) })
   const { session, view, changes } = open([table("a", "b")])
