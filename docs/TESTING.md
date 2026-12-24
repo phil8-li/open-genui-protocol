@@ -1,80 +1,84 @@
-# Verification
+# Testing
 
-Run from the repository root with Node.js 24 (minimum supported engine: Node.js 22). See [setup instructions](../README.md) for prerequisites.
+Run everything from the repository root with Node.js 22 or newer.
 
 ```sh
 npm ci
 npm run typecheck
 npm test
-node example.mjs
 ```
 
-## Acceptance scenario
+## Commands
 
-A price changes while a user edits a field. Preserve the local draft and focus. Reject a batch if its last operation targets a missing node.
+The time is one run on a busy development machine (Apple M5 Pro), with the build.
 
-Validate event size and revision before mutation. Reject duplicate IDs, out-of-range inserts and replacement ID changes. Check that failed patches do not mutate the root.
+| Command | Time | What it proves |
+| --- | ---: | --- |
+| `npm run test:smoke` | 35 s | The two examples run. |
+| `npm test`, `npm run test:regression` | 52 s | Build, then every test in `test.mjs` and `tests/*.test.mjs` |
+| `npm run test:integration` | 56 s | Three scripts in a real Chromium: the main entry, a composition, and `./dom` with `./react`, `inspector.html` and the quick start of the README. Needs `CHROME_BIN`. |
+| `npm run test:compatibility` | 75 s | Packs the archive and installs it in empty folders, with and without React. A consumer of 0.1.0 and two of 0.2.0 compile and run. |
+| `npm run test:performance` | 54 s | Old and new paths in turn. Needs the full Git history. |
+| `npm run test:stress` | 51 s | 30 seconds of events in real time with loss, repeats, late events and a busy user |
+| `npm run test:soak` | 10 min | The same for 600 seconds with a reload each minute. The heap must not grow by more than 2 MB. |
 
-## Stress tests and performance
+The browser scripts look for `/usr/bin/google-chrome`. Give another path like this:
 
-`npm test` runs 74 fast Node tests across [test.mjs](../test.mjs) (44 core, boundary, rollback, action-key, and history-dedup tests), [tests/tree-events.test.mjs](../tests/tree-events.test.mjs) (15 tree/events perf, isolation, observability, and proxy/DAG tests), and [tests/renderer-conflicts.test.mjs](../tests/renderer-conflicts.test.mjs) (15 renderer UX, focus-anchored reordering, IME composition, selectable options, delete/recreate, multi-form, conflict policy, and observer tests). Synthetic DOM tests use [fixtures/dom.mjs](../fixtures/dom.mjs). Real browser frame-time, IME, focus/selection, and `replay.html` verification runs separately in headless Chromium via [tests/browser-cdp.mjs](../tests/browser-cdp.mjs) (zero npm dependencies). Avoid timing thresholds in unit tests; count changed entries, rerendered nodes, validator calls, and remaining handlers instead.
+```sh
+CHROME_BIN="/path/to/chrome" npm run test:integration
+```
+
+For fault injection alone, run the tests with bad events, failures at every position of a batch, and callbacks that throw:
+
+```sh
+node --test tests/surface-order.test.mjs tests/surface-tree.test.mjs tests/flat-recovery.test.mjs tests/tree-operations.test.mjs
+```
+
+Two long random tests have a switch for quick local work: `SURFACE_RANDOM_OPS` (100,000 operations) and `SURFACE_SCHEDULES` (10,000 orders). Do not lower them in CI.
+
+## Which file tests what
+
+| File | Content |
+| --- | --- |
+| `test.mjs`, `tests/tree-events.test.mjs`, `tests/renderer-conflicts.test.mjs` | The contract of 0.1.0. Do not edit these to make a change pass. |
+| `tests/surface-order.test.mjs` | Order, gaps, epochs, buffers, callbacks (invariants 1, 2, 3, 10, 12) |
+| `tests/surface-tree.test.mjs` | Operations, rollback, identity, data, limits (1, 4, 10) |
+| `tests/surface-inputs.test.mjs` | User values, conflicts, passwords (5, 8) |
+| `tests/surface-actions.test.mjs` | Action list, retry, timeouts, abort (6, 7) |
+| `tests/surface-compat.test.mjs` | Newer messages, hostile input, checkpoints, trace, downgrade (8, 9, 11) |
+| `tests/dom-surface.test.mjs`, `tests/surface-browser.mjs` | `./dom` and `./react`, on a simulated DOM and in Chromium |
+| `tests/flat-recovery.test.mjs`, `tests/flat-input.test.mjs` | New options of the main entry |
+| `tests/tree-operations.test.mjs` | New operations of `./tree` against a simple reference tree |
+| `tests/inspect.test.mjs`, `tests/interfaces.test.mjs` | Recorder, redaction and inspector, and nine complete interfaces |
+| `tests/size.test.mjs` | The size budgets |
+| `tests/docs.test.mjs` | Every code sample runs, every public name and code is documented, every link has a target |
+| `tests/packed-consumer.mjs`, `fixtures/consumer*.mts` | The packed archive |
+
+The numbers are those of the [invariants](ARCHITECTURE.md#invariants). Random tests use the seed 20261223, so a failure repeats.
+
+Do not put time limits into unit tests. Count changed nodes, renders and handlers instead, and use the benchmarks for time. [How to measure](PERFORMANCE.md#measure-it-yourself)
+
+## Built files
+
+`dist/` is in Git, because an installation from GitHub needs it. After a build it must not differ:
 
 ```sh
 npm run build
-node bench.mjs                                     # needs Git history containing a27f926
-node --expose-gc bench.mjs                         # also stream 50 MiB through a 32-slot ring
-node --expose-gc bench-extended.mjs --rounds 10    # interleaved A/B P50/P95 vs pinned 8dcabf9
-node tests/browser-cdp.mjs --root . --mode candidate  # real Chromium CDP frame-time, IME & reorder check
-# Alternative for a shallow checkout: supply an existing built baseline
-node bench.mjs /path/to/baseline-checkout
-node --expose-gc bench-extended.mjs --baseline /path/to/baseline-checkout --rounds 10
+test -z "$(git status --porcelain -- dist)"
 ```
 
-[bench.mjs](../bench.mjs) compares distribution code against `a27f926`, while [bench-extended.mjs](../bench-extended.mjs) runs interleaved A/B rounds with a deterministic PRNG seed against pinned `8dcabf9` (materialized into a private temporary directory cleaned up on exit) and records warmup, sample counts, P50/P95/P99, peak RSS/heap, `dist/` sizes, configured upper-limit and over-limit rejection parity, 1,000-instance isolation, and 100,000 mount/unmount listener cleanup. The writable default, opt-in immutable chain, flat immutable mode, and session are measured separately. Optional post-GC heap deltas include unrelated V8 collections and are not peak memory or a guaranteed bound.
-
-### Per-operation latency
-
-Run `node bench-latency.mjs grouped` and `node bench-latency.mjs flat` as separate processes on each built revision, using the same script. Each emits JSON lines with nearest-rank p50/p95/p99/max milliseconds, per-round totals, median setup time (five observations), heap sampled every 32 operations and at round end, and process high-water RSS (KiB, cumulative). Setup includes admission for indexed modes. Timed updates exclude fixture construction, assertions and memory sampling. Each mode gets warmup (50 writable or 1,000 indexed/parser), then five independent rounds of 10,000 sequential one-op batches per mode (100 per round for the additional writable validator probe). Grouped means 100 groups of 99 leaves; flat means 10,000 direct children. The event parser runs separately in the grouped process. No default limit is changed.
-
-## Distribution check
-
-Run `npm pack --dry-run`, inspect the file list, then pack and install the tarball in a clean temporary directory outside this checkout:
+## Project site
 
 ```sh
-npm pack --dry-run
-TARBALL="$(npm pack --silent)"
-TMP_DIR="$(mktemp -d)"
-(
-  cd "$TMP_DIR"
-  npm init -y >/dev/null
-  npm install "$OLDPWD/$TARBALL"
-  cp "$OLDPWD/fixtures/consumer.mts" .
-  "$OLDPWD/node_modules/.bin/tsc" --strict --module NodeNext --target ES2022 consumer.mts
-  node consumer.mjs
-  node --input-type=module -e '
-    import assert from "node:assert/strict"
-    import { apply, renderText, replay } from "@phil8-li/open-genui-protocol"
-    import { parseSurfaceEvent } from "@phil8-li/open-genui-protocol/events"
-    import { patchTree } from "@phil8-li/open-genui-protocol/tree"
-    const root = { id: "root", children: [{ id: "g", type: "group", children: [] }] }
-    const next = patchTree(root, [{ op: "insert", parentId: "g", index: 0, node: { id: "leaf", type: "text" } }])
-    assert.equal(next?.children[0].children[0].id, "leaf")
-    assert.equal(root.children[0].children.length, 0)
-    assert.ok(parseSurfaceEvent({ type: "surface.completed", data: { surfaceId: "s1", revision: 0 } }))
-    assert.equal(typeof apply, "function")
-    assert.equal(typeof renderText, "function")
-    assert.equal(typeof replay, "function")
-  '
-)
-rm -rf "$TMP_DIR" "$TARBALL"
+node site/check.mjs --only static
+node site/aeo-gen.mjs --check
+node site/aeo-audit.mjs
 ```
 
-Compare a fresh build to the tracked `dist/` files (`npm run build && test -z "$(git status --porcelain -- dist)"`). Record any unverified interactive checks (such as real-browser IME composition or assistive-technology screen-reader announcements) separately in [HANDOFF.md](HANDOFF.md).
+`site/browser-test.mjs` clicks through the site in a browser. Start `node site/serve.mjs` first, then run this in a second terminal:
 
-## Browser reconciliation
+```sh
+PLAYWRIGHT_MODULE=node_modules/playwright-core/index.mjs CHROME_BIN="/path/to/chrome" node site/browser-test.mjs
+```
 
-Run `npm run build` then `CHROME_BIN=/usr/bin/google-chrome node fixtures/browser-ime.mjs`. This optional check drives Chromium's native composition API over a debugging pipe and imports the compiled modules without a web server. It asserts the original focused input, draft, selection and composition survive both a price replacement and an inserted sibling, then checks a committed CJK value and action deduplication after replay. It is not a system keyboard or assistive technology test.
-
-## Project site in Chromium
-
-With the preview running (`node site/serve.mjs`), run `node site/browser-test.mjs` in a second terminal. It uses an existing Playwright installation. Set `PLAYWRIGHT_MODULE` to its ESM entry and optionally `CHROME_BIN` to a Chromium executable. Pass the full site URL with a trailing slash as the first argument for a different preview port or deployment. This optional check is separate from the dependency-free site build and the Node test count.
+What no test covers is in [COMPATIBILITY.md](COMPATIBILITY.md).

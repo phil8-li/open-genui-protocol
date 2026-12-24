@@ -1,11 +1,12 @@
 {
   "name": "@phil8-li/open-genui-protocol",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "type": "module",
   "engines": {
     "node": ">=22.0.0"
   },
+  "sideEffects": false,
   "files": [
     "dist"
   ],
@@ -22,18 +23,54 @@
     "./tree": {
       "types": "./dist/tree.d.ts",
       "default": "./dist/tree.js"
+    },
+    "./surface": {
+      "types": "./dist/surface.d.ts",
+      "default": "./dist/surface.js"
+    },
+    "./dom": {
+      "types": "./dist/dom.d.ts",
+      "default": "./dist/dom.js"
+    },
+    "./react": {
+      "types": "./dist/react.d.ts",
+      "default": "./dist/react.js"
+    },
+    "./inspect": {
+      "types": "./dist/inspect.d.ts",
+      "default": "./dist/inspect.js"
+    }
+  },
+  "peerDependencies": {
+    "react": ">=18"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
     }
   },
   "scripts": {
-    "build": "tsc",
-    "test": "npm run build && node --test test.mjs tests/tree-events.test.mjs tests/renderer-conflicts.test.mjs",
+    "build": "tsc && tsc --declaration false --removeComments",
+    "test": "npm run build && node --test test.mjs tests/*.test.mjs",
+    "test:smoke": "npm run build && node example.mjs && node examples/headless.mjs",
+    "test:regression": "npm test",
     "test:browser": "npm run build && node tests/browser-cdp.mjs",
+    "test:integration": "npm run build && node tests/browser-cdp.mjs && node fixtures/browser-ime.mjs && node tests/surface-browser.mjs --session real",
+    "test:performance": "node --expose-gc bench-extended.mjs",
+    "test:stress": "npm run build && node tests/stress/surface-stress.mjs --seconds 30",
+    "test:soak": "npm run build && node tests/stress/surface-stress.mjs --seconds 600",
+    "test:compatibility": "node tests/packed-consumer.mjs",
     "bench": "node bench.mjs",
     "bench:extended": "node --expose-gc bench-extended.mjs",
     "prepack": "npm run build",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
+    "@types/react": "19.1.8",
+    "@types/react-dom": "19.1.6",
+    "playwright-core": "1.63.0",
+    "react": "19.1.0",
+    "react-dom": "19.1.0",
     "typescript": "5.9.3"
   },
   "description": "Render streaming JSON events as interactive UI in the browser. Validate revisions, apply patches atomically, and control when buttons become active.",

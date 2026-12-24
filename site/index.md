@@ -21,17 +21,25 @@ For a second example, open the [standalone replay](https://phil8-li.github.io/op
 
 ## What the package includes
 
+For nested interfaces with tables, charts, user values and actions:
+
+- `@phil8-li/open-genui-protocol/surface`: the headless session. It puts events in order, keeps what the user typed, gives each action an id and a result, and saves a checkpoint.
+- `@phil8-li/open-genui-protocol/dom` and `@phil8-li/open-genui-protocol/react`: draw a session with 13 built-in DOM components, or with your React components.
+- `@phil8-li/open-genui-protocol/inspect`: record, redact and replay a stream. Try the [inspector](https://phil8-li.github.io/open-genui-protocol/inspector.html).
+
+For flat surfaces, as in the studio on this site:
+
 - `@phil8-li/open-genui-protocol`: apply one event with `apply`, restore a sequence with `replay`, and display the result with `renderKeyed` or `renderText`.
 - `@phil8-li/open-genui-protocol/events`: validate JSON envelopes without a DOM.
-- `@phil8-li/open-genui-protocol/tree`: index nested nodes and apply a batch of replacements, inserts or removals atomically. Bring your own renderer for nested nodes.
+- `@phil8-li/open-genui-protocol/tree`: index nodes of your own types and apply a batch of operations atomically. Bring your own renderer.
 
-By default, an event can contain up to 512 KiB of JSON, an update can carry 1 to 256 patches, and a flat surface can hold up to 128 items. An update must advance the base revision by one. If any patch fails, the previous state remains intact.
+By default, an event of a flat surface can contain up to 512 KiB of JSON, an update can carry 1 to 256 patches, and the surface can hold up to 128 items. A nested surface can take events up to 4 MiB and hold up to 10,000 nodes. An update must advance the base revision by one. If any patch fails, the previous state remains intact.
 
 Limit frame bytes before parsing JSON. Validate custom node schemas, scope drafts to a session and surface, and authorize each action in the host application. A model cannot grant permission to act.
 
 ## Get started
 
-Use Git, npm and Node.js 22 or newer. CI uses Node.js 24. The MIT-licensed library has no runtime dependencies and three ES module entry points. The suite includes 44 Node tests.
+Use Git, npm and Node.js 22 or newer. CI uses Node.js 22, 24 and 26. The MIT-licensed library has no runtime dependencies and 7 ES module entry points. The suite has 270+ Node tests.
 
 ```sh
 git clone https://github.com/phil8-li/open-genui-protocol.git

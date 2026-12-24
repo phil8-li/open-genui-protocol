@@ -1,0 +1,341 @@
+# API reference
+
+Every public name of every entry point. The declaration files in `dist/` have the exact types, and an editor shows them. All entries are ES modules.
+
+| Entry | Names |
+| --- | --- |
+| [`./surface`](#surface) | `createSurfaceSession`, `readProtocolEvent`, `toFlatState`, `coreCatalog`, `commonProps`, `DEFAULT_LIMITS` |
+| [`./dom`](#dom) | `mountSurface` |
+| [`./react`](#react) | `Surface`, `useSurface`, `useSurfaceNode`, `useSurfaceChildren` |
+| [`./inspect`](#inspect) | `createRecorder`, `createInspector`, `replayInto`, `redactEvent`, `outline` |
+| [`.`](#main-entry) | `apply`, `replay`, `replaySurfaces`, `render`, `renderKeyed`, `disposeKeyed`, `renderText`, `readFields`, `announce`, `createDraftScope`, `createHistoryBuffer`, `createSelector`, `createSurfaceObserver`, `classifyResyncReason`, `SurfaceError`, limits; also everything of `./events`, and `createTreeSession` |
+| [`./events`](#events) | `parseSurfaceEvent`, `parseSurfaceEventResult`, `encodeSurfaceEventBatch`, `decodeSurfaceEventBatch`, `isSurfaceEventType`, `isNodeId`, `isJsonValue`, `isTransition`, limits |
+| [`./tree`](#tree) | `createTreeSession`, `patchTree`, `nodeMap`, limits |
+
+Each `js` example on this page runs as printed in a clone, from the repository root. In your project, only the fixture imports are missing.
+
+## `./surface`
+
+```js
+import { createSurfaceSession } from "@phil8-li/open-genui-protocol/surface"
+
+const session = createSurfaceSession({
+  allowActions: ["approve"],
+  onAction: async (action) => ({ status: "succeeded", message: `Approved ${action.args.amount}` }),
+})
+session.subscribe((change) => console.log(change.cause, change.updated))
+session.receive({ v: 2, type: "surface.started", data: { surfaceId: "invoice", epoch: "run-1", revision: 0, root: { children: [
+  { id: "sum", type: "text", text: "Pay $40 to Example Ltd." },
+  { id: "yes", type: "button", text: "Approve", liveAction: true, action: { name: "approve", args: { amount: 40 } } },
+] } } })
+
+const view = session.surface("invoice")
+console.log(view.act("yes").action.status) // pending
+await new Promise((done) => setTimeout(done))
+console.log(view.getNode("yes").action) // { name: "approve", state: "done", message: "Approved 40" }
+console.log(view.act("yes").code) // already_done
+```
+
+### `createSurfaceSession(options?)`
+
+Returns a `SurfaceSession`. It throws `RangeError` for a limit or a timeout that is not a number of 0 or more, and `TypeError` for a catalog without `text` and `group`.
+
+| Option of `SurfaceSessionOptions` | Default | Meaning |
+| --- | --- | --- |
+| `onAction(request, { signal })` | none | Runs the real action. Return an `ActionOutcome`, a promise of one, or nothing when the result comes later. Without it no action can run. |
+| `allowActions` | every name | Action names that may reach `onAction`. |
+| `resend` | `"never"` | `"same-id"`: a click may send an action with an unknown result again. Use it only when the service removes duplicates by id. |
+| `onSnapshotNeeded(request)` | none | An event is missing. Ask the producer for a `surface.started`. |
+| `onTrace(entry)` | none | One `TraceEntry` for each decision, without content. |
+| `catalog` | `coreCatalog` | Components that this consumer knows. |
+| `limits` | `DEFAULT_LIMITS` | Any subset of `SurfaceLimits`. |
+| `gapTimeoutMs`, `actionTimeoutMs` | 1,000, 60,000 | Time before a snapshot request, and before a pending action becomes `unknown`. |
+| `clock` | system time | A `SurfaceClock` with `now()` and `schedule(run, ms)`, for tests. |
+
+| Member of `SurfaceSession` | Result |
+| --- | --- |
+| `receive(raw)` | `ReceiveResult`. Takes a JSON string or an object. It never throws. |
+| `surface(id)` | The `SurfaceView`, or `undefined` before its start and after `close`. |
+| `surfaceIds()` | Ids of the open surfaces. |
+| `subscribe(listener)` | Calls `listener(change)` after each commit. Returns the function that stops it. |
+| `actions(surfaceId?)` | The `ActionRecord` list. |
+| `settleAction(id, outcome)` | Records a result that arrived another way. `false` when the id is unknown or the action already has that kind of result. |
+| `retryAction(id)` | `ActResult`. Sends a failed, rejected or unknown action again. |
+| `checkpoint({ inputs? })` | `SurfaceCheckpoint`, plain JSON. |
+| `restore(checkpoint)` | `RestoreResult`. Restores everything or nothing. |
+| `hello()` | `SurfaceHello`: protocol range, catalog, components and limits for the producer. |
+| `close(id)` | Stops one surface, aborts its actions and forgets it. |
+| `dispose()` | Stops everything. A new session is needed after it. |
+
+| Member of `SurfaceView` | Result |
+| --- | --- |
+| `id`, `size`, `info()` | The id, the number of nodes, and `SurfaceInfo` (revision, epoch, status, `waiting`, `missing`, error). |
+| `getNode(id)` | `ViewNode`: `type`, resolved `props`, and `degraded`, `input` or `action` where they apply. |
+| `getChildIds(id)`, `getParentId(id)`, `getNextId(id)` | The structure. The root container has the id of the surface. |
+| `getData(pointer?)`, `snapshot()` | The data of the surface, and the whole surface as a `WireRoot` without user values. |
+| `inputs()` | What the user sees in each control, in document order. |
+| `setInput(id, value)` | Records a user value. `false` when the node takes none, the value has the wrong type or is too long, or `maxInputs` is reached. |
+| `clearInput(id)`, `resolveConflict(id, "mine" \| "theirs")` | Give a control back to the producer, or end a conflict. |
+| `act(id)` | `ActResult`. Starts the action of a node. |
+
+The rules behind these members are in [PROTOCOL.md](PROTOCOL.md). The codes and what to do are in [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
+
+### `readProtocolEvent(raw, { maxBytes?, maxDepth? })`
+
+Reads one event without a session. `ReadResult` is `{ ok: true, event, byteLength, skipped }` or `{ ok: false, code, message, surfaceId }`. The event is frozen and shares nothing with the input. `skipped` has pointers to content that this version does not know.
+
+### `toFlatState(view)`
+
+Returns `{ state, omitted }`: the surface as a `State` of the main entry, and the ids that do not fit there. A control that offers nothing becomes text. See [Go back](MIGRATION.md#go-back).
+
+### Catalog
+
+`coreCatalog` is plain JSON: 13 components with their properties. `commonProps` has the properties that every component accepts. [Components](PROTOCOL.md#components) lists both. Add your own component beside them, and give the renderer a component of the same name:
+
+```js
+import { coreCatalog, createSurfaceSession } from "@phil8-li/open-genui-protocol/surface"
+
+const catalog = { id: "shop", version: 1, components: { ...coreCatalog.components,
+  rating: { version: 2, owns: "stars", emits: "change", props: { label: { type: "string", required: true }, stars: { type: "string", enum: ["1", "2", "3"] } } } } }
+const session = createSurfaceSession({ catalog })
+session.receive({ v: 2, type: "surface.started", data: { surfaceId: "review", revision: 0, root: { children: [
+  { id: "stars", type: "rating", requires: ["rating@2"], label: "Your rating" },
+  { id: "map", type: "map", fallback: "Map of the store" },
+] } } })
+console.log(session.surface("review").getNode("stars").type) // rating
+console.log(session.surface("review").getNode("map")) // type "text", degraded: { type: "map", reason: "unknown_component" }
+```
+
+### Types
+
+| Group | Names |
+| --- | --- |
+| On the wire | `ProtocolEvent`, `SurfaceOp`, `WireNode`, `WireRoot`, `SurfaceMeta`, `SurfaceHello`, `Json`, `JsonObject` |
+| Catalog and limits | `Catalog`, `ComponentDefinition`, `PropRule`, `SurfaceLimits` |
+| Session | `SurfaceSession`, `SurfaceSessionOptions`, `SurfaceClock`, `ReceiveResult`, `ReadResult`, `SurfaceCode`, `SnapshotRequest`, `SurfaceChange`, `TraceEntry` |
+| View | `SurfaceView`, `SurfaceInfo`, `SurfaceStatus`, `ViewNode`, `InputView`, `InputValue`, `InputProblem`, `ActionView` |
+| Actions | `ActionRequest`, `ActionOutcome`, `ActionRecord`, `ActResult`, `ActCode` |
+| Storage | `SurfaceCheckpoint`, `RestoreResult` |
+
+## `./dom`
+
+`mountSurface(root, session, surfaceId, options?)` draws one surface and follows it. It may run before the first event. A second mount on the same root throws `RangeError`. The guarantees, a stylesheet and custom components are in [RENDERERS.md](RENDERERS.md).
+
+| `MountOptions` | Meaning |
+| --- | --- |
+| `components` | Your `DomComponent` functions by component name. They add to the 13 built-in ones or replace them. |
+| `resolveAsset(asset)` | Returns the URL to load for an `AssetRef`, or `null`. Without it nothing is requested. |
+| `onError(error, nodeId)` | An exception of a custom component or of `resolveAsset`. |
+
+A `MountedSurface` has `surfaceId`, `element(nodeId)`, `stats()` with `MountStats` (`nodes`, `created`, `updated`, `moved`, `removed`, `listeners`), and `dispose()`.
+A `DomComponent` gets a `DomContext` and returns a `DomInstance`.
+
+## `./react`
+
+Needs `react` 18 or newer in your project. See [the example](RENDERERS.md#react-adapter-phil8-liopen-genui-protocolreact).
+
+| Name | Meaning |
+| --- | --- |
+| `Surface` | Props `session`, `surfaceId`, `components` and `fallback`. Draws the surface with your components, and [text for everything else](RENDERERS.md#react-adapter-phil8-liopen-genui-protocolreact). |
+| `useSurface(session, surfaceId)` | `SurfaceInfo`, or `undefined` before the start |
+| `useSurfaceNode(session, surfaceId, nodeId)` | `ViewNode`, or `undefined` |
+| `useSurfaceChildren(session, surfaceId, nodeId)` | Child ids |
+| `SurfaceComponentProps` | Type of the props of your component: `node`, `view`, `children` |
+
+## `./inspect`
+
+It imports only types, so it adds no session code. [DEBUGGING.md](DEBUGGING.md) has the examples and the rules of redaction.
+
+| Name | Meaning |
+| --- | --- |
+| `createRecorder({ maxEvents?, maxBytes?, redact?, now? })` | `record(raw)`, `recording()`, `clear()`. Redacts by default. |
+| `replayInto(session, recording, { until? })` | Calls `session.receive` for each event of a `Recording` and returns the results. |
+| `createInspector({ limit? })` | `onTrace`, `entries(filter?)`, `counts()`, `explain(entry)`, `clear()` |
+| `redactEvent(event)` | One event with its content replaced. It has no limit of depth. A cycle, which is not JSON, throws `RangeError` at once. More than 1.5 million objects and lists throw it too. |
+| `outline(view)` | A surface as text, one line for each node |
+
+## Main entry
+
+One surface as a flat list of `heading`, `text`, `button` and `field` items: protocol 1, the contract of version 0.1.0. It is strict: it refuses unknown content. Use `./surface` for nesting, tables, action results, or a producer that is newer than its consumer.
+
+```js
+import { createDraftScope, renderText, replay } from "@phil8-li/open-genui-protocol"
+import { checkoutEvents } from "./fixtures/checkout-replay.mjs"
+
+const { snapshots, final } = replay(checkoutEvents)
+const drafts = createDraftScope().forSurface(final.id)
+drafts.set("delivery-note", "Leave at the door")
+console.log(snapshots.length, final.status, final.revision) // 4 completed 2
+console.log(renderText(final, { drafts }))
+```
+
+In a page, draw each state with the same drafts map:
+
+```js page
+import { apply, renderKeyed } from "@phil8-li/open-genui-protocol"
+
+const root = document.querySelector("main"), drafts = new Map(), actionKeys = new Set()
+let state
+export function onEvent(event) {
+  state = apply(state, event) // throws SurfaceError and changes nothing when the event is wrong
+  renderKeyed(root, state, { drafts, actionKeys, onSelect: (buttonId) => console.log("selected", buttonId) })
+}
+```
+
+### State
+
+| Name | Meaning |
+| --- | --- |
+| `apply(previous, event, options?)` | The next `State`. Throws `SurfaceError` and leaves `previous` alone. `ApplyOptions`: `maxBytes`, `maxDepth`, `wireBytes`, `immutable`, `observer`. |
+| `replay(events, options?)` | `ReplayResult`: `snapshots`, `final`, and a `checkpoint` with `"resync"`. `ReplayOptions` adds `initialState`, `checkpoint`, `conflictPolicy`, `onConflict`, `maxSnapshots`, `allowRevisionReset`. |
+| `replaySurfaces(events, options?)` | A map with one `ReplayResult` for each surface of a mixed stream. Pass the map as `resume` to go on. At most `maxSurfaces` open, 64 by default, and as many that wait for a start that can be applied. |
+| `SurfaceError` | An `Error` with a stable `code` (`SurfaceErrorCode`) |
+| `createSelector(select, itemIds?)` | Reuses the last result for the same state. With `itemIds` it also reuses it while those items, the status and the error stay the same. List every item that `select` reads, and do not list any when it reads the revision or the order. |
+| `createHistoryBuffer({ maxSnapshots? })` | A `HistoryBuffer` with `push`, `current`, `back`, `forward`, `jumpToRevision`, `snapshots` and `size`. It keeps 128 states by default. |
+| `classifyResyncReason(code, context?)` | Turns an error code into a `ResyncReason`. |
+| `GENUI_MAX_ITEMS`, `GENUI_MAX_TEXT_LENGTH`, `GENUI_MAX_OPTIONS` | 128, 4,096, 128 |
+
+`ConflictPolicy` decides what `replay` does with an event that does not fit:
+
+- `"strict"` (default) throws on any stale event, gap or invalid batch.
+- `"drop-stale"` skips old events of the same run and throws on a gap.
+- `"resync"` skips old events and keeps up to 64 early ones until the gap closes. If the event never comes, the last good state stays, `checkpoint.resyncRequired` is true, and a new `surface.started` recovers. [The rules](MIGRATION.md#swapped-lost-and-doubled-events).
+
+`replay` keeps every snapshot unless you set `maxSnapshots`: 100,000 events with 128 items held 130 MB in one measurement, and 0.26 MB with `maxSnapshots: 32`. `replay` never calls an action.
+
+Treat a `State` and its items as immutable. `immutable: true` freezes them.
+
+```js
+import { createHistoryBuffer, createSelector, replay } from "@phil8-li/open-genui-protocol"
+import { checkoutEvents } from "./fixtures/checkout-replay.mjs"
+
+const history = createHistoryBuffer({ maxSnapshots: 32 })
+const price = createSelector((state) => state.items.find((item) => item.id === "price"), ["price"])
+for (const snapshot of replay(checkoutEvents).snapshots) history.push(snapshot)
+console.log(price(history.current()).text)
+history.back() // the event before, even at the same revision
+history.forward()
+console.log(history.jumpToRevision(1).revision) // the latest entry of revision 1, or undefined
+```
+
+`push` ignores a repeated streaming state, drops the entries that you went back over, and throws `RangeError` for another surface or a lower revision.
+
+### Rendering
+
+| Name | Meaning |
+| --- | --- |
+| `renderKeyed(root, state, options?)` | Updates the elements in place, by surface id, node id and type. |
+| `render(root, state, onSelect)` | `renderKeyed` with one option |
+| `disposeKeyed(root)` | Removes the handlers and leaves the markup. Call it before you remove or reuse `root`. |
+| `renderText(state, options?)` | The surface as plain text, without a DOM. `RenderTextOptions`: `drafts`, `draftKey`, `offList`, `emptySelect`. |
+| `readFields(state, options?)` | A `FieldReading` for each field: what the user sees, and who chose it. |
+| `createDraftScope()` | A `DraftScope`: `forSurface(id)` gives one drafts map for each surface, `clear(id?)` forgets them. |
+| `announce(region, message)` | Writes a polite live message into an element that you keep beside the surface. |
+
+| `RenderKeyedOptions` | Meaning |
+| --- | --- |
+| `drafts`, `onDraft(id, value)`, `draftKey` | Your map with the user's values, its change handler, and the key of a field (the node id by default) |
+| `onSelect(id)`, `actionKeys` | The click handler, and your set of buttons that already ran. The key is `JSON.stringify([surfaceId, buttonId])`. Without the set each click calls `onSelect`. |
+| `offList`, `emptySelect`, `onDraftNotice(notice)` | [What a select shows](MIGRATION.md#know-when-a-value-waits-ondraftnotice) when an option goes away or nobody chose one |
+| `onComposition(id, phase, data)` | Progress of an input method |
+| `onMetrics(metrics)`, `observer` | `RenderMetrics` of each render |
+
+- A button is disabled until the surface is completed, and after a failure.
+- A failure stays in `state.error`, and `renderKeyed` shows it with `role="alert"`.
+- The focused element is never moved, so focus, selection and a running composition survive an update or a new order.
+- A `transition` hint (`none`, `fade`, `slide`, `morph`) becomes `data-transition`. The library animates nothing.
+- Text goes through `textContent`. There is no HTML path.
+- An item of an unknown type shows as plain text only in a state that you build yourself. `apply` refuses it with `invalid_item`.
+
+### Observing
+
+```js
+import { createSurfaceObserver, replay } from "@phil8-li/open-genui-protocol"
+import { checkoutConflictEvents } from "./fixtures/checkout-replay.mjs"
+
+const observer = createSurfaceObserver()
+const unsubscribe = observer.subscribe((entry) => {
+  if (entry.type === "apply" && entry.diagnostic.resyncReason) {
+    console.log("resync:", entry.diagnostic.outcome, entry.diagnostic.resyncReason, "at event", entry.diagnostic.eventIndex)
+  }
+})
+const { final, checkpoint } = replay(checkoutConflictEvents, { conflictPolicy: "resync", observer })
+unsubscribe()
+console.log(final.status, checkpoint, observer.stats().appliedEvents)
+```
+
+A `SurfaceObserver` has `stats()`, `subscribe`, `recordApply`, `recordRender` and `reset`. An `ApplyDiagnostic` has the outcome, the category, the reason and the index of the event.
+
+### Types
+
+`State`, `Item`, `TextItem`, `FieldItem`, `FieldOption`, `SurfaceFailure`, `SurfaceErrorCode`, `ApplyOptions`, `ReplayOptions`, `ReplayResult`, `ReplayCheckpoint`, `ConflictPolicy`, `ResyncReason`, `ApplyDiagnostic`, `RenderKeyedOptions`, `RenderTextOptions`, `RenderMetrics`, `DraftScope`, `DraftNotice`, `FieldReading`, `HistoryBuffer`, `SurfaceObserver`, `SurfaceObserverEvent`, `SurfaceObserverStats`. The entry also exports the types of `./events`, and of `./tree`: `TreeSession`, `LiveTreeSession`, `TreeSessionOptions`, `TreeSessionStats`, `TreeSessionEvent`, `TreeRejectionCategory`, `TreeResyncReason`, `TreeOperation`, `SetPatch`, `MovePatch`, `AppendPatch`, `TreeChanges`.
+
+`Item` is a union. Read `type` before `text`: a field has a `label` instead.
+
+## `./events`
+
+The strict parser of protocol 1, without a DOM.
+
+| Name | Meaning |
+| --- | --- |
+| `parseSurfaceEvent(raw, options?)` | A separate copy of the event as `SurfaceEvent`, or `null` |
+| `parseSurfaceEventResult(raw, options?)` | `ParseSurfaceEventResult`: `{ ok: true, event, byteLength }` or `{ ok: false, code, message }`. The code is an `EventRejectionCategory`. |
+| `encodeSurfaceEventBatch(events)`, `decodeSurfaceEventBatch(text)` | The compact frame below. `null` for an invalid event or frame, never a part of it. |
+| `isSurfaceEventType`, `isNodeId`, `isJsonValue`, `isTransition` | Checks for one value |
+| `GENUI_STREAM_MAX_EVENT_BYTES`, `GENUI_STREAM_MAX_PATCHES`, `GENUI_STREAM_MAX_DEPTH` | 512 KiB, 256, 64 |
+| `GENUI_BATCH_MAX_BYTES`, `GENUI_BATCH_MAX_EVENTS` | 4 MiB, 4,096 |
+
+`ParseSurfaceEventOptions` has `maxBytes`, `maxDepth` and `wireBytes`. Pass the byte length of the received message as `wireBytes`, and a message that is too large is refused before any other work. More types: `SurfacePatch`, `Transition`, `RunJsonValue`.
+
+The parser refuses unknown keys beside `type` and `data`, values that JSON cannot hold, getters, cycles, and an update whose `nextRevision` is not `baseRevision + 1`. Put transport data, such as a sequence number, beside the event and not inside it.
+
+**Compact frame.** An optional JSON text for many events: `[1, ...rows]`. A row is `[tag, surfaceId, revision, payload?]`, and `null` repeats the surface id of the row before.
+Tags 0, 1, 2 and 3 mean start, update, completed and failed. An update has `[0, nodeId, node]`, `[1, parentId, index, node]` or `[2, nodeId]` for each patch, with an optional transition at the end. A frame that starts with 2 can end each row with an epoch; version 0.1.0 cannot read it.
+The frame carries no order of its own. For a frame with several surfaces, use `replaySurfaces`.
+
+```js
+import { decodeSurfaceEventBatch, encodeSurfaceEventBatch } from "@phil8-li/open-genui-protocol/events"
+import { checkoutEvents } from "./fixtures/checkout-replay.mjs"
+
+const frame = encodeSurfaceEventBatch(checkoutEvents)
+console.log(JSON.stringify(checkoutEvents).length, frame.length, decodeSurfaceEventBatch(frame).length)
+```
+
+## `./tree`
+
+An immutable tree of your own node types. It has no surface, revision, action or renderer.
+
+```js
+import { createTreeSession } from "@phil8-li/open-genui-protocol/tree"
+
+const session = createTreeSession({ id: "order", children: [
+  { id: "items", type: "group", title: "Items", children: [{ id: "price", type: "text", text: "$5" }] },
+  { id: "total", type: "text", text: "$5" },
+] })
+const before = session.snapshot()
+session.apply([
+  { op: "set", nodeId: "items", props: { title: "2 items" } },
+  { op: "move", nodeId: "total", parentId: "items" },
+  { op: "append", nodeId: "price", text: " each" },
+])
+console.log(session.changes()) // { placed: ["total"], removed: [], updated: ["items", "price"] }
+console.log(session.apply([{ op: "remove", nodeId: "total" }, { op: "remove", nodeId: "gone" }])) // null: nothing changed
+console.log(session.stats().lastRejectionCategory, before.children.length) // unknown_node 2
+```
+
+| Name | Meaning |
+| --- | --- |
+| `createTreeSession(root, options?)` | A `LiveTreeSession`, or `null` for a bad root. The fast way for many updates. |
+| `patchTree(root, patches, options?)` | One batch without a session. The result is a writable copy, so the cost grows with the whole tree. `immutable: true` gives frozen results that share unchanged branches; pass it on every call. `null` when the batch fails. |
+| `nodeMap(root, options?)` | A `Map` from id to node, or `null` for a bad tree |
+| `GENUI_TREE_MAX_DEPTH`, `GENUI_TREE_MAX_NODES` | 64, 10,000 |
+
+`LiveTreeSession` has `size`, `snapshot()`, `getNode(id)`, `apply(operations)`, `reset(root)`, `changes()`, `stats()` and `subscribe(listener)`. `reset` takes a full snapshot and keeps every node that did not change. `apply` and `reset` return `null` when they refuse.
+`changes()` has the ids of the last commit, for a renderer: `placed`, `removed` and `updated`.
+
+- `TreeSessionOptions`: `maxDepth`, `maxNodes`, `maxPatches` (256) and `validateNode(node)`. `validateNode` must have no side effects. It gets frozen nodes, also for an operation that changes nothing, and a `false` refuses the batch.
+- Limits count after each operation. In a full tree, remove before you insert.
+- Use plain data. `patchTree` without `immutable` also takes values such as `Date` and `Map`. Shared memory is refused.
+- A replaced or changed node copies the child list of each ancestor, because `children` is a plain array. In a list of 10,000 siblings that is about 87 KB for one update. `./surface` does not have this cost.
+
+Types: `SurfaceNode`, `SurfaceTree`, `SurfacePatch`, `TreePatch`, `SetPatch`, `MovePatch`, `AppendPatch`, `TreeOperation`, `TreeChanges`, `TreeOptions`, `TreeSessionOptions`, `PatchTreeOptions`, `TreeSession`, `LiveTreeSession`, `TreeSessionStats`, `TreeSessionEvent`, `TreeRejectionCategory`, `TreeResyncReason`.

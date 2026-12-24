@@ -1,0 +1,57 @@
+# Compatibility
+
+What was tested, with which version, and what was not. "Not tested" means that nobody checked it, not that it fails.
+
+## Runtimes
+
+| Where | State | What ran |
+| --- | --- | --- |
+| Node.js 22.24.0, 24.24.0, 26.8.2 on macOS | Tested | Clean install, build, type check, the full test suite, the packed archive in empty folders with and without React, and the 74 tests of 0.1.0 with the new files |
+| Node.js 22, 24, 26 on Linux | Set up in CI | The workflow file has these jobs. They did not run before this version was written. |
+| Node.js below 22 | Not supported | `engines` asks for 22 |
+| Chromium 153, headless shell and full browser | Tested | 93 combinations of a control and an event, with and without `Element.moveBefore`; a composition through the debugging protocol; 5,000 random events against a fresh mount; keyboard order; 1,000 mounts |
+| WebKit of macOS 27.2 | Partly tested | Ten checks of `renderKeyed` during development, before the last fixes. Not `./dom`. |
+| Safari as an application, Firefox | Not tested | The unit tests use the event order of Firefox and WebKit for input methods, on a simulated DOM |
+| Phones, tablets, touch keyboards | Not tested | The example page was looked at in a window of 390 pixels. Which keypad a number field opens was not seen on a device. |
+| Languages with a decimal comma | Partly tested | Chromium set to German. Digits other than 0 to 9 are `bad_number`. |
+| System input methods, screen readers | Not tested | Names, descriptions, live regions and focus are checked in the DOM only |
+| Deno, Bun, web workers | Not tested | `./surface`, `./events`, `./tree` and `./inspect` use no DOM and no Node.js module |
+
+The files are ES2022 modules without a build step for the browser. They use `Object.hasOwn`, `structuredClone`, `AbortController`, `TextEncoder` and `crypto.getRandomValues`. `Element.moveBefore` is used when it exists.
+`require()` of an entry works in the three Node.js versions above, because they can load ES modules that way.
+
+## Tools and frameworks
+
+| What | State |
+| --- | --- |
+| TypeScript 5.9.3, `strict`, `module: NodeNext` | Tested, with consumers in a clean folder. `moduleResolution: bundler` finds the types too. |
+| Other TypeScript versions and settings | Not tested |
+| React 19.1.0 | Tested in Chromium and on the server |
+| React 18.3.1 | The package compiles and renders on the server with it. Not tested in a browser. |
+| No React | Tested. Every entry except `./react` loads. |
+| esbuild 0.28.1 | Bundles every entry |
+| Other bundlers | Not tested |
+| SwiftUI, UIKit, Jetpack Compose, Android Views | No renderer exists. [A mapping table](RENDERERS.md#native-platform-mapping-guidance) helps you to write one. |
+
+## Versions of the protocol
+
+| Producer sends | 0.1.0, any entry | 0.2.0, main entry | 0.2.0, `./surface` |
+| --- | --- | --- | --- |
+| Protocol 1 events | Reads them | Reads them | Reads them |
+| Protocol 1 events with `epoch` | Refuses them | Reads them | Reads them |
+| Protocol 2 events | Refuses them | Refuses them | Reads them |
+| Unknown components, properties or operations | Refuses the event | Refuses the event | Shows the known part. [The rules](PROTOCOL.md#compatibility) |
+| A compact frame of version 1 | Reads it | Reads it | Decode it with `./events` first |
+| A compact frame of version 2 | Refuses it | Reads it | Decode it with `./events` first |
+
+A producer cannot know the version of a consumer by itself. Send `session.hello()` to it. Without a hello it must send protocol 1.
+
+## Stored data
+
+| Data | Written by | Read by |
+| --- | --- | --- |
+| `State` and `ReplayCheckpoint` as JSON | Any version | Any version. 0.1.0 ignores `epoch` and `retiredEpochs`. |
+| `SurfaceCheckpoint`, `version: 1` | `./surface` | `./surface`. A higher version gives `unsupported_checkpoint` and changes nothing. |
+| `Recording`, `version: 1` | `./inspect` | `./inspect`. Another version gives no events. |
+
+Old, new and old again was tested: 1,000 running surfaces with 2,542 fields, and 1,000 stored replay states of which 444 had lost an event. There was no difference in items, drafts or revision. [How to go back](MIGRATION.md#go-back)

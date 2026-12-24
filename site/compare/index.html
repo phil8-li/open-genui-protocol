@@ -60,7 +60,7 @@
       },
       "programmingLanguage": "TypeScript",
       "license": "https://github.com/phil8-li/open-genui-protocol/blob/main/LICENSE",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "identifier": "@phil8-li/open-genui-protocol",
       "image": "https://phil8-li.github.io/open-genui-protocol/og.jpg"
     },
@@ -99,7 +99,7 @@
           "name": "What if the last patch targets a missing item?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "The whole batch fails. The apply function throws a SurfaceError and leaves the previous state intact. The separate patchTree API returns null for an invalid batch."
+            "text": "The whole batch fails. The apply function throws a SurfaceError and leaves the previous state intact. A session returns the outcome rejected with a code and asks for a snapshot. The separate patchTree API returns null for an invalid batch."
           }
         },
         {
@@ -107,7 +107,7 @@
           "name": "Can I use my own components?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. Use the events entry point to validate envelopes without loading a renderer. For nested data, use the tree entry point with your own node validation and rendering code."
+            "text": "Yes. Add DOM components to mountSurface, or pass React components to the React adapter. To write another renderer, use the headless session: it tells you which nodes changed. The tree entry point holds your own node types without a session."
           }
         },
         {
@@ -115,7 +115,7 @@
           "name": "Does replay reconnect the stream?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "No. The host reconnects and supplies the missing events in order. Pass the last accepted state as initialState to replay the remaining events."
+            "text": "No. The host reconnects and supplies the missing events. A session puts late events in order and asks for a snapshot when one stays away. With replay, pass the last accepted state as initialState."
           }
         },
         {
@@ -139,7 +139,7 @@
           "name": "What does the library depend on?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "The MIT-licensed package has no runtime dependencies. Use Node.js 22 or newer to build and test it. The keyed renderer needs a DOM."
+            "text": "The MIT-licensed package has no runtime dependencies. React is an optional peer for the React adapter only. Use Node.js 22 or newer to build and test it. The DOM renderers need a DOM."
           }
         }
       ]
@@ -176,20 +176,20 @@
       </div>
     </section>
     <div class="choices">
-      <section><h2>When to use Open GenUI Protocol</h2><p>Choose Open GenUI Protocol when a stream sends small edits to a form and each revision must succeed or fail as a unit. The built-in renderer supports headings, text, fields and buttons.</p></section>
-      <section><h2>When to choose another approach</h2><p>Keep your existing components if they already manage focus and form state. For a read-only receipt, send text. For nested widgets, bring your own renderer and schema.</p></section>
+      <section><h2>When to use Open GenUI Protocol</h2><p>Choose Open GenUI Protocol when a stream sends small edits to a form and each revision must succeed or fail as a unit. The DOM renderer for nested surfaces has 13 components, from fields and buttons to tables and charts. The flat renderer has headings, text, fields and buttons.</p></section>
+      <section><h2>When to choose another approach</h2><p>Keep your existing components if they already manage focus and form state. For a read-only receipt, send text. For components outside the catalog, add your own to the DOM renderer, or draw a session with your React components.</p></section>
     </div>
     <section aria-labelledby="questions">
       <h2 id="questions">Frequently asked questions</h2>
       <dl class="answers">
         <div><dt>Do I need a model or an API key?</dt><dd>No. The examples replay local JSON events. A model, server or test fixture can produce them.</dd></div>
         <div><dt>What keeps the promo code field in focus?</dt><dd>The keyed renderer reuses a field when its surface ID, node ID and type stay the same during an unrelated price update. Removing the field or changing its type can replace the element.</dd></div>
-        <div><dt>What if the last patch targets a missing item?</dt><dd>The whole batch fails. The apply function throws a SurfaceError and leaves the previous state intact. The separate patchTree API returns null for an invalid batch.</dd></div>
-        <div><dt>Can I use my own components?</dt><dd>Yes. Use the events entry point to validate envelopes without loading a renderer. For nested data, use the tree entry point with your own node validation and rendering code.</dd></div>
-        <div><dt>Does replay reconnect the stream?</dt><dd>No. The host reconnects and supplies the missing events in order. Pass the last accepted state as initialState to replay the remaining events.</dd></div>
+        <div><dt>What if the last patch targets a missing item?</dt><dd>The whole batch fails. The apply function throws a SurfaceError and leaves the previous state intact. A session returns the outcome rejected with a code and asks for a snapshot. The separate patchTree API returns null for an invalid batch.</dd></div>
+        <div><dt>Can I use my own components?</dt><dd>Yes. Add DOM components to mountSurface, or pass React components to the React adapter. To write another renderer, use the headless session: it tells you which nodes changed. The tree entry point holds your own node types without a session.</dd></div>
+        <div><dt>Does replay reconnect the stream?</dt><dd>No. The host reconnects and supplies the missing events. A session puts late events in order and asks for a snapshot when one stays away. With replay, pass the last accepted state as initialState.</dd></div>
         <div><dt>Can a completed stream place an order?</dt><dd>No. Completion enables the button. The host must validate the selected action and authorize the order separately. A failed stream keeps actions disabled.</dd></div>
         <div><dt>Can I render without a browser?</dt><dd>Yes. The renderText function produces a plain-text view from a surface state. Use it for a transcript or a fallback where controls are unavailable.</dd></div>
-        <div><dt>What does the library depend on?</dt><dd>The MIT-licensed package has no runtime dependencies. Use Node.js 22 or newer to build and test it. The keyed renderer needs a DOM.</dd></div>
+        <div><dt>What does the library depend on?</dt><dd>The MIT-licensed package has no runtime dependencies. React is an optional peer for the React adapter only. Use Node.js 22 or newer to build and test it. The DOM renderers need a DOM.</dd></div>
       </dl>
     </section>
     <nav class="guide-links" aria-label="Source and tests">

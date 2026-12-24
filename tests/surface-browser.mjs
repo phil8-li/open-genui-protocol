@@ -1,0 +1,1196 @@
+// Real-browser verification for mountSurface (./dom) and Surface (./react).
+// Usage:
+//   CHROME_BIN=/path/to/chrome node tests/surface-browser.mjs [--session fake|real] [--screenshots <dir>]
+// CHROME_BIN defaults to /usr/bin/google-chrome. PLAYWRIGHT_MODULE replaces the pinned playwright-core.
+import assert from "node:assert/strict"
+import { createServer } from "node:http"
+import { existsSync, mkdirSync, readFileSync } from "node:fs"
+import { extname, join, resolve, sep } from "node:path"
+import { pathToFileURL } from "node:url"
+
+const argv = process.argv.slice(2)
+function flag(name, fallback = null) {
+  const i = argv.indexOf(`--${name}`)
+  return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith("--") ? argv[i + 1] : fallback
+}
+
+const sessionMode = flag("session", "real")
+const screenshotDir = flag("screenshots", null)
+if (sessionMode !== "fake" && sessionMode !== "real") {
+  console.error(`Invalid --session "${sessionMode}". Expected "fake" or "real".`)
+  process.exit(2)
+}
+
+const rootDir = resolve(new URL("..", import.meta.url).pathname.replaceAll("%20", " "))
+const sessionModUrl = sessionMode === "fake" ? "/fixtures/fake-surface.mjs" : "/dist/surface.js"
+if (sessionMode === "real" && !existsSync(join(rootDir, "dist/surface.js"))) {
+  console.error("Missing dist/surface.js for --session real. Build the surface module or run with --session fake.")
+  process.exit(2)
+}
+
+const chromeBin = process.env.CHROME_BIN ?? "/usr/bin/google-chrome"
+const playwrightModule = process.env.PLAYWRIGHT_MODULE
+if (!existsSync(chromeBin)) {
+  console.error(`No Chromium at ${chromeBin}. Example:\n  export CHROME_BIN=/path/to/chrome-headless-shell`)
+  process.exit(2)
+}
+
+function buildCjsEsm(name) {
+  const read = (rel) => readFileSync(join(rootDir, "node_modules", rel), "utf8")
+  if (name === "react.js") {
+    const code = read("react/cjs/react.production.js")
+    return `
+const process = { env: { NODE_ENV: "production" } };
+const module = { exports: {} }, exports = module.exports;
+(function(exports, require, module, process) {
+${code}
+})(exports, () => { throw new Error("unexpected require"); }, module, process);
+const R = module.exports;
+export default R;
+export const { Fragment, createElement, memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } = R;
+`
+  }
+  if (name === "react-dom-client.js") {
+    const sched = read("scheduler/cjs/scheduler.production.js")
+    const rdom = read("react-dom/cjs/react-dom.production.js")
+    const client = read("react-dom/cjs/react-dom-client.production.js")
+    return `
+import React from "/__esm__/react.js";
+const process = { env: { NODE_ENV: "production" } };
+function load(fn, req) { const m = { exports: {} }; fn(m.exports, req, m, process); return m.exports; }
+const scheduler = load(function(exports, require, module, process) { ${sched} }, () => { throw new Error("unexpected"); });
+const reactDom = load(function(exports, require, module, process) { ${rdom} }, (id) => id === "react" ? React : (() => { throw new Error(id); })());
+const reactDomClient = load(function(exports, require, module, process) { ${client} }, (id) => {
+  if (id === "react") return React;
+  if (id === "react-dom") return reactDom;
+  if (id === "scheduler") return scheduler;
+  throw new Error("unexpected require: " + id);
+});
+export default reactDomClient;
+export const { createRoot, hydrateRoot } = reactDomClient;
+`
+  }
+  return null
+}
+
+const docsMd = readFileSync(join(rootDir, "docs/RENDERERS.md"), "utf8")
+const docsCssMatch = docsMd.match(/```css\n([\s\S]*?)```/)
+assert.ok(docsCssMatch, "Expected an example CSS block in docs/RENDERERS.md")
+const quickstart = readFileSync(join(rootDir, "README.md"), "utf8").match(/```html\n([\s\S]*?)```/)?.[1]
+assert.ok(quickstart, "Expected the quick start page in README.md")
+const INSTALLED = "/quickstart/node_modules/@phil8-li/open-genui-protocol/"
+const EXAMPLE_CSS = `${docsCssMatch[1]}\nbody { margin: 0; padding: 20px; background: var(--bg); }\nmain { max-width: 960px; margin: 0 auto; }\n`
+
+const server = createServer((req, res) => {
+  const path = decodeURIComponent(req.url.split("?")[0])
+  const headers = {
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Embedder-Policy": "require-corp",
+    "Cache-Control": "no-store",
+  }
+  if (path === "/favicon.ico") { res.writeHead(204, headers); return res.end() } // full Chrome asks for it, the headless shell does not
+  if (path === "/__test__") {
+    res.writeHead(200, { ...headers, "Content-Type": "text/html; charset=utf-8" })
+    return res.end(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>surface-browser</title>
+<script type="importmap">
+{ "imports": { "react": "/__esm__/react.js", "react-dom/client": "/__esm__/react-dom-client.js" } }
+</script>
+<style>${EXAMPLE_CSS}</style>
+</head>
+<body><main id="root"></main></body>
+</html>`)
+  }
+  if (path.startsWith("/__esm__/")) {
+    const js = buildCjsEsm(path.slice("/__esm__/".length))
+    if (!js) { res.writeHead(404); return res.end() }
+    res.writeHead(200, { ...headers, "Content-Type": "text/javascript; charset=utf-8" })
+    return res.end(js)
+  }
+  if (path === "/__sample__.svg") {
+    res.writeHead(200, { ...headers, "Content-Type": "image/svg+xml" })
+    return res.end('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="120" viewBox="0 0 320 120"><rect width="320" height="120" rx="10" fill="#ede9fe"/><circle cx="64" cy="60" r="28" fill="#5b21b6"/><text x="112" y="66" font-family="system-ui,sans-serif" font-size="18" fill="#111318">Sample Asset</text></svg>')
+  }
+  if (path === "/quickstart/") {
+    res.writeHead(200, { ...headers, "Content-Type": "text/html; charset=utf-8" })
+    return res.end(quickstart)
+  }
+  // The quick start page finds this checkout where npm would install the package.
+  const file = resolve(rootDir, "." + (path.startsWith(INSTALLED) ? `/${path.slice(INSTALLED.length)}` : path))
+  if (!file.startsWith(rootDir + sep) || !existsSync(file)) { res.writeHead(404); return res.end() }
+  const ext = extname(file)
+  const ct = /m?js$/.test(ext) ? "text/javascript; charset=utf-8" : ext === ".css" ? "text/css" : ext === ".html" ? "text/html; charset=utf-8" : "text/plain"
+  res.writeHead(200, { ...headers, "Content-Type": ct })
+  res.end(readFileSync(file))
+})
+
+await new Promise((ok) => server.listen(0, "127.0.0.1", ok))
+const baseUrl = `http://127.0.0.1:${server.address().port}`
+const { chromium } = await import(playwrightModule ? pathToFileURL(playwrightModule).href : "playwright-core")
+const browser = await chromium.launch({ executablePath: chromeBin })
+
+const errors = []
+try {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+  page.on("pageerror", (e) => errors.push(String(e)))
+  page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()) })
+  const cdp = await page.context().newCDPSession(page)
+
+  // ------------------------------------------------------------------ 1. Input retention matrix (with AND without moveBefore)
+  async function runMatrix(disableMoveBefore) {
+    await page.goto(`${baseUrl}/__test__`)
+    if (disableMoveBefore) {
+      await page.evaluate(() => { delete Element.prototype.moveBefore })
+    }
+    const hasMoveBefore = await page.evaluate(() => typeof Element.prototype.moveBefore === "function")
+    assert.equal(hasMoveBefore, !disableMoveBefore)
+
+    const eventsList = [
+      "prop",
+      "insertAbove",
+      "moveSameParent",
+      "moveOtherParent",
+      "kindChange",
+      "optionsChange",
+      "conflict",
+      "removeReturn",
+      "snapshot",
+      "failure",
+      "completion",
+    ]
+    const controls = ["text", "multiline", "number", "badNumber", "badDate", "select", "checkbox", "disclosure", "table", "scroll"]
+    const failures = []
+    let checks = 0
+
+    for (const ctrl of controls) {
+      for (const evKind of eventsList) {
+        if (evKind === "kindChange" && ctrl !== "text") continue
+        if (evKind === "optionsChange" && ctrl !== "select") continue
+        if (evKind === "conflict" && (ctrl === "scroll" || ctrl === "disclosure" || ctrl === "table")) continue
+
+        await page.evaluate(async ({ sessionModUrl, ctrl }) => {
+          const { createSurfaceSession } = await import(sessionModUrl)
+          const { mountSurface } = await import("/dist/dom.js")
+          const root = document.querySelector("#root")
+          window.__mounted?.dispose()
+          root.replaceChildren()
+          const session = createSurfaceSession({ onAction: () => ({ status: "succeeded" }) })
+          const makeCtrl = () => {
+            if (ctrl === "text") return { id: "target", type: "field", label: "Name", kind: "text", value: "" }
+            if (ctrl === "multiline") return { id: "target", type: "field", label: "Bio", kind: "multiline", value: "" }
+            if (ctrl === "number") return { id: "target", type: "field", label: "Qty", kind: "number", value: "" }
+            if (ctrl === "badNumber") return { id: "target", type: "field", label: "Qty", kind: "number", value: "" }
+            if (ctrl === "badDate") return { id: "target", type: "field", label: "Day", kind: "date", value: "" }
+            if (ctrl === "select") return {
+              id: "target", type: "field", label: "Plan", placeholder: "Pick one",
+              options: [{ value: "a", label: "Alpha" }, { value: "b", label: "Beta" }, { value: "c", label: "Gamma" }],
+            }
+            if (ctrl === "checkbox") return { id: "target", type: "checkbox", label: "Accept", checked: false }
+            if (ctrl === "disclosure") return { id: "target", type: "disclosure", label: "More", open: false, children: [{ id: "dc", type: "text", text: "Inside" }] }
+            if (ctrl === "table") return {
+              id: "target", type: "table", label: "Rows", selectable: true,
+              columns: [{ key: "k", label: "Item" }],
+              children: [{ id: "r1", type: "row", cells: { k: "One" } }, { id: "r2", type: "row", cells: { k: "Two" } }],
+            }
+            return {
+              id: "target", type: "group", title: "Log", scroll: true,
+              children: Array.from({ length: 16 }, (_, i) => ({ id: `l${i}`, type: "text", text: `Line ${i}` })),
+            }
+          }
+          const initial = {
+            v: 2, type: "surface.started",
+            data: {
+              surfaceId: "m", revision: 0,
+              root: {
+                children: [
+                  { id: "g1", type: "group", title: "G1", children: [{ id: "sib", type: "text", text: "hello" }, makeCtrl()] },
+                  { id: "g2", type: "group", title: "G2", children: [{ id: "other", type: "text", text: "other" }] },
+                ],
+              },
+            },
+          }
+          session.receive(initial)
+          const mounted = mountSurface(root, session, "m")
+          window.__session = session
+          window.__mounted = mounted
+          window.__initial = initial
+          window.__rev = 0
+          window.__blurs = 0
+
+          const el = mounted.element("target")
+          const focusable = ctrl === "scroll" ? null : el.querySelector("input,textarea,select,button")
+          if (focusable) {
+            focusable.addEventListener("blur", () => { window.__blurs += 1 })
+            focusable.focus()
+          }
+          if (ctrl === "select") {
+            focusable.value = "b"
+            focusable.dispatchEvent(new Event("change", { bubbles: true }))
+          } else if (ctrl === "checkbox") {
+            focusable.click()
+          } else if (ctrl === "disclosure") {
+            focusable.click()
+          } else if (ctrl === "table") {
+            const r2 = el.querySelector('input[value="r2"]')
+            r2.focus()
+            r2.addEventListener("blur", () => { window.__blurs += 1 })
+            r2.click()
+          } else if (ctrl === "scroll") {
+            el.scrollTop = 60
+          }
+        }, { sessionModUrl, ctrl })
+
+        if (ctrl === "text") {
+          await page.keyboard.type("Hello world")
+          await page.evaluate(() => document.activeElement.setSelectionRange(2, 7))
+        } else if (ctrl === "multiline") {
+          await page.keyboard.type("Line 1\nLine 2")
+          await page.evaluate(() => document.activeElement.setSelectionRange(3, 8))
+        } else if (ctrl === "number") {
+          await page.keyboard.type("42")
+        } else if (ctrl === "badNumber") {
+          await page.keyboard.type("4-2")
+        } else if (ctrl === "badDate") {
+          await page.keyboard.type("3") // only a part, which the browser gives as ""
+        }
+
+        // Apply the producer event
+        await page.evaluate(({ evKind, ctrl }) => {
+          const s = window.__session
+          const sendPatch = (patch) => {
+            s.receive({ v: 2, type: "surface.updated", data: { surfaceId: "m", baseRevision: window.__rev, nextRevision: ++window.__rev, patch } })
+          }
+          if (evKind === "prop") sendPatch([{ op: "set", nodeId: "sib", props: { text: "updated" } }])
+          else if (evKind === "insertAbove") sendPatch([{ op: "insert", parentId: "g1", index: 0, node: { id: "ins", type: "text", text: "above" } }])
+          else if (evKind === "moveSameParent") sendPatch([{ op: "move", nodeId: "target", parentId: "g1", index: 0 }])
+          else if (evKind === "moveOtherParent") sendPatch([{ op: "move", nodeId: "target", parentId: "g2", index: 0 }])
+          else if (evKind === "kindChange") sendPatch([{ op: "set", nodeId: "target", props: { kind: "multiline" } }])
+          else if (evKind === "optionsChange") {
+            // Re-stream options: drop "b" (becomes off-list), then restore "b"
+            sendPatch([{ op: "set", nodeId: "target", props: { options: [{ value: "a", label: "Alpha" }] } }])
+            const sel = document.querySelector("#root select")
+            window.__offListInvalid = sel.getAttribute("aria-invalid") === "true" && sel.value === "b"
+            sendPatch([{ op: "set", nodeId: "target", props: { options: [{ value: "a", label: "Alpha" }, { value: "b", label: "Beta 2" }, { value: "c", label: "Gamma" }] } }])
+          } else if (evKind === "conflict") {
+            const prop = ctrl === "checkbox" ? { checked: false } : { value: ctrl === "number" || ctrl === "badNumber" ? "99" : ctrl === "badDate" ? "2026-01-02" : "server" }
+            sendPatch([{ op: "set", nodeId: "target", props: prop }])
+          } else if (evKind === "removeReturn") {
+            const snap = s.surface("m").snapshot()
+            const targetWire = snap.children[0].children[1]
+            sendPatch([{ op: "remove", nodeId: "target" }])
+            sendPatch([{ op: "insert", parentId: "g1", index: 1, node: targetWire }])
+          } else if (evKind === "snapshot") {
+            const fresh = structuredClone(window.__initial)
+            fresh.data.revision = window.__rev + 5
+            window.__rev += 5
+            s.receive(fresh)
+          } else if (evKind === "failure") {
+            s.receive({ v: 2, type: "surface.failed", data: { surfaceId: "m", revision: window.__rev, error: { code: "e.1", message: "boom" } } })
+          } else if (evKind === "completion") {
+            s.receive({ v: 2, type: "surface.completed", data: { surfaceId: "m", revision: window.__rev } })
+          }
+        }, { evKind, ctrl })
+
+        const res = await page.evaluate(({ ctrl, evKind }) => {
+          const el = window.__mounted.element("target")
+          const a = document.activeElement
+          if (ctrl === "text" || ctrl === "multiline") {
+            const inp = el.querySelector("input,textarea")
+            const want = ctrl === "text" ? "Hello world" : "Line 1\nLine 2"
+            const wantSel = ctrl === "text" ? "2,7" : "3,8"
+            const keepFocus = evKind !== "removeReturn"
+            const keepSel = evKind !== "removeReturn"
+            return {
+              ok: inp.value === want && (!keepFocus || a === inp) && (!keepSel || `${inp.selectionStart},${inp.selectionEnd}` === wantSel),
+              detail: { val: inp.value, focused: a === inp, sel: `${inp.selectionStart},${inp.selectionEnd}`, blurs: window.__blurs },
+            }
+          }
+          if (ctrl === "number") {
+            const inp = el.querySelector("input")
+            const keepFocus = evKind !== "removeReturn"
+            return { ok: inp.value === "42" && (!keepFocus || a === inp), detail: { val: inp.value, focused: a === inp } }
+          }
+          if (ctrl === "badNumber" || ctrl === "badDate") {
+            // Text that is no number or no date stays, is marked as wrong, and never counts as empty.
+            const inp = el.querySelector("input"), { problem } = window.__session.surface("m").getNode("target").input
+            const back = evKind === "removeReturn", kept = ctrl === "badNumber" ? inp.value === "4-2" : back || inp.validity.badInput
+            return {
+              ok: kept && problem === (ctrl === "badNumber" ? "bad_number" : "bad_format") && inp.getAttribute("aria-invalid") === "true" && (back || a === inp),
+              detail: { val: inp.value, bad: inp.validity.badInput, problem, focused: a === inp },
+            }
+          }
+          if (ctrl === "select") {
+            const sel = el.querySelector("select")
+            const keepFocus = evKind !== "removeReturn"
+            const offOk = evKind !== "optionsChange" || window.__offListInvalid === true
+            return { ok: sel.value === "b" && (!keepFocus || a === sel) && offOk, detail: { val: sel.value, focused: a === sel, offOk } }
+          }
+          if (ctrl === "checkbox") {
+            const inp = el.querySelector("input")
+            const keepFocus = evKind !== "removeReturn"
+            return { ok: inp.checked === true && (!keepFocus || a === inp), detail: { checked: inp.checked, focused: a === inp } }
+          }
+          if (ctrl === "disclosure") {
+            const btn = el.querySelector("button")
+            const panel = el.querySelector('[role="region"]')
+            const keepFocus = evKind !== "removeReturn"
+            return {
+              ok: btn.getAttribute("aria-expanded") === "true" && panel.hidden === false && (!keepFocus || a === btn),
+              detail: { expanded: btn.getAttribute("aria-expanded"), hidden: panel.hidden, focused: a === btn },
+            }
+          }
+          if (ctrl === "table") {
+            const r2 = el.querySelector('input[value="r2"]')
+            const keepFocus = evKind !== "removeReturn"
+            return { ok: r2.checked === true && (!keepFocus || a === r2), detail: { checked: r2.checked, focused: a === r2 } }
+          }
+          // scroll
+          const keepScroll = evKind !== "removeReturn"
+          return { ok: !keepScroll || el.scrollTop === 60, detail: { scrollTop: el.scrollTop } }
+        }, { ctrl, evKind })
+
+        checks += 1
+        if (!res.ok) failures.push(`${ctrl}/${evKind}: ${JSON.stringify(res.detail)}`)
+      }
+    }
+
+    // Real CDP IME composition scenarios (sibling change, same-parent move, cross-parent move, kind change)
+    for (const imeCase of ["prop", "moveSame", "moveOther", "kindChange"]) {
+      await page.evaluate(async ({ sessionModUrl }) => {
+        const { createSurfaceSession } = await import(sessionModUrl)
+        const { mountSurface } = await import("/dist/dom.js")
+        const root = document.querySelector("#root")
+        window.__mounted?.dispose()
+        root.replaceChildren()
+        const session = createSurfaceSession()
+        session.receive({
+          v: 2, type: "surface.started",
+          data: {
+            surfaceId: "ime", revision: 0,
+            root: {
+              children: [
+                { id: "g1", type: "group", children: [{ id: "sib", type: "text", text: "a" }, { id: "f", type: "field", label: "Text", value: "" }] },
+                { id: "g2", type: "group", children: [{ id: "b", type: "text", text: "b" }] },
+              ],
+            },
+          },
+        })
+        window.__session = session
+        window.__mounted = mountSurface(root, session, "ime")
+        window.__ends = 0
+        const inp = root.querySelector("input")
+        inp.addEventListener("compositionend", () => { window.__ends += 1 })
+        inp.focus()
+      }, { sessionModUrl })
+
+      await cdp.send("Input.imeSetComposition", { text: "にほ", selectionStart: 2, selectionEnd: 2 })
+      await page.evaluate((imeCase) => {
+        const patch =
+          imeCase === "prop" ? [{ op: "set", nodeId: "sib", props: { text: "new" } }]
+          : imeCase === "moveSame" ? [{ op: "move", nodeId: "f", parentId: "g1", index: 0 }]
+          : imeCase === "moveOther" ? [{ op: "move", nodeId: "f", parentId: "g2", index: 0 }]
+          : [{ op: "set", nodeId: "f", props: { kind: "multiline" } }]
+        window.__session.receive({ v: 2, type: "surface.updated", data: { surfaceId: "ime", baseRevision: 0, nextRevision: 1, patch } })
+      }, imeCase)
+
+      const midEnds = await page.evaluate(() => window.__ends)
+      await cdp.send("Input.insertText", { text: "日本" })
+      const after = await page.evaluate((imeCase) => {
+        const el = window.__mounted.element("f")
+        const ctrl = el.querySelector("input,textarea")
+        const parentId = el.parentNode.parentNode.getAttribute("data-node-id")
+        return {
+          val: ctrl.value,
+          sessionVal: window.__session.surface("ime").getNode("f").input.value,
+          focused: document.activeElement === ctrl,
+          tag: ctrl.tagName,
+          parentId,
+          ok: ctrl.value === "日本" &&
+            window.__session.surface("ime").getNode("f").input.value === "日本" &&
+            (imeCase === "kindChange" ? ctrl.tagName === "TEXTAREA" : true) &&
+            (imeCase === "moveOther" ? parentId === "g2" : true),
+        }
+      }, imeCase)
+      checks += 1
+      if (midEnds !== 0 || !after.ok) failures.push(`IME/${imeCase}: midEnds=${midEnds} ${JSON.stringify(after)}`)
+    }
+
+    assert.equal(failures.length, 0, `Matrix failures (moveBefore=${!disableMoveBefore}):\n${failures.join("\n")}`)
+    console.log(`Matrix (moveBefore=${!disableMoveBefore}): ${checks}/${checks} passed`)
+  }
+
+  await runMatrix(false)
+  await runMatrix(true)
+
+  // ------------------------------------------------------------------ 2. Parity: 5,000 random nested changes across all 13 components, compared every event
+  await page.goto(`${baseUrl}/__test__`)
+  const parityRes = await page.evaluate(async ({ sessionModUrl }) => {
+    const { createSurfaceSession } = await import(sessionModUrl)
+    const { mountSurface } = await import("/dist/dom.js")
+    let seed = 20261223
+    const next = () => {
+      seed = (seed + 0x6d2b79f5) | 0
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+    }
+    const pick = (n) => Math.floor(next() * n)
+    const one = (...a) => a[pick(a.length)]
+    const maybe = (o) => (next() < 0.4 ? o : {})
+    let serial = 0
+    const leaf = {
+      heading: () => ({ text: `h${pick(20)}`, level: 1 + pick(6) }),
+      text: () => ({ text: `t${pick(20)}`, ...maybe({ tone: one("neutral", "positive", "warning", "negative") }), ...maybe({ live: "polite" }) }),
+      notice: () => ({ text: `n${pick(20)}`, tone: one("info", "success", "warning", "error") }),
+      button: () => ({ text: `b${pick(20)}`, ...maybe({ action: { name: "go" } }), ...maybe({ disabled: true }) }),
+      field: () => ({
+        label: `L${pick(9)}`, ...maybe({ value: `v${pick(4)}` }), kind: one("text", "multiline", "email"),
+        ...maybe({ options: [{ value: "", label: "Any" }, { value: "v1", label: "V1" }, { value: "v2", label: "V2", disabled: true }] }),
+        ...maybe({ description: "d" }), ...maybe({ error: "e" }), ...maybe({ required: true }), ...maybe({ placeholder: "p" }),
+      }),
+      checkbox: () => ({ label: `C${pick(9)}`, ...maybe({ checked: true }), ...maybe({ error: "x" }) }),
+      progress: () => ({ label: `P${pick(9)}`, ...maybe({ value: Number((pick(10) / 10).toFixed(1)) }), ...maybe({ detail: "d" }) }),
+      chart: () => ({ label: "Ch", kind: one("bar", "line"), points: ["a", "b", "c"], series: [{ name: "s", values: [pick(9) - 4, pick(9) - 4, pick(9) - 4] }], ...maybe({ selected: String(pick(3)) }), ...maybe({ summary: "s" }) }),
+      asset: () => ({ label: "A", uri: "/__sample__.svg", mediaType: one("image/svg+xml", "audio/mpeg", "text/plain") }),
+      row: () => ({ cells: { a: pick(9), b: "x" } }),
+    }
+    const box = {
+      group: () => ({ ...maybe({ title: `G${pick(9)}` }), ...maybe({ layout: "grid", columns: 1 + pick(3) }), ...maybe({ hidden: true }), ...maybe({ scroll: true }) }),
+      disclosure: () => ({ label: `D${pick(9)}`, ...maybe({ open: true }) }),
+      table: () => ({ label: "T", columns: [{ key: "a", label: "A" }, ...(next() < 0.5 ? [{ key: "b", label: "B", align: "end" }] : [])], ...maybe({ selectable: true }) }),
+    }
+    const makeNode = (depth = 0, id = `n${serial++}`, inTable = false) => {
+      if (inTable) return { id, type: "row", ...leaf.row() }
+      const type = depth < 2 && next() < 0.35
+        ? one("group", "disclosure", "table")
+        : one("heading", "text", "notice", "button", "field", "checkbox", "progress", "chart", "asset")
+      return box[type]
+        ? { id, type, ...box[type](), children: Array.from({ length: pick(3) }, () => makeNode(depth + 1, undefined, type === "table")) }
+        : { id, type, ...leaf[type]() }
+    }
+
+    const mountOptions = { resolveAsset: (a) => (a.mediaType.startsWith("audio/") ? null : a.uri) }
+    const session = createSurfaceSession({ onAction: () => ({ status: "succeeded" }) })
+    session.receive({
+      v: 2, type: "surface.started",
+      data: { surfaceId: "p", revision: 0, root: { children: Array.from({ length: 6 }, () => makeNode()) } },
+    })
+    const live = document.querySelector("#root")
+    live.replaceChildren()
+    const mLive = mountSurface(live, session, "p", mountOptions)
+
+    const shot = (el) => {
+      const line = (n) => {
+        if (n.nodeType !== 1) return n.data
+        const g18 = n === document.activeElement && n.tagName === "BUTTON" && n.getAttribute("aria-disabled") === "true" && n.getAttribute("data-action-state") !== "pending"
+        const attrs = [...n.attributes]
+          .filter((a) => (a.value || a.name !== "style") && !(g18 && a.name === "aria-disabled"))
+          .map((a) => `${a.name}="${a.value}"`)
+        if (g18) attrs.push('disabled=""')
+        return `<${n.tagName} ${attrs.sort().join(" ")}>${[...n.childNodes].map(line).join("")}</>`
+      }
+      return [...el.childNodes].map(line).join("").replace(/genui-\d+-/g, "genui-N-") + "::" +
+        [...el.querySelectorAll("input,select,textarea,button")].map((c) => c.type === "checkbox" || c.type === "radio" ? String(c.checked) : c.value).join("|")
+    }
+    const allIds = (view) => {
+      const out = []
+      const walk = (p) => { for (const c of view.getChildIds(p)) { out.push(c); walk(c) } }
+      walk("p")
+      return out
+    }
+    const inside = (view, id, anc) => {
+      for (let p = id; p && p !== "p"; p = view.getParentId(p)) if (p === anc) return true
+      return false
+    }
+
+    let bad = 0
+    let focusLost = 0
+    let compared = 0
+    for (let i = 0; i < 5000; i++) {
+      const view = session.surface("p")
+      const ids = allIds(view)
+      const id = ids[pick(ids.length)]
+      const node = id && view.getNode(id)
+      const containers = ["p", ...ids.filter((x) => ["group", "disclosure"].includes(view.getNode(x).type))]
+      const tables = ids.filter((x) => view.getNode(x).type === "table")
+      const focusables = [...live.querySelectorAll("input,select,textarea,button")].filter((e) => !e.disabled && e.getClientRects().length)
+      if (next() < 0.25 && focusables.length) focusables[pick(focusables.length)].focus()
+      const a = document.activeElement
+      const owner = a && a !== document.body && a.closest?.("[data-node-id]")?.getAttribute("data-node-id")
+      const ownerType = owner && view.getNode(owner)?.type
+
+      const r = next()
+      const patch = []
+      if ((r < 0.22 && ids.length < 36) || ids.length === 0) {
+        const p = one(...containers, ...tables)
+        const isTbl = p !== "p" && view.getNode(p).type === "table"
+        patch.push({ op: "insert", parentId: p, index: pick(view.getChildIds(p).length + 1), node: makeNode(1, undefined, isTbl) })
+      } else if (r < 0.34 && node) {
+        patch.push({ op: "remove", nodeId: id })
+      } else if (r < 0.54 && node) {
+        const parentOk = (p) => (node.type === "row") === (p !== "p" && view.getNode(p).type === "table")
+        const ps = ["p", ...ids].filter((p) => !inside(view, p, id) && (p === "p" || box[view.getNode(p).type]) && parentOk(p))
+        if (ps.length) {
+          const p = one(...ps)
+          patch.push({ op: "move", nodeId: id, parentId: p, index: pick(view.getChildIds(p).filter((x) => x !== id).length + 1) })
+        }
+      } else if (r < 0.68 && node) {
+        if (node.type === "text" && next() < 0.4) {
+          patch.push({ op: "append", nodeId: id, text: "+" })
+        } else {
+          const nextProps = (leaf[node.type] ?? box[node.type])()
+          const gone = Object.keys(node.props).filter((k) => !(k in nextProps) && k !== "action")
+          patch.push({ op: "set", nodeId: id, props: nextProps, unset: gone })
+        }
+      } else if (r < 0.78 && node && node.type !== "row") {
+        patch.push({ op: "replace", nodeId: id, node: makeNode(1, id, false) })
+      } else if (r < 0.90 && node) {
+        const t = node.type
+        if (t === "field") view.setInput(id, `v${pick(4)}`)
+        else if (t === "checkbox" || t === "disclosure") view.setInput(id, next() < 0.5)
+        else if (t === "table") { const k = view.getChildIds(id); if (k.length) view.setInput(id, one(...k)) }
+        else if (t === "chart") view.setInput(id, String(pick(3)))
+      } else if (r < 0.95) {
+        for (const x of ids) if (view.getNode(x).input?.conflict) view.resolveConflict(x, one("mine", "theirs"))
+      } else {
+        // Multi-op unwrap or snapshot
+        const grp = ids.find((x) => view.getNode(x).type === "group" && view.getChildIds(x).length > 0 && view.getParentId(x) === "p")
+        if (grp && next() < 0.5) {
+          for (const ch of view.getChildIds(grp)) patch.push({ op: "move", nodeId: ch, parentId: "p", index: 0 })
+          patch.push({ op: "remove", nodeId: grp })
+        } else {
+          const snap = structuredClone(view.snapshot())
+          const kids = [...snap.children]
+          for (let k = kids.length - 1; k > 0; k--) { const j = pick(k + 1); [kids[k], kids[j]] = [kids[j], kids[k]] }
+          session.receive({ v: 2, type: "surface.started", data: { surfaceId: "p", revision: view.info().revision + 1, root: { children: kids } } })
+        }
+      }
+
+      if (patch.length) {
+        session.receive({ v: 2, type: "surface.updated", data: { surfaceId: "p", baseRevision: view.info().revision, nextRevision: view.info().revision + 1, patch } })
+      }
+      compared += 1
+      const fresh = document.createElement("main")
+      const mFresh = mountSurface(fresh, session, "p", mountOptions)
+      if (shot(live) !== shot(fresh)) bad += 1
+      mFresh.dispose()
+      if (owner && session.surface("p").getNode(owner)?.type === ownerType && document.activeElement !== a && a.isConnected && !a.disabled && a.getClientRects().length) {
+        focusLost += 1
+      }
+    }
+    mLive.dispose()
+    return { bad, focusLost, compared }
+  }, { sessionModUrl })
+  assert.equal(parityRes.bad, 0, `Expected 0 parity mismatches across ${parityRes.compared} events, got ${parityRes.bad}`)
+  assert.equal(parityRes.focusLost, 0, `Expected 0 focus losses across ${parityRes.compared} events, got ${parityRes.focusLost}`)
+  console.log(`Parity (${parityRes.compared} random nested events, all 13 components, compared every event, seed 20261223): 0 mismatches, 0 focus losses`)
+
+  // ------------------------------------------------------------------ 3. Named G12, G13, G18, focus recovery, security, listener leaks
+  const named = await page.evaluate(async ({ sessionModUrl }) => {
+    const { createSurfaceSession } = await import(sessionModUrl)
+    const { mountSurface } = await import("/dist/dom.js")
+    const root = document.querySelector("#root")
+    root.replaceChildren()
+
+    // G12 in browser: unset select shows placeholder, offered "" selects its option, off-list shows (not offered) + aria-invalid
+    const s12 = createSurfaceSession()
+    s12.receive({
+      v: 2, type: "surface.started",
+      data: {
+        surfaceId: "s", revision: 0,
+        root: {
+          children: [
+            { id: "p1", type: "field", label: "Plan", placeholder: "Pick plan", options: [{ value: "a", label: "Alpha" }, { value: "b", label: "Beta" }] },
+            { id: "p2", type: "field", label: "Filter", value: "", options: [{ value: "", label: "Any" }, { value: "x", label: "X" }] },
+          ],
+        },
+      },
+    })
+    const m12 = mountSurface(root, s12, "s")
+    const sel1 = m12.element("p1").querySelector("select")
+    const sel2 = m12.element("p2").querySelector("select")
+    const g12Placeholder = sel1.value === "" && sel1.selectedOptions[0].textContent === "Pick plan"
+    const g12EmptyOffered = sel2.value === "" && sel2.selectedOptions[0].textContent === "Any"
+    sel1.value = "b"
+    sel1.dispatchEvent(new Event("change", { bubbles: true }))
+    s12.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: 0, nextRevision: 1, patch: [{ op: "set", nodeId: "p1", props: { options: [{ value: "a", label: "Alpha" }] } }] } })
+    const g12OffList = sel1.value === "b" && sel1.getAttribute("aria-invalid") === "true" && /\(not offered\)/.test(sel1.selectedOptions[0].textContent)
+    m12.dispose()
+
+    // G13: reader prose selection survives append
+    const s13 = createSurfaceSession()
+    s13.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [{ id: "p", type: "text", text: "Hello" }] } } })
+    const m13 = mountSurface(root, s13, "s")
+    const tn = m13.element("p").firstChild
+    getSelection().setBaseAndExtent(tn, 0, tn, 5)
+    s13.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: 0, nextRevision: 1, patch: [{ op: "append", nodeId: "p", text: " world" }] } })
+    const g13Ok = String(getSelection()) === "Hello" && m13.element("p").textContent === "Hello world"
+    m13.dispose()
+
+    // G18: focused button keeps focus through pending -> done
+    let finish
+    const s18 = createSurfaceSession({ onAction: () => new Promise((r) => { finish = r }) })
+    s18.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [{ id: "b", type: "button", text: "Run", action: { name: "run" } }] } } })
+    s18.receive({ v: 2, type: "surface.completed", data: { surfaceId: "s", revision: 0 } })
+    const m18 = mountSurface(root, s18, "s")
+    const btn = m18.element("b").querySelector("button")
+    btn.focus()
+    btn.click()
+    const pendingFocused = document.activeElement === btn && btn.getAttribute("aria-disabled") === "true" && btn.getAttribute("aria-busy") === "true"
+    finish({ status: "succeeded" })
+    await new Promise((r) => setTimeout(r, 10))
+    const doneFocused = document.activeElement === btn && btn.getAttribute("aria-disabled") === "true" && !btn.disabled
+    btn.blur()
+    const blurredDisabled = btn.disabled === true
+    m18.dispose()
+
+    // Focus recovery on removal and updates (chart value update, Keep mine conflict, field -> text)
+    const sf = createSurfaceSession()
+    sf.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [{ id: "a", type: "field", label: "A", value: "v0" }, { id: "c", type: "chart", label: "C", points: ["x", "y"], series: [{ name: "s", values: [1, 2] }] }, { id: "b", type: "field", label: "B" }] } } })
+    const mf = mountSurface(root, sf, "s")
+    mf.element("c").querySelector("details").open = true
+    const chartRadio = mf.element("c").querySelectorAll("input")[1]
+    chartRadio.focus()
+    sf.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: 0, nextRevision: 1, patch: [{ op: "set", nodeId: "c", props: { series: [{ name: "s", values: [1, 4] }] } }] } })
+    const chartRadioKept = document.activeElement === chartRadio
+
+    sf.surface("s").setInput("a", "mine")
+    sf.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: 1, nextRevision: 2, patch: [{ op: "set", nodeId: "a", props: { value: "theirs" } }] } })
+    const keepBtn = mf.element("a").querySelector('[data-conflict-action="mine"]')
+    keepBtn.focus()
+    keepBtn.click()
+    const conflictRecovered = document.activeElement !== document.body && root.contains(document.activeElement)
+
+    const ia = mf.element("a").querySelector("input")
+    ia.focus()
+    sf.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: 2, nextRevision: 3, patch: [{ op: "replace", nodeId: "a", node: { id: "a", type: "text", text: "Sent" } }] } })
+    const typeChangeRecovered = document.activeElement !== document.body && root.contains(document.activeElement)
+
+    sf.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: 3, nextRevision: 4, patch: [{ op: "remove", nodeId: "c" }] } })
+    const ib = mf.element("b").querySelector("input")
+    ib.focus()
+    sf.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: 4, nextRevision: 5, patch: [{ op: "remove", nodeId: "b" }] } })
+    const movedToRoot = document.activeElement === root && root.getAttribute("tabindex") === "-1"
+    mf.dispose()
+
+    // Moving a selected row into another selectable table keeps destination selection checked
+    const st = createSurfaceSession()
+    const mkTbl = (id, rows, selected) => ({ id, type: "table", label: id, selectable: true, selected, columns: [{ key: "a", label: "A" }], children: rows.map((r) => ({ id: r, type: "row", cells: { a: r } })) })
+    st.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [mkTbl("t1", ["r1", "r2"], "r1"), mkTbl("t2", ["r8", "r9"], "r9")] } } })
+    const mt = mountSurface(root, st, "s")
+    st.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: 0, nextRevision: 1, patch: [{ op: "move", nodeId: "r1", parentId: "t2", index: 0 }] } })
+    const rowMoveRadioKept = mt.element("r9").querySelector("input").checked === true
+    mt.dispose()
+
+    // 1,000 mounts and disposals
+    const sl = createSurfaceSession()
+    sl.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [{ id: "f", type: "field", label: "F" }, { id: "b", type: "button", text: "B", action: { name: "x" } }] } } })
+    let leaks = 0
+    for (let i = 0; i < 1000; i++) {
+      const ml = mountSurface(root, sl, "s")
+      ml.dispose()
+      if (ml.stats().listeners !== 0) leaks += 1
+    }
+
+    return { g12Placeholder, g12EmptyOffered, g12OffList, g13Ok, pendingFocused, doneFocused, blurredDisabled, chartRadioKept, conflictRecovered, typeChangeRecovered, movedToRoot, rowMoveRadioKept, leaks }
+  }, { sessionModUrl })
+  assert.deepEqual(named, {
+    g12Placeholder: true,
+    g12EmptyOffered: true,
+    g12OffList: true,
+    g13Ok: true,
+    pendingFocused: true,
+    doneFocused: true,
+    blurredDisabled: true,
+    chartRadioKept: true,
+    conflictRecovered: true,
+    typeChangeRecovered: true,
+    movedToRoot: true,
+    rowMoveRadioKept: true,
+    leaks: 0,
+  })
+
+  // Unwrap, container type change, and deferred sibling order (with and without moveBefore, including CDP IME)
+  for (const disableMB of [false, true]) {
+    await page.goto(`${baseUrl}/__test__`)
+    if (disableMB) await page.evaluate(() => { delete Element.prototype.moveBefore })
+
+    // Unwrap with focus, selection, scroll, and IME
+    await page.evaluate(async ({ sessionModUrl }) => {
+      const { createSurfaceSession } = await import(sessionModUrl)
+      const { mountSurface } = await import("/dist/dom.js")
+      const root = document.querySelector("#root")
+      root.replaceChildren()
+      const s = createSurfaceSession()
+      s.receive({
+        v: 2, type: "surface.started",
+        data: {
+          surfaceId: "u", revision: 0,
+          root: {
+            children: [
+              { id: "box", type: "group", children: [{ id: "f", type: "field", label: "Name", value: "" }, { id: "log", type: "field", label: "Log", kind: "multiline", value: Array(40).fill("line").join("\n") }] },
+              { id: "z", type: "field", label: "Other", value: "" },
+            ],
+          },
+        },
+      })
+      window.__s = s
+      window.__m = mountSurface(root, s, "u")
+      window.__ends = 0
+      const i = window.__m.element("f").querySelector("input")
+      i.addEventListener("compositionend", () => { window.__ends += 1 })
+      i.focus()
+      window.__m.element("log").querySelector("textarea").scrollTop = 50
+    }, { sessionModUrl })
+    await cdp.send("Input.imeSetComposition", { text: "にほ", selectionStart: 2, selectionEnd: 2 })
+    await page.evaluate(() => {
+      window.__s.receive({
+        v: 2, type: "surface.updated",
+        data: {
+          surfaceId: "u", baseRevision: 0, nextRevision: 1,
+          patch: [{ op: "move", nodeId: "f", parentId: "u", index: 0 }, { op: "move", nodeId: "log", parentId: "u", index: 1 }, { op: "remove", nodeId: "box" }],
+        },
+      })
+    })
+    const unwrapMidEnds = await page.evaluate(() => window.__ends)
+    await cdp.send("Input.insertText", { text: "日本" })
+    const unwrapRes = await page.evaluate(() => ({
+      connected: window.__m.element("f").isConnected,
+      val: window.__s.surface("u").getNode("f").input.value,
+      scroll: window.__m.element("log").querySelector("textarea").scrollTop,
+    }))
+    assert.equal(unwrapMidEnds, 0, `Unwrap broke composition early (moveBefore=${!disableMB})`)
+    assert.deepEqual(unwrapRes, { connected: true, val: "日本", scroll: 50 })
+
+    // Container type change (group -> open disclosure) with focus, scroll, and IME
+    await page.evaluate(async ({ sessionModUrl }) => {
+      const { createSurfaceSession } = await import(sessionModUrl)
+      const { mountSurface } = await import("/dist/dom.js")
+      const root = document.querySelector("#root")
+      window.__m?.dispose()
+      root.replaceChildren()
+      const kids = [{ id: "f", type: "field", label: "Name", value: "" }, { id: "log", type: "field", label: "Log", kind: "multiline", value: Array(40).fill("line").join("\n") }]
+      const s = createSurfaceSession()
+      s.receive({ v: 2, type: "surface.started", data: { surfaceId: "c", revision: 0, root: { children: [{ id: "box", type: "group", title: "A", children: kids }] } } })
+      window.__s = s
+      window.__kids = kids
+      window.__m = mountSurface(root, s, "c")
+      window.__m.element("f").querySelector("input").focus()
+      window.__m.element("log").querySelector("textarea").scrollTop = 50
+    }, { sessionModUrl })
+    await cdp.send("Input.imeSetComposition", { text: "にほ", selectionStart: 2, selectionEnd: 2 })
+    await page.evaluate(() => {
+      window.__s.receive({
+        v: 2, type: "surface.updated",
+        data: { surfaceId: "c", baseRevision: 0, nextRevision: 1, patch: [{ op: "replace", nodeId: "box", node: { id: "box", type: "disclosure", label: "A", open: true, children: window.__kids } }] },
+      })
+    })
+    await cdp.send("Input.insertText", { text: "日本" })
+    const ctRes = await page.evaluate(() => ({
+      type: window.__m.element("box").getAttribute("data-node-type"),
+      focused: document.activeElement === window.__m.element("f").querySelector("input"),
+      val: window.__s.surface("c").getNode("f").input.value,
+      scroll: window.__m.element("log").querySelector("textarea").scrollTop,
+    }))
+    assert.deepEqual(ctRes, { type: "disclosure", focused: true, val: "日本", scroll: 50 })
+
+    // Deferred sibling order without moveBefore
+    if (disableMB) {
+      await page.evaluate(async ({ sessionModUrl }) => {
+        const { createSurfaceSession } = await import(sessionModUrl)
+        const { mountSurface } = await import("/dist/dom.js")
+        const root = document.querySelector("#root")
+        window.__m?.dispose()
+        root.replaceChildren()
+        const s = createSurfaceSession()
+        s.receive({ v: 2, type: "surface.started", data: { surfaceId: "d", revision: 0, root: { children: [{ id: "a", type: "text", text: "a" }, { id: "b", type: "text", text: "b" }, { id: "x", type: "field", label: "X", value: "" }] } } })
+        window.__s = s
+        window.__m = mountSurface(root, s, "d")
+        window.__m.element("x").querySelector("input").focus()
+      }, { sessionModUrl })
+      await cdp.send("Input.imeSetComposition", { text: "に", selectionStart: 1, selectionEnd: 1 })
+      await page.evaluate(() => {
+        window.__s.receive({
+          v: 2, type: "surface.updated",
+          data: { surfaceId: "d", baseRevision: 0, nextRevision: 1, patch: [{ op: "move", nodeId: "x", parentId: "d", index: 0 }, { op: "insert", parentId: "d", index: 0, node: { id: "n", type: "text", text: "n" } }] },
+        })
+      })
+      await cdp.send("Input.insertText", { text: "日" })
+      const ord = await page.evaluate(() => ({
+        dom: [...document.querySelector("#root").children].map((e) => e.getAttribute("data-node-id")).join(","),
+        want: window.__s.surface("d").getChildIds("d").join(","),
+      }))
+      assert.equal(ord.dom, ord.want, `Deferred move sibling order mismatch: ${ord.dom} vs ${ord.want}`)
+    }
+  }
+  console.log("Named G12, G13, G18, focus recovery, unwrap, container type change, deferred order, and 1,000 mount/dispose checks passed")
+
+  // ------------------------------------------------------------------ 3b. What an action sends is what the user sees, with real keys
+  async function openForm(on, children) {
+    await on.goto(`${baseUrl}/__test__`)
+    await on.evaluate(async ({ sessionModUrl, children }) => {
+      const { createSurfaceSession } = await import(sessionModUrl)
+      const { mountSurface } = await import("/dist/dom.js")
+      let revision = 0
+      window.sent = []
+      window.session = createSurfaceSession({ onAction: (action) => { sent.push(action.args); return { status: "succeeded" } } })
+      window.send = (...patch) => session.receive({ v: 2, type: "surface.updated", data: { surfaceId: "t", baseRevision: revision, nextRevision: ++revision, patch } }).outcome
+      session.receive({ v: 2, type: "surface.started", data: { surfaceId: "t", revision: 0, root: { children } } })
+      window.mounted = mountSurface(document.querySelector("#root"), session, "t")
+      window.look = (id) => {
+        const el = mounted.element(id), control = el.querySelector("input,select,textarea") ?? el
+        const { value, problem } = session.surface("t").getNode(id).input
+        return { shown: control.value, bad: control.validity?.badInput, invalid: control.getAttribute("aria-invalid"), error: el.querySelector('[data-part="error"]')?.textContent, value, problem }
+      }
+    }, { sessionModUrl, children })
+  }
+  const go = (args) => ({ id: "go", type: "button", text: "Go", liveAction: true, action: { name: "go", args, repeat: true } })
+  const press = (on) => on.click('[data-node-id="go"] button'), sent = (on) => on.evaluate(() => sent)
+
+  await openForm(page, [{ id: "n", type: "field", kind: "number", label: "Quantity", value: 5 }, go({ n: { $input: "n" } })])
+  await page.click('[data-node-id="n"] input', { clickCount: 3 })
+  await page.keyboard.type("1-2")
+  await press(page)
+  assert.deepEqual(await page.evaluate(() => look("n")), { shown: "1-2", bad: false, invalid: "true", error: "Invalid number.", value: "1-2", problem: "bad_number" })
+  assert.deepEqual(await sent(page), [], "A number that nobody can read was sent")
+  await page.click('[data-node-id="n"] input', { clickCount: 3 })
+  await page.keyboard.type("-7.5")
+  await press(page)
+  assert.deepEqual(await sent(page), [{ n: -7.5 }])
+  await page.click('[data-node-id="n"] input', { clickCount: 3 })
+  await page.keyboard.type("1,5")
+  await press(page)
+  assert.deepEqual([(await page.evaluate(() => look("n"))).problem, (await sent(page)).length], ["bad_number", 1])
+
+  // Where the comma separates the decimals, the field shows and sends the point.
+  const german = await browser.newPage({ locale: "de-DE" })
+  await openForm(german, [{ id: "n", type: "field", kind: "number", label: "Menge" }, go({ n: { $input: "n" } })])
+  await german.click('[data-node-id="n"] input')
+  await german.keyboard.type("12,5")
+  await press(german)
+  assert.deepEqual([(await german.evaluate(() => look("n"))).shown, await sent(german)], ["12.5", [{ n: 12.5 }]])
+  await german.click('[data-node-id="n"] input', { clickCount: 3 })
+  await german.keyboard.type("1.234,5")
+  await press(german)
+  assert.deepEqual([(await german.evaluate(() => look("n"))).problem, (await sent(german)).length], ["bad_number", 1])
+  // A former password is no number that the user can see, so it goes out as it was typed.
+  await openForm(german, [{ id: "pw", type: "field", kind: "password", label: "Code" }, go({ pw: { $input: "pw" } })])
+  await german.click('[data-node-id="pw"] input')
+  await german.keyboard.type("ab")
+  assert.equal(await german.evaluate(() => send({ op: "set", nodeId: "pw", props: { kind: "number" } })), "applied")
+  await german.keyboard.type(",cd")
+  assert.deepEqual(await german.evaluate(() => { const { type, value } = document.querySelector('[data-node-id="pw"] input'); return [type, value, session.surface("t").getNode("pw").input.value] }), ["password", "ab,cd", "ab,cd"])
+  await german.close()
+
+  // A date with a part that is missing: Chromium gives "" and, when it was empty before, no input event.
+  for (const start of ["2026-01-02", undefined]) {
+    await openForm(page, [{ id: "d", type: "field", kind: "date", label: "Date", ...(start ? { value: start } : {}) }, go({ d: { $input: "d" } })])
+    await page.click('[data-node-id="d"] input', { position: { x: 14, y: 18 } })
+    await page.keyboard.press(start ? "Backspace" : "3")
+    assert.equal(await page.evaluate(() => look("d").bad), true, "The test did not make a partial date")
+    assert.deepEqual(await page.evaluate(() => [send({ op: "set", nodeId: "d", props: { description: "Day of travel" } }), look("d")]),
+      ["applied", { shown: "", bad: true, invalid: "true", error: "Invalid format.", value: "unreadable", problem: "bad_format" }], `date from ${start}`)
+    await press(page)
+    assert.deepEqual(await sent(page), [], "A date that nobody can read was sent")
+    if (start) {
+      await page.click('[data-node-id="d"] input', { position: { x: 14, y: 18 } })
+      await page.keyboard.type("03")
+      await press(page)
+      assert.deepEqual([(await page.evaluate(() => look("d"))).invalid, await sent(page)], [null, [{ d: "2026-03-02" }]])
+    } else {
+      // Giving the control back empties it.
+      assert.deepEqual(await page.evaluate(() => { session.surface("t").clearInput("d"); return look("d") }), { shown: "", bad: false, invalid: null, error: undefined, value: null, problem: undefined })
+    }
+  }
+
+  // A choice that is gone is not sent, and the user sees why.
+  await openForm(page, [
+    { id: "tbl", type: "table", label: "Invoices", selectable: true, columns: [{ key: "n", label: "No." }], children: [{ id: "r1", type: "row", cells: { n: "A" } }, { id: "r2", type: "row", cells: { n: "B" } }] },
+    { id: "ch", type: "chart", label: "Months", points: ["Jan", "Feb"], series: [{ name: "x", values: [1, 2] }] }, go({ row: { $input: "tbl" }, point: { $input: "ch" } }),
+  ])
+  await page.click('[data-node-id="r2"] input')
+  await page.click('[data-node-id="ch"] rect[data-point="1"]')
+  await press(page)
+  assert.deepEqual(await sent(page), [{ row: "r2", point: "1" }])
+  const goneOf = (id) => page.evaluate((id) => { const el = mounted.element(id); return [el.querySelector('[data-part="error"]')?.textContent, el.getAttribute("aria-describedby") === el.querySelector('[data-part="error"]')?.id] }, id)
+  assert.equal(await page.evaluate(() => send({ op: "remove", nodeId: "r2" }, { op: "set", nodeId: "ch", props: { points: ["Jan"], series: [{ name: "x", values: [1] }] } })), "applied")
+  assert.deepEqual([await goneOf("tbl"), await goneOf("ch")], [["Not offered. Choose again.", true], ["Not offered. Choose again.", true]])
+  await press(page)
+  assert.equal((await sent(page)).length, 1, "A row that is gone was sent")
+  await page.click('[data-node-id="r1"] input')
+  await page.click('[data-node-id="ch"] rect[data-point="0"]')
+  await press(page)
+  assert.deepEqual([(await sent(page))[1], (await goneOf("tbl"))[0]], [{ row: "r1", point: "0" }, undefined])
+  // The chosen row is still there, but this app cannot show it any more: its radio is off and an action does not send it.
+  assert.equal(await page.evaluate(() => send({ op: "set", nodeId: "r1", props: { requires: ["row@9"], fallback: { type: "row", cells: { n: "Old" } } } })), "applied")
+  assert.deepEqual([await page.evaluate(() => mounted.element("r1").querySelector("input").disabled), await goneOf("tbl")], [true, ["Not offered. Choose again.", true]])
+  await press(page)
+  assert.equal((await sent(page)).length, 2, "A row that cannot be shown was sent")
+  assert.equal(await page.evaluate(() => send({ op: "set", nodeId: "r1", unset: ["requires", "fallback"] })), "applied")
+  assert.deepEqual([await page.evaluate(() => { const { disabled, checked } = mounted.element("r1").querySelector("input"); return [disabled, checked] }), (await goneOf("tbl"))[0]], [[false, true], undefined])
+
+  // A degraded node offers nothing that works. An untouched required field is not wrong, and a refused action shows what is missing.
+  const later = (id, fallback, more = {}) => ({ id, type: "later", fallback, ...more })
+  await openForm(page, [
+    later("b", { type: "button", text: "Run", action: { name: "run" } }), later("f", { type: "field", label: "F" }), later("n", { type: "field", kind: "number", label: "N" }), later("s", { type: "field", label: "S", options: [{ value: "a", label: "A" }] }),
+    later("c", { type: "checkbox", label: "C" }), later("d", { type: "disclosure", label: "D" }, { children: [{ id: "inside", type: "text", text: "Inside" }] }), { id: "odd", type: "button", text: "Odd", action: 123 },
+    later("tb", { type: "table", label: "T", selectable: true, columns: [{ key: "a", label: "A" }] }, { children: [{ id: "tr", type: "row", cells: { a: 1 } }] }), later("cs", { type: "chart", label: "Ch", series: [{ name: "x", values: [1] }] }),
+    { id: "must", type: "field", label: "Name", required: true }, { id: "agree", type: "checkbox", label: "I agree", required: true }, go({ who: { $input: "must" }, yes: { $input: "agree" } }),
+  ])
+  assert.deepEqual(await page.evaluate(() => ["b", "f", "n", "s", "c", "d", "odd", "tb", "cs"].filter((id) => [...mounted.element(id).querySelectorAll("input,select,textarea,button")].some((el) => !el.disabled))), [], "A degraded node has a control that works")
+  assert.equal(await page.evaluate(() => mounted.element("inside").getClientRects().length > 0), true, "A disclosure that nobody can open hides its children")
+  const wrong = () => page.evaluate(() => ["must", "agree"].map((id) => [mounted.element(id).querySelector("input").getAttribute("aria-invalid"), session.surface("t").getNode(id).input.problem]))
+  assert.deepEqual(await wrong(), [[null, "required"], [null, "required"]])
+  await press(page)
+  assert.deepEqual([await wrong(), await sent(page)], [[["true", "required"], ["true", "required"]], []])
+  await page.click('[data-node-id="must"] input')
+  await page.keyboard.type("Ada")
+  await page.click('[data-node-id="agree"] input')
+  await press(page)
+  assert.deepEqual([await wrong(), await sent(page)], [[[null, undefined], [null, undefined]], [{ who: "Ada", yes: true }]])
+  // The producer clears the form that was sent: it starts again without an error.
+  await page.evaluate(() => send({ op: "set", nodeId: "must", props: { value: "" } }))
+  assert.deepEqual((await wrong())[0], [null, "required"])
+  console.log("What the user sees is what an action sends: unreadable numbers and dates, decimal comma, rows and points that are gone, degraded controls, required fields")
+
+  // ------------------------------------------------------------------ 4. Accessibility + all 13 components + optional screenshots
+  await page.goto(`${baseUrl}/__test__`)
+  await page.evaluate(async ({ sessionModUrl }) => {
+    const { createSurfaceSession } = await import(sessionModUrl)
+    const { mountSurface } = await import("/dist/dom.js")
+    const root = document.querySelector("#root")
+    root.replaceChildren()
+    const session = createSurfaceSession({ onAction: () => ({ status: "succeeded" }) })
+    session.receive({
+      v: 2, type: "surface.started",
+      data: {
+        surfaceId: "showcase", revision: 0,
+        root: {
+          children: [
+            { id: "h1", type: "heading", text: "Deployment review", level: 1 },
+            { id: "intro", type: "text", text: "Review parameters before approving the rollout." },
+            { id: "n1", type: "notice", text: "All preflight checks passed.", tone: "success" },
+            {
+              id: "g_form", type: "group", title: "Release configuration", layout: "grid", columns: 2, role: "form",
+              children: [
+                { id: "f_name", type: "field", label: "Release tag", placeholder: "v0.2.0", description: "Semantic version tag", required: true },
+                { id: "f_env", type: "field", label: "Target cluster", placeholder: "Choose a cluster", options: [{ value: "stg", label: "Staging" }, { value: "prod", label: "Production" }] },
+                { id: "f_notes", type: "field", label: "Change notes", kind: "multiline", placeholder: "Summary of changes" },
+                { id: "cb_ok", type: "checkbox", label: "Confirm backup snapshot exists", required: true },
+              ],
+            },
+            { id: "prog", type: "progress", label: "Artifact verification", value: 0.75, status: "running", detail: "3 of 4 shards verified" },
+            {
+              id: "tbl", type: "table", label: "Regional targets", selectable: true, selected: "r_us",
+              columns: [{ key: "region", label: "Region" }, { key: "nodes", label: "Nodes", align: "end" }],
+              children: [
+                { id: "r_us", type: "row", cells: { region: "us-west", nodes: 12 } },
+                { id: "r_eu", type: "row", cells: { region: "eu-central", nodes: 8 } },
+              ],
+            },
+            {
+              id: "ch", type: "chart", label: "Canary p95 latency (ms)", kind: "bar",
+              points: ["00:00", "00:05", "00:10", "00:15"],
+              series: [{ name: "p95", values: [4.2, 3.8, 3.5, 3.1] }],
+              summary: "Latency improved from 4.2 ms to 3.1 ms.",
+              selected: "3",
+            },
+            {
+              id: "disc", type: "disclosure", label: "Advanced rollback policy", open: true,
+              children: [{ id: "disc_t", type: "text", text: "Automatic rollback triggers above 1% error rate." }],
+            },
+            {
+              id: "g_assets", type: "group", title: "Attached artifacts", layout: "row",
+              children: [
+                { id: "a_img", type: "asset", label: "Build graph preview", uri: "/__sample__.svg", mediaType: "image/svg+xml" },
+                { id: "a_link", type: "asset", label: "Release manifest (JSON)", uri: "https://example.com/manifest.json", mediaType: "application/json" },
+              ],
+            },
+            {
+              id: "g_actions", type: "group", layout: "row",
+              children: [
+                { id: "b_ok", type: "button", text: "Approve rollout", tone: "primary", action: { name: "approve" } },
+                { id: "b_cancel", type: "button", text: "Cancel", tone: "danger", action: { name: "cancel" } },
+              ],
+            },
+            { id: "hidden_note", type: "text", text: "Should stay hidden", hidden: true },
+          ],
+        },
+      },
+    })
+    session.receive({ v: 2, type: "surface.completed", data: { surfaceId: "showcase", revision: 0 } })
+    window.__showcase = mountSurface(root, session, "showcase", { resolveAsset: (a) => a.uri })
+  }, { sessionModUrl })
+
+  const a11y = await page.evaluate(() => {
+    const root = document.querySelector("#root")
+    const controls = [...root.querySelectorAll("input,select,textarea,button,a[href],summary")]
+    const missingNames = []
+    const brokenDescribedBy = []
+    for (const c of controls) {
+      let name = c.getAttribute("aria-label") || ""
+      if (!name && c.id) {
+        const lbl = root.querySelector(`label[for="${CSS.escape(c.id)}"]`)
+        if (lbl) name = lbl.textContent.trim()
+      }
+      if (!name) name = c.textContent.trim()
+      if (!name) missingNames.push(c.outerHTML.slice(0, 80))
+
+      const desc = c.getAttribute("aria-describedby")
+      if (desc) {
+        for (const id of desc.split(/\s+/)) {
+          if (!document.getElementById(id)) brokenDescribedBy.push(`${c.tagName}#${c.id} -> ${id}`)
+        }
+      }
+    }
+    const svgFocusable = root.querySelectorAll('svg[aria-hidden="true"] [tabindex]').length
+    const rowYs = [...window.__showcase.element("r_us").children].map((e) => Math.round(e.getBoundingClientRect().top))
+    const hiddenRects = window.__showcase.element("hidden_note").getClientRects().length
+    return { controlCount: controls.length, missingNames, brokenDescribedBy, svgFocusable, rowSameLine: new Set(rowYs).size === 1, hiddenRects }
+  })
+  assert.deepEqual(a11y.missingNames, [], `Controls missing accessible names: ${a11y.missingNames}`)
+  assert.deepEqual(a11y.brokenDescribedBy, [], `Broken aria-describedby: ${a11y.brokenDescribedBy}`)
+  assert.equal(a11y.svgFocusable, 0, "SVG inside aria-hidden must have no focusable descendants")
+  assert.equal(a11y.rowSameLine, true, "Documented stylesheet must keep table cells on a single row")
+  assert.equal(a11y.hiddenRects, 0, "Documented stylesheet must hide hidden:true nodes")
+
+  // Keyboard Tab walk: reaches each tabbable control once (radios share a group stop)
+  const visited = []
+  await page.evaluate(() => document.body.focus())
+  for (let i = 0; i < 30; i++) {
+    await page.keyboard.press("Tab")
+    const cur = await page.evaluate(() => {
+      const a = document.activeElement
+      if (!a || a === document.body) return null
+      return `${a.tagName}:${a.id || a.getAttribute("name") || a.textContent.trim()}`
+    })
+    if (!cur || visited.includes(cur)) break
+    visited.push(cur)
+  }
+  assert.ok(visited.length >= 9, `Expected >= 9 tab stops across showcase controls, got ${visited.length}: ${visited.join(", ")}`)
+  console.log(`Accessibility checks passed (${a11y.controlCount} controls named, 0 broken aria-describedby, ${visited.length} keyboard tab stops; no screen reader was used)`)
+
+  if (screenshotDir) {
+    mkdirSync(screenshotDir, { recursive: true })
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.screenshot({ path: join(screenshotDir, "components-1440.png"), fullPage: true })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.screenshot({ path: join(screenshotDir, "components-390.png"), fullPage: true })
+    console.log(`Saved screenshots to ${screenshotDir}`)
+  }
+
+  // ------------------------------------------------------------------ 5. React in Chromium (1,000 leaves + controlled input caret)
+  await page.goto(`${baseUrl}/__test__`)
+  const reactRes = await page.evaluate(async ({ sessionModUrl }) => {
+    const React = await import("react")
+    const { createRoot } = await import("react-dom/client")
+    const { Surface } = await import("/dist/react.js")
+    const { createSurfaceSession } = await import(sessionModUrl)
+
+    const rootEl = document.querySelector("#root")
+    rootEl.replaceChildren()
+    const session = createSurfaceSession()
+    const groups = Array.from({ length: 10 }, (_, g) => ({
+      id: `g${g}`, type: "group",
+      children: Array.from({ length: 100 }, (_, i) =>
+        g === 0 && i === 0
+          ? { id: "inp", type: "field", label: "Note", value: "" }
+          : { id: `n${g * 100 + i}`, type: "text", text: "v0" },
+      ),
+    }))
+    session.receive({ v: 2, type: "surface.started", data: { surfaceId: "r", revision: 0, root: { children: groups } } })
+
+    let renders = 0
+    let inpRenders = 0
+    const components = {
+      group: ({ children }) => { renders += 1; return React.createElement("section", null, children) },
+      text: ({ node }) => { renders += 1; return React.createElement("p", { "data-id": node.id }, String(node.props.text)) },
+      field: ({ node, view }) => {
+        renders += 1
+        inpRenders += 1
+        return React.createElement("input", {
+          id: "react-inp",
+          value: String(node.input?.value ?? ""),
+          onChange: (e) => view.setInput(node.id, e.target.value),
+        })
+      },
+    }
+
+    const rRoot = createRoot(rootEl)
+    rRoot.render(React.createElement(Surface, { session, surfaceId: "r", components }))
+    await new Promise((r) => setTimeout(r, 50))
+
+    // Focus controlled input, type via user-like change, set caret (2, 5)
+    const inp = document.querySelector("#react-inp")
+    inp.focus()
+    session.surface("r").setInput("inp", "Hello world")
+    await new Promise((r) => setTimeout(r, 30))
+    inp.setSelectionRange(2, 5)
+
+    const beforeTotal = renders
+    const beforeInp = inpRenders
+    session.receive({
+      v: 2, type: "surface.updated",
+      data: { surfaceId: "r", baseRevision: 0, nextRevision: 1, patch: [{ op: "set", nodeId: "n555", props: { text: "v1" } }] },
+    })
+    await new Promise((r) => setTimeout(r, 30))
+
+    const deltaTotal = renders - beforeTotal
+    const deltaInp = inpRenders - beforeInp
+    const kept = inp.value === "Hello world" && document.activeElement === inp && inp.selectionStart === 2 && inp.selectionEnd === 5
+    const updatedText = document.querySelector('[data-id="n555"]').textContent
+    rRoot.unmount()
+    return { deltaTotal, deltaInp, kept, updatedText }
+  }, { sessionModUrl })
+
+  assert.equal(reactRes.deltaTotal, 1, `Expected 1 React component rendered on leaf update, got ${reactRes.deltaTotal}`)
+  assert.equal(reactRes.deltaInp, 0, `Expected 0 re-renders on unrelated input, got ${reactRes.deltaInp}`)
+  assert.equal(reactRes.kept, true, "Expected controlled React input value, focus, and caret (2, 5) to survive")
+  assert.equal(reactRes.updatedText, "v1")
+  console.log(`React in Chromium passed: ${reactRes.deltaTotal} component rendered per leaf update (1,000 leaves), controlled input caret kept`)
+
+  // ------------------------------------------------------------------ 6. inspector.html: every interface at every step, no other host
+  if (sessionMode === "real") {
+    const { interfaces } = await import("../fixtures/interfaces.mjs")
+    const outside = []
+    page.on("request", (request) => { if (!request.url().startsWith(baseUrl)) outside.push(request.url()) })
+    await page.goto(`${baseUrl}/inspector.html`)
+    await page.waitForFunction(() => document.querySelector("#outline-output").textContent.length > 0)
+    for (const item of interfaces) {
+      await page.selectOption("#interface-select", item.id)
+      await page.waitForFunction((want) => document.querySelector("#outline-output").textContent === want, item.outline, { timeout: 5_000 })
+        .catch(async () => assert.equal(await page.textContent("#outline-output"), item.outline, `${item.id}: outline in the inspector`))
+      for (let k = 0; k <= item.events.length; k++) await page.evaluate((v) => { const s = document.querySelector("#slider"); s.value = v; s.dispatchEvent(new Event("input")) }, k)
+      assert.ok(await page.evaluate(() => document.querySelector("#surface").querySelectorAll("[data-node-id]").length > 0), `${item.id}: nothing is drawn`)
+    }
+    assert.deepEqual(outside, [], "The inspector asked another host")
+    console.log(`inspector.html passed: ${interfaces.length} interfaces at every step, no request to another host`)
+  }
+
+  // ------------------------------------------------------------------ 7. The quick start of the README, as printed
+  await page.clock.install()
+  await page.goto(`${baseUrl}/quickstart/`)
+  await page.getByLabel("Name").click()
+  await page.keyboard.type("Ada")
+  await page.evaluate(() => document.activeElement.setSelectionRange(1, 2))
+  const total = page.locator('[data-node-id="sum"]'), book = page.getByRole("button", { name: "Book" })
+  assert.equal(await total.textContent(), "$120")
+  assert.equal(await book.isDisabled(), true)
+  await page.clock.runFor(4_000)
+  assert.equal(await total.textContent(), "$118")
+  assert.deepEqual(await page.evaluate(() => { const { value, selectionStart, selectionEnd } = document.activeElement; return [value, selectionStart, selectionEnd] }), ["Ada", 1, 2])
+  await page.clock.runFor(4_000)
+  await book.click()
+  await page.getByText("Booked for Ada at $118").waitFor()
+  console.log("Quick start of the README passed: text and selection stay, the button works after the end")
+
+  assert.deepEqual(errors, [], `Browser errors: ${errors.join("\n")}`)
+  console.log(`surface-browser (${sessionMode}) passed cleanly.`)
+} finally {
+  await browser.close()
+  await new Promise((ok) => server.close(ok))
+}
