@@ -34,6 +34,8 @@ For fault injection alone, run the tests with bad events, failures at every posi
 node --test tests/surface-order.test.mjs tests/surface-tree.test.mjs tests/flat-recovery.test.mjs tests/tree-operations.test.mjs
 ```
 
+The test of checkpoints from version 0.2.0 reads that version from the Git history. Without the history it is skipped, and in CI it fails, so the workflow fetches the whole history.
+
 Two long random tests have a switch for quick local work: `SURFACE_RANDOM_OPS` (100,000 operations) and `SURFACE_SCHEDULES` (10,000 orders). Do not lower them in CI.
 
 ## Which file tests what
