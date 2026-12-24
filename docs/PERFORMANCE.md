@@ -70,7 +70,7 @@ Bytes after gzip. "Shipped" is the entry with every file that it imports. "Minif
 
 | Entry | Shipped, before | Shipped, after | Minified, after |
 | --- | ---: | ---: | ---: |
-| `./surface` | – | 32,139 | 23,406 |
+| `./surface` | – | 32,148 | 23,413 |
 | `./dom` | – | 14,956 | 10,566 |
 | `./react` | – | 1,852 | 1,389 |
 | `./inspect` | – | 3,143 | 2,600 |

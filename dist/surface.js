@@ -1073,7 +1073,7 @@ export function toFlatState(view) {
 }
 const transition = (props) => isTransition(props.transition) ? { transition: props.transition } : {};
 function fieldText({ label = "", value, kind, options }) {
-    const option = Array.isArray(options) ? options.find((choice) => isRecord(choice) && choice.value === value) : undefined;
+    const option = kind !== "password" && Array.isArray(options) ? options.find((choice) => isRecord(choice) && choice.value === value) : undefined;
     const words = isRecord(option) ? option.label : kind === "password" || typeof value === "object" ? "" : value ?? "";
     return words === "" ? String(label) : `${label}: ${words}`;
 }

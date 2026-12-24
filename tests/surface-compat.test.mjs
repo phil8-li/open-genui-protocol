@@ -186,12 +186,12 @@ test("toFlatState: a control that offers nothing becomes text, because the first
   const { view } = open([
     later("b", { type: "button", text: "Delete all", action: { name: "nuke" } }), { id: "odd", type: "button", text: "Odd", action: 123 }, { id: "off", type: "button", text: "Off", disabled: true },
     later("f", { type: "field", label: "Name", value: "Ada" }), later("empty", { type: "field", label: "City" }), later("n", { type: "field", kind: "number", label: "Count", value: 0 }), later("sel", { type: "field", label: "Plan", value: "a", options }),
-    later("pw", { type: "field", kind: "password", label: "Password", value: "hunter2" }), later("c", { type: "checkbox", label: "Agree" }),
+    later("pw", { type: "field", kind: "password", label: "Password", value: "hunter2" }), later("pw2", { type: "field", kind: "password", label: "Code", value: "4711", options: [{ value: "4711", label: "4711 (yours)" }] }), later("c", { type: "checkbox", label: "Agree" }),
     { id: "ok", type: "button", text: "Send" }, { id: "named", type: "button", text: "Go", action: { name: "go" } }, { id: "city", type: "field", label: "City", value: "Oslo" },
   ], { onAction() {} })
   const { state, omitted } = toFlatState(view), words = (id, value) => ({ id, type: "text", text: value })
   assert.deepEqual([state.items, omitted], [[
-    words("b", "Delete all"), words("odd", "Odd"), words("off", "Off"), words("f", "Name: Ada"), words("empty", "City"), words("n", "Count: 0"), words("sel", "Plan: Plan A"), words("pw", "Password"), words("c", "Agree"),
+    words("b", "Delete all"), words("odd", "Odd"), words("off", "Off"), words("f", "Name: Ada"), words("empty", "City"), words("n", "Count: 0"), words("sel", "Plan: Plan A"), words("pw", "Password"), words("pw2", "Code"), words("c", "Agree"),
     { id: "ok", type: "button", text: "Send" }, { id: "named", type: "button", text: "Go" }, { id: "city", type: "field", label: "City", value: "Oslo" },
   ], []])
   assert.deepEqual(apply(undefined, { type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: state.items } } }).items, state.items)

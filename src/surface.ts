@@ -1067,9 +1067,9 @@ export function toFlatState(view: SurfaceView): { state: State; omitted: readonl
 
 const transition = (props: ViewNode["props"]) => isTransition(props.transition) ? { transition: props.transition } : {}
 
-/** The label, and the value as the user would see it. */
+/** The label, and the value as the user would see it. A password shows nothing, also when it has options. */
 function fieldText({ label = "", value, kind, options }: ViewNode["props"]): string {
-  const option = Array.isArray(options) ? options.find((choice) => isRecord(choice) && choice.value === value) : undefined
+  const option = kind !== "password" && Array.isArray(options) ? options.find((choice) => isRecord(choice) && choice.value === value) : undefined
   const words = isRecord(option) ? option.label : kind === "password" || typeof value === "object" ? "" : value ?? ""
   return words === "" ? String(label) : `${label}: ${words}`
 }
