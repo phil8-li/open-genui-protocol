@@ -430,48 +430,138 @@ test("two pages and one id: both end with the answer of the service", () => {
   assert.deepEqual([service("rejected"), service("failed"), states()], [["stale", "stale"], ["stale", "stale"], ["done", "done"]])
 })
 
-test("a refusal of an earlier attempt counts like its success, a broken connection does not", async () => {
-  const answers = [], { view, session, clock } = open([pay()], { actionTimeoutMs: 10, onAction: () => new Promise((resolve) => { answers.push(resolve) }) }, data)
-  const { id } = view.act("pay").action, settled = async () => { await null; await null }
-  clock.advance(10)
-  session.retryAction(id)
-  answers[0]({ status: "failed", message: "Offline" })
-  await settled()
-  assert.equal(state(view), "pending")
-  clock.advance(10)
-  session.retryAction(id)
-  answers[1]({ status: "rejected", message: "Refused" })
-  await settled()
-  assert.deepEqual([state(view), last(view).message, clock.pending()], ["failed", "Refused", 0])
-  // The attempt that still ran was the one that the service did after all.
-  answers[2]({ status: "succeeded" })
-  await settled()
-  assert.equal(state(view), "done")
+/** One request that went out twice. The first attempt has no answer yet, and each attempt can still get its own. */
+function twice(end, options = {}, action = {}) {
+  const answers = [], ctx = open([pay({}, action)], { actionTimeoutMs: 10, onAction: () => new Promise((resolve) => { answers.push(resolve) }), ...options }, data)
+  const { id } = ctx.view.act("pay").action
+  end(ctx, id)
+  assert.equal(ctx.session.retryAction(id).action.attempt, 2)
+  return { ...ctx, view: ctx.view, id, async answer(attempt, status, message) { answers[attempt - 1]({ status, message }); await null; await null } }
+}
+const known = ({ view, session, clock }) => [state(view), session.actions()[0].message, last(view)?.message, clock.pending()]
+
+test("a late refusal of an earlier attempt does not end the running one, and the real refusal is shown", async () => {
+  // The service refused by event, or nobody knew the result, and the person pressed again.
+  for (const end of [({ session }, id) => session.receive(s.result(id, "rejected", "Locked")), ({ clock }) => clock.advance(10)]) {
+    const run = twice(end)
+    await run.answer(1, "rejected", "Locked")
+    assert.deepEqual([known(run), code(run.view.act("pay"))], [["pending", undefined, undefined, 1], "pending"])
+    await run.answer(2, "rejected", "Card expired")
+    assert.deepEqual(known(run), ["failed", "Card expired", "Card expired", 0])
+  }
+  // The running attempt keeps its time limit. What it did stays unknown, because the refusal was about another one.
+  const slow = twice(({ clock }) => clock.advance(10))
+  await slow.answer(1, "rejected", "Locked")
+  slow.clock.advance(10)
+  assert.deepEqual(known(slow), ["unknown", undefined, undefined, 0])
+  const broken = twice(({ clock }) => clock.advance(10))
+  await broken.answer(2, "failed", "Offline")
+  await broken.answer(1, "rejected", "Locked")
+  assert.deepEqual(known(broken), ["failed", "Offline", "Offline", 0])
+  // What an earlier attempt did is done.
+  const done = twice(({ clock }) => clock.advance(10))
+  await done.answer(1, "succeeded", "Paid")
+  await done.answer(2, "rejected", "Paid already")
+  assert.deepEqual(known(done), ["done", "Paid", "Paid", 0])
 })
 
-test("random answers, offers, runs, removals and reloads on two pages: every button shows what a simple list says", () => {
+test("a repeated action does not get a new id because an earlier attempt was refused", async () => {
+  const run = twice(({ clock }) => clock.advance(10), {}, { repeat: true })
+  await run.answer(1, "rejected", "Locked")
+  await run.answer(2, "failed", "Offline")
+  // The service may have done the second attempt. A new id would do it again.
+  assert.deepEqual([run.view.act("pay").action.id, run.calls.map(({ id, attempt }) => [id, attempt])], [run.id, [[run.id, 1], [run.id, 2], [run.id, 3]]])
+})
+
+test("a restore tells an open surface about its actions, and does not replace what the surface knows", () => {
+  const stored = (id, more = {}) => ({ id, surfaceId: "s", epoch: null, nodeId: "pay", name: "pay", args: { total: 10 }, revision: 0, attempt: 1, status: "rejected", message: "Too late", createdAt: 1, last: true, ...more })
+  const other = open([text("t")], {}, {}, stream("other")).session, restored = (session, ...actions) => assert.equal(session.restore({ ...JSON.parse(JSON.stringify(other.checkpoint())), actions }).ok, true)
+  const fresh = open([pay()], {}, data), before = fresh.view.getNode("pay")
+  fresh.changes.length = 0
+  restored(fresh.session, stored("a_1"), stored("a_2", { nodeId: "gone" }), stored("a_3", { epoch: "old" }))
+  assert.deepEqual([before.action.last, last(fresh.view), fresh.changes.find(({ surfaceId }) => surfaceId === "s").updated], [undefined, { id: "a_1", status: "rejected", message: "Too late" }, ["pay"]])
+  // The same request as the button offers now: its state is news too.
+  const same = open([pay()], {}, data), { id } = open([pay()], {}, data).view.act("pay").action
+  assert.equal(state(same.view), "ready")
+  restored(same.session, stored(id, { args: { total: 20 }, status: "succeeded", message: "Paid" }))
+  assert.deepEqual([state(same.view), last(same.view).message], ["done", "Paid"])
+  // This session has a newer request of the button, with an answer or without one.
+  for (const answer of [undefined, { status: "rejected", message: "The price changed." }]) for (const from020 of [false, true]) {
+    const { view, session } = open([pay()], {}, data), { id: mine } = view.act("pay").action, { last: _last, ...plain } = stored("a_1")
+    if (answer) session.settleAction(mine, answer)
+    const now = view.getNode("pay")
+    restored(session, from020 ? plain : stored("a_1"))
+    assert.deepEqual([view.getNode("pay"), session.actions().length], [now, 2])
+  }
+})
+
+test("a long message is cut between characters, whichever way the answer comes", async () => {
+  const whole = "a".repeat(4095), long = `${whole}\u{1f680}`, cases = [(session, id) => session.settleAction(id, { status: "rejected", message: long }), (session, id) => session.receive(s.result(id, "rejected", long))]
+  const messages = cases.map((answer) => { const { view, session } = open([pay()], {}, data); answer(session, view.act("pay").action.id); return last(view).message })
+  for (const onAction of [() => ({ status: "failed", message: long }), () => { throw new Error(long) }, () => Promise.reject(new Error(long))]) {
+    const { view } = open([pay()], { onAction }, data)
+    view.act("pay")
+    await null
+    await null
+    messages.push(last(view).message)
+  }
+  assert.deepEqual(messages.map((message) => message === whole), [true, true, true, true, true])
+  // A character that fits stays.
+  const { view, session } = open([pay()], {}, data)
+  session.settleAction(view.act("pay").action.id, { status: "rejected", message: `${"a".repeat(4094)}\u{1f680}b` })
+  assert.equal(last(view).message, `${"a".repeat(4094)}\u{1f680}`)
+})
+
+test("random answers, offers, runs, removals and reloads on two pages: every button shows what a simple list says", async () => {
   const next = random(20261224), pick = (n) => Math.floor(next() * n), buttons = ["a", "b", "c"], node = (id) => ({ ...pay(), id })
-  const seen = { applied: 0, stale: 0, older: 0, ready: 0, reloads: 0 }
+  const seen = { applied: 0, stale: 0, older: 0, ready: 0, reloads: 0, attempts: 0 }
   let run = 0, revision = 0, total = 0, present = new Set(buttons)
   const events = () => stream("s", `run-${run}`)
   // The simple list: one line for each request, in no special place, and a counter instead of a mark.
-  const pages = list(2, () => ({ ...open(buttons.map(node), { actionTimeoutMs: 50, limits: { maxActions: 10_000 } }, { data: { total } }, stream("s", "run-0")), lines: [] }))
+  // Every attempt has its own answer, which can come after the next attempt started.
+  const openPage = (children) => {
+    const attempts = [], onAction = ({ id, attempt }) => new Promise((resolve) => { attempts.push({ id, attempt, resolve }) })
+    return { ...open(children, { onAction, actionTimeoutMs: 50, limits: { maxActions: 10_000 } }, { data: { total } }, stream("s", "run-0")), attempts }
+  }
+  const pages = list(2, () => ({ ...openPage(buttons.map(node)), lines: [] }))
   let order = 0
   const both = (event) => { for (const { session } of pages) assert.equal(session.receive(event).outcome, "applied") }
   const update = (...patch) => both(events().update(revision++, ...patch))
   const line = (page, id) => page.lines.find((item) => item.id === id)
   const clear = (page, id) => { for (const item of page.lines) if (item.node === id && item.run === run) item.ended = 0 }
   const timeout = (page) => { for (const item of page.lines) if (item.status === "pending") Object.assign(item, { status: "unknown", message: undefined }) }
-  for (let step = 0; step < 6000; step++) {
+  for (let step = 0; step < 10_000; step++) {
     const page = pages[pick(2)], id = buttons[pick(3)], r = next()
     for (const one of pages) one.before = new Map(buttons.map((key) => [key, one.session.surface("s").getNode(key)]))
-    if (r < 0.35) {
+    if (r < 0.1) {
+      // Another attempt of any request without a success, also of an earlier offer or run.
+      const open = page.lines.filter(({ status }) => status !== "pending" && status !== "succeeded").slice(-6), again = open[pick(open.length)]
+      if (!again) continue
+      assert.equal(page.session.retryAction(again.id).action.attempt, ++again.attempt)
+      for (const item of page.lines) if (item.node === again.node && item.run === again.run) item.ended = 0
+      Object.assign(again, { status: "pending", message: undefined })
+    } else if (r < 0.35) {
       const result = page.session.surface("s").act(id)
       if (result.ok) {
         clear(page, id)
         const old = line(page, result.action.id)
-        if (old) Object.assign(old, { status: "pending", message: undefined })
-        else page.lines.push({ id: result.action.id, node: id, run, total, status: "pending", ended: 0 })
+        if (old) Object.assign(old, { status: "pending", message: undefined, attempt: old.attempt + 1 })
+        else page.lines.push({ id: result.action.id, node: id, run, total, status: "pending", ended: 0, attempt: 1 })
+      }
+    } else if (r < 0.45) {
+      // The handler of one attempt answers. A later attempt of the same request listens only to a success.
+      const early = page.attempts.filter(({ id, attempt }) => attempt < line(page, id).attempt), from = early.length && next() < 0.7 ? early : page.attempts.slice(-6), one = from[pick(from.length)]
+      if (!one) continue
+      const mine = line(page, one.id)
+      page.attempts.splice(page.attempts.indexOf(one), 1)
+      const status = ["failed", "rejected", "succeeded"][pick(3)], message = `attempt ${step}`
+      one.resolve({ status, message })
+      await null
+      await null
+      if (one.attempt < mine.attempt) seen.attempts++
+      if ((one.attempt === mine.attempt || status === "succeeded") && ACCEPTED[mine.status].includes(status)) {
+        for (const other of page.lines) if (other.node === mine.node && other.run === mine.run) other.ended = 0
+        Object.assign(mine, { status, message, ended: ++order })
       }
     } else if (r < 0.7) {
       // An answer to any request, new or old, to one page or to both.
@@ -497,9 +587,9 @@ test("random answers, offers, runs, removals and reloads on two pages: every but
     } else if (r < 0.92) { page.clock.advance(50); timeout(page) }
     else if (r < 0.93) { run++; revision = 0; both(events().start([...present].map(node), { data: { total } })) }
     else if (r < 0.96) {
-      const saved = JSON.stringify(page.session.checkpoint()), other = open(undefined, { actionTimeoutMs: 50, limits: { maxActions: 10_000 } })
+      const saved = JSON.stringify(page.session.checkpoint()), other = openPage(undefined)
       assert.equal(other.session.restore(JSON.parse(saved)).ok, true)
-      Object.assign(page, { session: other.session, clock: other.clock, changes: other.changes, before: undefined })
+      Object.assign(page, { session: other.session, clock: other.clock, changes: other.changes, attempts: other.attempts, before: undefined })
       timeout(page)
       seen.reloads++
     }
@@ -518,5 +608,5 @@ test("random answers, offers, runs, removals and reloads on two pages: every but
       }
     }
   }
-  assert.ok(Object.values(seen).every((count) => count > 100), JSON.stringify(seen))
+  assert.ok(Object.entries(seen).every(([name, count]) => count > (name === "attempts" ? 50 : 100)), JSON.stringify(seen))
 })

@@ -65,6 +65,8 @@ export declare function detach(raw: unknown, maxBytes: number, maxDepth: number)
 };
 /** Freezes parsed JSON and returns the length of its longest string. Text such as 1e999 becomes Infinity when parsed, so check numbers again. */
 export declare function seal(value: object, room: number): number;
+/** The start of a text. A character of two units stays whole or goes. */
+export declare const cut: (text: string, max?: number) => string;
 /** Each one corrects those before it. The service knows more than a broken connection, so its refusal corrects a failure. What it did
  * counts more than what it refused: the same id can go out again after a refusal, also from another page. Nothing corrects a success. */
 export declare const OUTCOMES: readonly unknown[];

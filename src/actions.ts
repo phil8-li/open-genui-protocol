@@ -1,6 +1,6 @@
 // The ledger of one session: what was sent, under which id, and how it ended.
 import { isBinding, isInputRef } from "./live-tree.ts"
-import { isOutcomeStatus, isRecord, lookup, OUTCOMES, put } from "./protocol.ts"
+import { cut, isOutcomeStatus, isRecord, lookup, OUTCOMES, put } from "./protocol.ts"
 import type { ActionOutcome, ActionRecord, InputValue, Json, JsonObject } from "./surface-types.ts"
 
 /** The `action` property of a node, or the node id for a protocol 1 button. */
@@ -67,7 +67,7 @@ export function actionId(surfaceId: string, epoch: string | null, nodeId: string
 export function readOutcome(value: unknown): ActionOutcome | undefined {
   if (!isRecord(value) || !isOutcomeStatus(value.status)) return undefined
   const { status, message } = value
-  return typeof message === "string" && message ? { status, message: message.slice(0, 4096) } : { status }
+  return typeof message === "string" && message ? { status, message: cut(message) } : { status }
 }
 
 /** Every result corrects a request without one. */

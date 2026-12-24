@@ -208,6 +208,9 @@ test("toFlatState: the first version takes the state as one event, whatever the 
   const accepts = (state) => apply(undefined, { type: "surface.started", data: { surfaceId: state.id, revision: state.revision, root: { children: state.items } } }).items
   const missing = open([text("t")], {}, { requires: ["alien"], fallback: "Update" }, stream("fallback")).view, flat = toFlatState(missing).state
   assert.deepEqual(accepts(flat), [{ id: "fallback-text", type: "text", text: "Update" }])
+  const failed = open([text("t")])
+  failed.session.receive(s.fail(0, "timeout", `${"x".repeat(199)}😀`))
+  assert.equal(toFlatState(failed.view).state.error.message, "x".repeat(199))
   // One, two and three bytes, a pair of surrogates, half a pair, and characters that JSON escapes.
   for (const unit of ["a", "é", "→", "😀", "\ud800", "\"", "\u0001", "\n"]) {
     const long = unit.repeat(4096 / unit.length), id = `s${"x".repeat(127)}`
@@ -297,7 +300,7 @@ test("restore checks what an event would check: lengths, revisions, attempts and
   assert.equal(restore(() => {}).ok, true)
   const input = (more) => (c) => { Object.assign(c.surfaces[0].inputs[0], more) }, action = (more) => (c) => { Object.assign(c.actions[0], more) }, error = (more) => (c) => { Object.assign(c.surfaces[0].error, more) }
   for (const edit of [input({ value: "0123456789a" }), input({ conflict: { value: "x".repeat(41), revision: 1 } }), input({ conflict: { value: "x", revision: -1 } }), input({ conflict: { value: "x", revision: 1.5 } }), input({ nodeId: "away", server: "x".repeat(41) }), input({ server: 7 }),
-    action({ revision: -5 }), action({ attempt: 0 }), action({ attempt: -10 }), action({ message: "m".repeat(4097) }), error({ code: "bad code with spaces" }), error({ code: "" }), error({ message: "m".repeat(4097) })]) {
+    action({ revision: -5 }), action({ attempt: 0 }), action({ attempt: -10 }), action({ message: "m".repeat(4097) }), action({ last: "false" }), action({ last: 0 }), action({ last: null }), error({ code: "bad code with spaces" }), error({ code: "" }), error({ message: "m".repeat(4097) })]) {
     assert.equal(restore(edit).code, "invalid_checkpoint", edit.toString())
   }
 })

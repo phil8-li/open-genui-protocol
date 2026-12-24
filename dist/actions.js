@@ -1,5 +1,5 @@
 import { isBinding, isInputRef } from "./live-tree.js";
-import { isOutcomeStatus, isRecord, lookup, OUTCOMES, put } from "./protocol.js";
+import { cut, isOutcomeStatus, isRecord, lookup, OUTCOMES, put } from "./protocol.js";
 export function intentOf(nodeId, action, emits) {
     const { name, args, key, repeat } = action ?? { name: nodeId };
     return { name: name, args: isRecord(args) ? args : {}, ...(typeof key === "string" ? { key } : {}),
@@ -41,7 +41,7 @@ export function readOutcome(value) {
     if (!isRecord(value) || !isOutcomeStatus(value.status))
         return undefined;
     const { status, message } = value;
-    return typeof message === "string" && message ? { status, message: message.slice(0, 4096) } : { status };
+    return typeof message === "string" && message ? { status, message: cut(message) } : { status };
 }
 export const corrects = (outcome, { status }) => OUTCOMES.indexOf(outcome.status) > OUTCOMES.indexOf(status);
 export const isSettled = ({ status }) => isOutcomeStatus(status);

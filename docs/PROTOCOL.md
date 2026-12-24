@@ -200,8 +200,10 @@ not an event, not a restore, not a new subscriber.
 | `unknown` | any result, also a late one | refused, `outcome_unknown`; with `resend: "same-id"` it sends again |
 
 - A result comes from the return value of `onAction`, from `settleAction`, or from a `surface.action` event. When `onAction` throws or rejects, the action is `failed`.
-- The answer of the service counts more than a broken connection, whichever comes first and whichever attempt brings it. So a refusal corrects `failed`, and a success corrects `failed` and `rejected`: after a refusal the same id can go out again, also from
+- The answer of the service counts more than a broken connection, whichever comes first. So a refusal corrects `failed`, and a success corrects `failed` and `rejected`: after a refusal the same id can go out again, also from
   another page. Nothing corrects a success, and a second answer of the same kind is `stale`.
+- After a new attempt started, the return value of an earlier `onAction` counts only when it is a success: what was done is done, but a refusal or an error says nothing about the attempt that runs now. `settleAction` and `surface.action` name the request and
+  not the attempt, so their result always counts for the last one. A service that refuses must not send that event again after a new attempt.
 - `node.action.last` is the answer to the request of that node that ended last: its `id`, `status` and `message`. A service often refuses because the offer changed, and then the button offers another action: its `state` is `ready` and it has no
   `message` of its own, but `last` still says why. The node is in `updated` when `last` changes. `last` ends when the node sends a new request, when a new epoch starts, and when the node is removed (not when one event removes it and inserts it again).
   An answer that arrives while the node is away waits for its return. An answer that arrives after a newer press is shown too, because it is news: compare `last.id` with the ids in `session.actions()`.
@@ -232,7 +234,8 @@ Listeners, `onAction`, `onSnapshotNeeded` and `onTrace` may call the session. Th
 ## Checkpoint, upgrade and rollback
 
 `session.checkpoint()` returns plain JSON with every surface, the user's values and the ledger. `restore(checkpoint)` checks it like an event, with the limits of this session, and restores all of it or nothing. Pending actions become `unknown`.
-Each action has `last`, which says whether its node still shows that answer. A checkpoint of version 0.2.0 does not have it. Then the newest request of a node decides, and shows its answer when it has one. Version 0.2.0 reads the checkpoints of later 0.2 versions and skips `last`.
+Each action has `last`, which says whether its node still shows that answer. A checkpoint of version 0.2.0 does not have it. Then the newest request of a node decides, and shows its answer when it has one.
+A restore can also bring actions of a surface that is open already. It is told in a change with the cause `action`, and an answer from the file never replaces what the session knows about the node. Version 0.2.0 reads the checkpoints of later 0.2 versions and skips `last`.
 Held events are not part of it: after a reconnect the producer sends them again, or a snapshot. `checkpoint({ inputs: false })` leaves out all user values and arguments.
 
 - Save the checkpoint inside `onAction` before you send. The record is already `pending`, so a crash cannot make a second request with a new id.

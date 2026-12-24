@@ -278,10 +278,12 @@ function checkOp(op: Record<string, unknown>, at: string, skipped: string[], max
 
 /** Cuts long text and reports it: a failure must never be lost because its message is long. */
 function boundedText(value: string, at: string, skipped: string[]): string {
-  if (value.length <= MAX_MESSAGE) return value
-  skip(skipped, at)
-  return value.slice(0, (value.charCodeAt(MAX_MESSAGE - 1) & 0xfc00) === 0xd800 ? MAX_MESSAGE - 1 : MAX_MESSAGE)
+  const kept = cut(value)
+  if (kept !== value) skip(skipped, at)
+  return kept
 }
+/** The start of a text. A character of two units stays whole or goes. */
+export const cut = (text: string, max = MAX_MESSAGE): string => text.slice(0, (text.charCodeAt(max - 1) & 0xfc00) === 0xd800 ? max - 1 : max)
 
 /** Each one corrects those before it. The service knows more than a broken connection, so its refusal corrects a failure. What it did
  * counts more than what it refused: the same id can go out again after a refusal, also from another page. Nothing corrects a success. */
