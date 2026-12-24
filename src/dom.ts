@@ -545,7 +545,7 @@ export function mountSurface(
         wrap.appendChild(labelEl)
         let ctrl: HTMLElement | null = null, mode: "select" | "textarea" | "input" | "" = ""
         const ctrlListen: ListenerEntry[] = []
-        let isComp = false, isBad = false, pendingNode: ViewNode | null = null, curNode = node
+        let isComp = false, isBad = false, isNumber = false, pendingNode: ViewNode | null = null, curNode = node
         const desc = makeDescribed(wrap, id, node.id)
 
         const bind = (nextMode: "select" | "textarea" | "input"): SelRange | null => {
@@ -557,7 +557,7 @@ export function mountSurface(
           const read = (): boolean => {
             const v = (next as HTMLInputElement).value
             isBad = badNow()
-            return setInput(isBad ? UNREADABLE : curNode.props.kind === "number" ? toNumberText(v) : v)
+            return setInput(isBad ? UNREADABLE : isNumber ? toNumberText(v) : v)
           }
           // Part of a date gives no input event when the value was empty before.
           const check = () => { if (badNow() !== isBad) read() }
@@ -593,6 +593,7 @@ export function mountSurface(
           const p = n.props, req = p.required === true, secret = n.input?.secret === true
           const opts = !secret && Array.isArray(p.options) ? readPairs<FieldOpt>(p.options, "value", "label") : null
           const kind = secret ? "password" : str(p.kind, "text"), type = kind === "number" ? "text" : kind
+          isNumber = kind === "number" // not `p.kind`: a former password goes out as it was typed
           setText(labelEl, str(p.label)); setAttr(wrap, "data-required", req ? "true" : null)
           const want: "select" | "textarea" | "input" = opts !== null ? "select" : kind === "multiline" ? "textarea" : "input"
           if (isComp && (want !== mode || (want === "input" && (ctrl as HTMLInputElement).type !== type))) { pendingNode = n; return }
@@ -623,7 +624,7 @@ export function mountSurface(
               if (inp.type !== type) inp.type = type
               const noCap = kind === "email" || kind === "url"
               // A decimal keypad can lack a minus sign, so it needs a lower limit of 0 or more.
-              setAttrs(inp, { type, inputmode: kind === "number" && num(p.min)! >= 0 ? "decimal" : null, autocapitalize: noCap ? "none" : null, autocorrect: noCap ? "off" : null })
+              setAttrs(inp, { type, inputmode: isNumber && num(p.min)! >= 0 ? "decimal" : null, autocapitalize: noCap ? "none" : null, autocorrect: noCap ? "off" : null })
             }
             if (inp.placeholder !== ph) inp.placeholder = ph
             setAttr(inp, "placeholder", ph || null)

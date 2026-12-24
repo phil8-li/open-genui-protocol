@@ -877,6 +877,13 @@ try {
   await german.keyboard.type("1.234,5")
   await press(german)
   assert.deepEqual([(await german.evaluate(() => look("n"))).problem, (await sent(german)).length], ["bad_number", 1])
+  // A former password is no number that the user can see, so it goes out as it was typed.
+  await openForm(german, [{ id: "pw", type: "field", kind: "password", label: "Code" }, go({ pw: { $input: "pw" } })])
+  await german.click('[data-node-id="pw"] input')
+  await german.keyboard.type("ab")
+  assert.equal(await german.evaluate(() => send({ op: "set", nodeId: "pw", props: { kind: "number" } })), "applied")
+  await german.keyboard.type(",cd")
+  assert.deepEqual(await german.evaluate(() => { const { type, value } = document.querySelector('[data-node-id="pw"] input'); return [type, value, session.surface("t").getNode("pw").input.value] }), ["password", "ab,cd", "ab,cd"])
   await german.close()
 
   // A date with a part that is missing: Chromium gives "" and, when it was empty before, no input event.
@@ -918,6 +925,13 @@ try {
   await page.click('[data-node-id="ch"] rect[data-point="0"]')
   await press(page)
   assert.deepEqual([(await sent(page))[1], (await goneOf("tbl"))[0]], [{ row: "r1", point: "0" }, undefined])
+  // The chosen row is still there, but this app cannot show it any more: its radio is off and an action does not send it.
+  assert.equal(await page.evaluate(() => send({ op: "set", nodeId: "r1", props: { requires: ["row@9"], fallback: { type: "row", cells: { n: "Old" } } } })), "applied")
+  assert.deepEqual([await page.evaluate(() => mounted.element("r1").querySelector("input").disabled), await goneOf("tbl")], [true, ["Not offered. Choose again.", true]])
+  await press(page)
+  assert.equal((await sent(page)).length, 2, "A row that cannot be shown was sent")
+  assert.equal(await page.evaluate(() => send({ op: "set", nodeId: "r1", unset: ["requires", "fallback"] })), "applied")
+  assert.deepEqual([await page.evaluate(() => { const { disabled, checked } = mounted.element("r1").querySelector("input"); return [disabled, checked] }), (await goneOf("tbl"))[0]], [[false, true], undefined])
 
   // A degraded node offers nothing that works. An untouched required field is not wrong, and a refused action shows what is missing.
   const later = (id, fallback, more = {}) => ({ id, type: "later", fallback, ...more })

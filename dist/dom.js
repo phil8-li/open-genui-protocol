@@ -559,7 +559,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                 wrap.appendChild(labelEl);
                 let ctrl = null, mode = "";
                 const ctrlListen = [];
-                let isComp = false, isBad = false, pendingNode = null, curNode = node;
+                let isComp = false, isBad = false, isNumber = false, pendingNode = null, curNode = node;
                 const desc = makeDescribed(wrap, id, node.id);
                 const bind = (nextMode) => {
                     const hadFocus = ctrl !== null && getActive(root, doc) === ctrl, prevSel = hadFocus && ctrl ? saveSel(ctrl) : null;
@@ -574,7 +574,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                     const read = () => {
                         const v = next.value;
                         isBad = badNow();
-                        return setInput(isBad ? UNREADABLE : curNode.props.kind === "number" ? toNumberText(v) : v);
+                        return setInput(isBad ? UNREADABLE : isNumber ? toNumberText(v) : v);
                     };
                     const check = () => { if (badNow() !== isBad)
                         read(); };
@@ -628,6 +628,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                     const p = n.props, req = p.required === true, secret = n.input?.secret === true;
                     const opts = !secret && Array.isArray(p.options) ? readPairs(p.options, "value", "label") : null;
                     const kind = secret ? "password" : str(p.kind, "text"), type = kind === "number" ? "text" : kind;
+                    isNumber = kind === "number";
                     setText(labelEl, str(p.label));
                     setAttr(wrap, "data-required", req ? "true" : null);
                     const want = opts !== null ? "select" : kind === "multiline" ? "textarea" : "input";
@@ -676,7 +677,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                             if (inp.type !== type)
                                 inp.type = type;
                             const noCap = kind === "email" || kind === "url";
-                            setAttrs(inp, { type, inputmode: kind === "number" && num(p.min) >= 0 ? "decimal" : null, autocapitalize: noCap ? "none" : null, autocorrect: noCap ? "off" : null });
+                            setAttrs(inp, { type, inputmode: isNumber && num(p.min) >= 0 ? "decimal" : null, autocapitalize: noCap ? "none" : null, autocorrect: noCap ? "off" : null });
                         }
                         if (inp.placeholder !== ph)
                             inp.placeholder = ph;

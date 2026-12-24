@@ -916,6 +916,38 @@ test("a former password stays a password field", () => {
   mounted.dispose()
 })
 
+test("a comma is read as the point only in a number that the user can see", () => {
+  const { root } = enhanceSyntheticDom(), session = createSurfaceSession(), native = Number.prototype.toLocaleString
+  const options = [{ value: "1,5", label: "One and a half" }]
+  Number.prototype.toLocaleString = function (_locale, ...rest) { return native.call(this, "de-DE", ...rest) }
+  try {
+    session.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [{ id: "pw", type: "field", label: "Password", kind: "password" }, { id: "n", type: "field", label: "N", kind: "number" }, { id: "o", type: "field", label: "O", kind: "number", options }] } } })
+    const mounted = mountSurface(root, session, "s"), view = session.surface("s"), control = (id) => findDeep(mounted.element(id), (el) => /^(INPUT|SELECT)$/.test(el.tagName))
+    const type = (id, value, event = "input") => { control(id).value = value; control(id).dispatchEvent(event); return view.getNode(id).input.value }
+    assert.equal(type("n", "1,5"), "1.5", "The test did not make a language with a decimal comma")
+    assert.equal(type("o", "1,5", "change"), "1,5")
+    assert.equal(type("pw", "ab"), "ab")
+    session.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: 0, nextRevision: 1, patch: [{ op: "set", nodeId: "pw", props: { kind: "number", min: 0 } }] } })
+    assert.deepEqual([control("pw").type, control("pw").getAttribute("inputmode"), type("pw", "ab,cd"), control("pw").value], ["password", null, "ab,cd", "ab,cd"])
+    view.clearInput("pw")
+    assert.deepEqual([control("pw").type, type("pw", "2,5")], ["text", "2.5"])
+    mounted.dispose()
+  } finally { Number.prototype.toLocaleString = native }
+})
+
+test("a table offers only the rows that can be chosen", () => {
+  const { root } = enhanceSyntheticDom(), session = createSurfaceSession(), row = (id, more) => ({ id, type: "row", cells: { a: id }, ...more })
+  session.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [{ id: "t", type: "table", label: "T", selectable: true, columns: [{ key: "a", label: "A" }], children: [
+    row("r1"), { id: "note", type: "text", text: "Note" }, { id: "bad", type: "row" }, { id: "later", type: "row_v9", fallback: { type: "row", cells: { a: 1 } } }] }] } } })
+  const mounted = mountSurface(root, session, "s"), view = session.surface("s")
+  const usable = () => ["r1", "note", "bad", "later"].filter((id) => allDeep(mounted.element(id), (el) => el.tagName === "INPUT").some((el) => !el.disabled))
+  const allowed = () => ["r1", "note", "bad", "later"].filter((id) => view.setInput("t", id) && !view.getNode("t").input.problem)
+  assert.deepEqual([usable(), allowed()], [["r1"], ["r1"]])
+  session.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: 0, nextRevision: 1, patch: [{ op: "replace", nodeId: "later", node: row("later") }, { op: "set", nodeId: "r1", props: { requires: ["row@9"] } }] } })
+  assert.deepEqual([usable(), allowed()], [["later"], ["later"]])
+  mounted.dispose()
+})
+
 test("React shows a known component that the host does not draw, a failure, and an unmet requirement", () => {
   const session = createSurfaceSession({ onAction() {} }), draw = (surfaceId, more = {}) => renderToStaticMarkup(createElement(Surface, { session, surfaceId, components: { text: ({ node }) => createElement("p", null, node.props.text) }, ...more }))
   session.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [
