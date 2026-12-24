@@ -14,6 +14,8 @@ export type LedgerEntry = {
   secret: boolean
   /** The arguments are gone: the checkpoint did not hold them. */
   opaque: boolean
+  /** The view of its node shows this answer. At most one for a node in an epoch. */
+  last?: boolean | undefined
   controller?: AbortController
   cancelTimer?: () => void
 }
@@ -70,6 +72,10 @@ export function readOutcome(value: unknown): ActionOutcome | undefined {
   return typeof message === "string" && message ? { status, message: message.slice(0, 4096) } : { status }
 }
 
+const RANK: Readonly<Record<string, number>> = { failed: 1, rejected: 2, succeeded: 3 }
+/** The service knows more than a broken connection, so its refusal corrects a failure. What it did counts more than what it refused:
+ * the same id can go out again after a refusal, also from another page. Nothing corrects a success. */
+export const corrects = (outcome: ActionOutcome, { status }: ActionRecord): boolean => RANK[outcome.status] > (RANK[status] ?? 0)
 export const isSettled = ({ status }: ActionRecord): boolean => status === "succeeded" || status === "failed" || status === "rejected"
 
 export class Ledger {
@@ -90,6 +96,14 @@ export class Ledger {
       if (test(entry)) found = entry
     }
     return found
+  }
+
+  /** From now on the node shows the answer of `entry`, or none. */
+  mark({ surfaceId, epoch, nodeId }: Pick<ActionRecord, "surfaceId" | "epoch" | "nodeId">, entry?: LedgerEntry): void {
+    for (const id of this.nodes.get(`${surfaceId} ${nodeId}`) ?? []) {
+      const item = this.entries.get(id)!
+      if (item.record.epoch === epoch) item.last = item === entry
+    }
   }
 
   /** Makes room for one entry: the oldest settled one goes. False when every action is still open. */

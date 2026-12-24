@@ -185,7 +185,11 @@ export type ActionView = Readonly<{
   name: string
   /** ready: may run. waiting: the surface still streams. off: disabled, not allowed or no handler. */
   state: "ready" | "waiting" | "off" | "pending" | "done" | "failed" | "unknown"
+  /** The answer to what the node offers now. */
   message?: string
+  /** The request of this node that ended last, also when the node offers something else by now. A new request of the node, a new epoch
+   * or the removal of the node ends it. */
+  last?: ActionOutcome & Readonly<{ id: string }>
 }>
 
 /** Frozen. The same object until something in it changes, so it works as a store snapshot. */
@@ -256,7 +260,8 @@ export type SurfaceCheckpoint = Readonly<{
       number?: true
     }>[]
   }>[]
-  actions: readonly ActionRecord[]
+  /** `last`: the node still shows this answer. */
+  actions: readonly (ActionRecord & Readonly<{ last?: boolean }>)[]
 }>
 
 export type RestoreResult =

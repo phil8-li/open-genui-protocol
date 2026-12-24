@@ -185,7 +185,7 @@ const SurfaceNodeView = memo(function SurfaceNodeView({ session, surfaceId, node
     return createElement(Comp, { node, view, children });
 });
 export function Surface(props) {
-    const { session, surfaceId, components, fallback } = props;
+    const { session, surfaceId, components, fallback, renderAlert } = props;
     const info = useSurface(session, surfaceId);
     const childIds = useSurfaceChildren(session, surfaceId, surfaceId);
     if (!info)
@@ -200,5 +200,5 @@ export function Surface(props) {
         nodeId: cid,
         components,
         fallback,
-    })), info.status === "failed" ? createElement("p", { role: "alert", "data-surface-alert": "true" }, info.error ? `${info.error.code}: ${info.error.message}` : "Surface failed.") : null);
+    })), info.status !== "failed" ? null : renderAlert ? renderAlert(info) : createElement("p", { role: "alert", "data-surface-alert": "true" }, info.error ? `${info.error.code}: ${info.error.message}` : "Surface failed."));
 }

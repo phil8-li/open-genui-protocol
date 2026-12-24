@@ -100,6 +100,7 @@ const num = (v: unknown): number | undefined => (typeof v === "number" && Number
 const fmt = (v: unknown): string => (v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v))
 const problemText = (n: ViewNode): string => { const p = n.input?.problem; return p ? PROBLEMS[p] ?? p : "" }
 const valOf = (n: ViewNode, k: string): unknown => (n.input ? n.input.value : n.props[k])
+const answerText = (status: string, message?: string): string => message || (status === "failed" || status === "rejected" ? "Failed." : status === "unknown" ? "Outcome unknown." : "")
 /** Without an input the session takes no value here: a degraded node, for example. */
 const isOff = (n: ViewNode): boolean => n.props.disabled === true || !n.input
 /** Where a comma separates the decimals, one comma counts as the point. The field shows the point then, so nobody is misled. */
@@ -532,9 +533,13 @@ export function mountSurface(
           setText(btn, str(p.text))
           for (const e of [wrap, btn]) setAttrs(e, { "data-tone": tone, "data-action-state": state })
           applyDisable(getActive(root, doc) === btn)
-          const msg = av?.message || (state === "failed" ? "Failed." : state === "unknown" ? "Outcome unknown." : "")
-          msgEl = syncOpt(wrap, msgEl, msg, "span", { id: id("msg"), "data-part": "message" })
-          setAttr(btn, "aria-describedby", msgEl ? id("msg") : null)
+          const last = av?.last ? answerText(av.last.status, av.last.message) : ""
+          // Beside a request that runs or is done, an older answer must say that it is older.
+          const msg = answerText(state, av?.message) || (last && (state === "pending" || state === "done") ? `Earlier request: ${last}` : last)
+          // A screen reader announces a text that comes into a status that is there already. So it is there from the press on, and it stays.
+          if (!msgEl && (msg || state === "pending")) wrap.appendChild(msgEl = h("span", { id: id("msg"), "data-part": "message", role: "status" }))
+          if (msgEl) setText(msgEl, msg)
+          setAttr(btn, "aria-describedby", msg ? id("msg") : null)
         }
         update(node)
         return { element: wrap, update }

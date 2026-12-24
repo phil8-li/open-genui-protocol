@@ -17,6 +17,7 @@ const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefined)
 const fmt = (v) => (v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v));
 const problemText = (n) => { const p = n.input?.problem; return p ? PROBLEMS[p] ?? p : ""; };
 const valOf = (n, k) => (n.input ? n.input.value : n.props[k]);
+const answerText = (status, message) => message || (status === "failed" || status === "rejected" ? "Failed." : status === "unknown" ? "Outcome unknown." : "");
 const isOff = (n) => n.props.disabled === true || !n.input;
 const toNumberText = (v) => (/^[^.,]*,[^.,]*$/.test(v) && (1.5).toLocaleString().includes(",") ? v.replace(",", ".") : v);
 const detach = (n) => { n?.parentNode?.removeChild(n); };
@@ -547,9 +548,13 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                     for (const e of [wrap, btn])
                         setAttrs(e, { "data-tone": tone, "data-action-state": state });
                     applyDisable(getActive(root, doc) === btn);
-                    const msg = av?.message || (state === "failed" ? "Failed." : state === "unknown" ? "Outcome unknown." : "");
-                    msgEl = syncOpt(wrap, msgEl, msg, "span", { id: id("msg"), "data-part": "message" });
-                    setAttr(btn, "aria-describedby", msgEl ? id("msg") : null);
+                    const last = av?.last ? answerText(av.last.status, av.last.message) : "";
+                    const msg = answerText(state, av?.message) || (last && (state === "pending" || state === "done") ? `Earlier request: ${last}` : last);
+                    if (!msgEl && (msg || state === "pending"))
+                        wrap.appendChild(msgEl = h("span", { id: id("msg"), "data-part": "message", role: "status" }));
+                    if (msgEl)
+                        setText(msgEl, msg);
+                    setAttr(btn, "aria-describedby", msg ? id("msg") : null);
                 };
                 update(node);
                 return { element: wrap, update };

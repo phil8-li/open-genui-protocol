@@ -43,6 +43,8 @@ export function readOutcome(value) {
     const { status, message } = value;
     return typeof message === "string" && message ? { status, message: message.slice(0, 4096) } : { status };
 }
+const RANK = { failed: 1, rejected: 2, succeeded: 3 };
+export const corrects = (outcome, { status }) => RANK[outcome.status] > (RANK[status] ?? 0);
 export const isSettled = ({ status }) => status === "succeeded" || status === "failed" || status === "rejected";
 export class Ledger {
     entries = new Map();
@@ -60,6 +62,13 @@ export class Ledger {
                 found = entry;
         }
         return found;
+    }
+    mark({ surfaceId, epoch, nodeId }, entry) {
+        for (const id of this.nodes.get(`${surfaceId} ${nodeId}`) ?? []) {
+            const item = this.entries.get(id);
+            if (item.record.epoch === epoch)
+                item.last = item === entry;
+        }
     }
     makeRoom() {
         if (this.entries.size < this.max)

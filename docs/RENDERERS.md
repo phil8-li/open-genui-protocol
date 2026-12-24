@@ -35,7 +35,8 @@ mounted.dispose()
   - Growing text on `text`, `heading`, and `notice` uses `Text.prototype.appendData`, keeping a reader's text selection intact.
   - Control kind changes during an active composition wait until `compositionend`.
   - If a focused control is removed or replaced with a non-focusable element, focus moves to the next focusable control in the surface, or to `root` with `tabindex="-1"`. Focus is never moved in any other case. Chart data-table rows are reused by index so value updates keep focus on the active radio.
-- **Buttons and pending actions:** A `ready` button is enabled. A `pending` button stays focusable with `aria-disabled="true"` and `aria-busy="true"` and ignores clicks. Native `disabled` is applied only when the button does not hold focus; while focused, `aria-disabled="true"` prevents focus loss and switches to `disabled` on `blur`. Action `failed`, `unknown`, and `message` text are exposed through `aria-describedby`.
+- **Buttons and pending actions:** A `ready` button is enabled. A `pending` button stays focusable with `aria-disabled="true"` and `aria-busy="true"` and ignores clicks. Native `disabled` is applied only when the button does not hold focus; while focused, `aria-disabled="true"` prevents focus loss and switches to `disabled` on `blur`. 
+- **Answers:** A button shows the message of its request beside it, or "Failed." or "Outcome unknown." without one. When the offer changed meanwhile, the answer stays there from `action.last` until the next press. "Earlier request:" stands before it when a newer request runs or is done. The text is in one `role="status"` element that exists from the press on, so a screen reader can announce it once, and it is the description of the button. `node.action` of a field, a checkbox, a table and a chart has the same answer, but `./dom` draws only that of a button.
 - **Select fields:** A select with no choice (`null`) renders its placeholder or an empty line, never the first option. An offered option with value `""` selects normally when the value is `""`. A user value absent from updated options appears as a final option marked `(not offered)` with `aria-invalid="true"`.
 - **Number fields:** A number is a text input. So the session gets what the user sees, and text that is no number is `bad_number` and not an empty value. There are no arrow buttons. The numeric keypad is requested only with a `min` of 0 or more, because such a keypad can lack a minus sign. In a browser whose language separates decimals with a comma, one comma is read as the point, and the field shows the point. A former password never changes this way.
 - **Date fields:** A browser gives no text for a date with a missing part. The session then gets the value `unreadable`, which is `bad_format`, so no action sends the date as empty. The typed part stays on the screen until the value changes. A new element, for example after a reload, starts empty with the error.
@@ -127,7 +128,7 @@ The package ships no stylesheet. The renderer emits semantic native elements and
 
 Exports:
 
-- `Surface({ session, surfaceId, components, fallback })`
+- `Surface({ session, surfaceId, components, fallback, renderAlert })`
 - `useSurface(session, surfaceId): SurfaceInfo | undefined`
 - `useSurfaceNode(session, surfaceId, nodeId): ViewNode | undefined`
 - `useSurfaceChildren(session, surfaceId, nodeId): readonly string[]`
@@ -153,10 +154,13 @@ const components = {
       />
     </label>
   ),
-  button: ({ node, view }: SurfaceComponentProps) => (
-    <button disabled={!["ready", "failed"].includes(node.action?.state ?? "off")} onClick={() => view.act(node.id)}>
-      {String(node.props.text)}
-    </button>
+  button: ({ node: { id, props, action }, view }: SurfaceComponentProps) => (
+    <>
+      <button disabled={!["ready", "failed"].includes(action?.state ?? "off")} aria-describedby={`${id}-answer`} onClick={() => view.act(id)}>
+        {String(props.text)}
+      </button>
+      <span id={`${id}-answer`} role="status">{action?.message ?? action?.last?.message ?? ""}</span>
+    </>
   ),
 }
 
@@ -170,8 +174,10 @@ What `Surface` shows when your components do not cover it:
 | Case | Result |
 | --- | --- |
 | No component for the type of a node | `fallback` when you pass one, else the text of the node and its children in a `<div data-fallback="true">`. Nothing in it can be pressed. |
-| The surface failed | The content, then `<p role="alert" data-surface-alert="true">` with the code and the message |
+| The surface failed | The content, then `<p role="alert" data-surface-alert="true">` with the code and the message. `renderAlert={(info) => …}` draws something else in its place, and `renderAlert={() => null}` leaves it out for a page that says it already. |
 | The root `requires` something that is missing | `<p data-surface-fallback="true">` with the root's `fallback`, or "Unsupported surface requirements." |
+
+The adapter draws no answers: `action.message` belongs to what the button offers now, and `action.last` is the answer to its last request, also after the offer changed. Keep the `role="status"` element in the page and change only its text, as in the sample. A new element with text in it is often not announced.
 
 Your components decide about a node with `degraded`: it has no `input` and no `action`, so draw its control disabled, as above.
 
@@ -185,7 +191,7 @@ Your components decide about a node with `degraded`: it has no `input` and no `a
 | `heading` (`level`) | `Text(text).font(...)` + `.accessibilityAddTraits(.isHeader)` | `UILabel` with Dynamic Type + `accessibilityTraits.insert(.header)` | `Text(text, style = ...)` + `Modifier.semantics { heading() }` | `TextView` with `ViewCompat.setAccessibilityHeading(view, true)` |
 | `text` (`tone`) | `Text(text)` (semantic foreground style) | `UILabel` (`numberOfLines = 0`, `adjustsFontForContentSizeCategory = true`) | `Text(text)` | `TextView` |
 | `notice` (`info`, `success`, `warning`, `error`) | Status card with icon + `Text`; post `AccessibilityNotification.Announcement` for `error` | Container view + `UILabel`; `UIAccessibility.post(notification: .announcement, argument: text)` on `error` | `Surface` + `Text`; `Modifier.semantics { liveRegion = LiveRegionMode.Assertive / Polite }` | `TextView` with `ViewCompat.setAccessibilityLiveRegion(LIVE_REGION_ASSERTIVE / POLITE)` |
-| `button` (`ready`, `pending`, `waiting`, `off`, `failed`, `unknown`) | `Button(text)` + `ProgressView()` while `pending`; keep focusable while `pending` and ignore taps; show error/message caption via `.accessibilityHint` | `UIButton` (`configuration.showsActivityIndicator` while `pending`, `isUserInteractionEnabled = false` while focused); `accessibilityHint` for message | `Button` + `CircularProgressIndicator` while `pending`; gate `onClick` instead of disabling while focused; `semantics { stateDescription }` | `MaterialButton` / `Button`; gate click listener while `pending`; `ViewCompat.setStateDescription` |
+| `button` (`ready`, `pending`, `waiting`, `off`, `failed`, `unknown`) | `Button(text)` + `ProgressView()` while `pending`; keep focusable while `pending` and ignore taps; show the message, or that of `action.last`, as caption and via `.accessibilityHint` | `UIButton` (`configuration.showsActivityIndicator` while `pending`, `isUserInteractionEnabled = false` while focused); `accessibilityHint` for message | `Button` + `CircularProgressIndicator` while `pending`; gate `onClick` instead of disabling while focused; `semantics { stateDescription }` | `MaterialButton` / `Button`; gate click listener while `pending`; `ViewCompat.setStateDescription` |
 | `field` (`text`, `multiline`, `number`, `email`, `url`, `date`, `password`, `options`) | `TextField`, `TextEditor`, `SecureField`, `DatePicker`, or `Picker` with empty placeholder tag; off-list user value kept as flagged item + error text | `UITextField`, `UITextView`, `UIDatePicker`, or `UIButton` with `UIMenu`; keep user text while composing (`markedTextRange != nil`) | `OutlinedTextField` (`KeyboardType`, `PasswordVisualTransformation`), `ExposedDropdownMenuBox` with empty initial state and `isError` | `TextInputLayout` + `TextInputEditText` / `AutoCompleteTextView` (`setError`) |
 | `checkbox` (`checked`, `error`) | `Toggle(label, isOn: binding).toggleStyle(.checkbox)` (macOS) or custom toggle row (iOS, >= 44pt target) | `UISwitch` or checkbox `UIButton` paired with `UILabel` (min 44x44 pt hit target) | `Row(Modifier.toggleable(...)) { Checkbox(...); Text(label) }` (>= 48dp target) | `CheckBox` / `MaterialCheckBox` (>= 48dp target) |
 | `disclosure` (`open`) | `DisclosureGroup(label, isExpanded: binding)` | Header `UIButton` toggling body container visibility + `accessibilityValue` ("Expanded"/"Collapsed") | `Row` toggle button with `semantics { stateDescription }` + `AnimatedVisibility(open)` | Toggle `Button` + `View.VISIBLE` / `View.GONE` region |

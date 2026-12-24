@@ -1153,6 +1153,51 @@ try {
   assert.equal(reactRes.updatedText, "v1")
   console.log(`React in Chromium passed: ${reactRes.deltaTotal} component rendered per leaf update (1,000 leaves), controlled input caret kept`)
 
+  // ------------------------------------------------------------------ 5b. The answer to a request: next to its button, for a screen reader, one time
+  if (sessionMode === "real") {
+    for (const adapter of ["dom", "react"]) for (const answerFirst of [true, false]) {
+      const name = `${adapter}, ${answerFirst ? "answer, then offer" : "offer, then answer"}`
+      await page.goto(`${baseUrl}/__test__`)
+      await page.evaluate(async ({ adapter, sessionModUrl }) => {
+        const { createSurfaceSession } = await import(sessionModUrl), root = document.querySelector("#root")
+        const session = window.__s = createSurfaceSession({ onAction() {} })
+        let revision = 0
+        window.__offer = (value) => session.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: revision, nextRevision: ++revision, patch: [{ op: "data", path: "/total", value }] } })
+        session.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { data: { total: 20 }, children: [
+          { id: "pay", type: "button", text: "Pay", liveAction: true, action: { name: "pay", args: { total: { $bind: "/total" } } } }] } } })
+        if (adapter === "dom") (await import("/dist/dom.js")).mountSurface(root, session, "s")
+        else {
+          const { createElement: el, Fragment } = await import("react"), { createRoot } = await import("react-dom/client"), { Surface } = await import("/dist/react.js")
+          // The button of docs/RENDERERS.md.
+          const button = ({ node: { id, props, action }, view }) => el(Fragment, null,
+            el("button", { disabled: !["ready", "failed"].includes(action?.state ?? "off"), "aria-describedby": `${id}-answer`, onClick: () => view.act(id) }, props.text),
+            el("span", { id: `${id}-answer`, role: "status" }, action?.message ?? action?.last?.message ?? ""))
+          createRoot(root).render(el(Surface, { session, surfaceId: "s", components: { button } }))
+        }
+      }, { adapter, sessionModUrl })
+      await page.getByRole("button", { name: "Pay" }).click()
+      await page.getByRole("status").waitFor({ state: "attached" })
+      // What a live region tells: each text that comes into it after the press.
+      const told = await page.evaluate(async ({ answerFirst }) => {
+        const status = document.querySelector('[role="status"]'), told = [], pause = () => new Promise((done) => setTimeout(done, 30))
+        new MutationObserver(() => told.push(status.textContent)).observe(status, { childList: true, characterData: true, subtree: true })
+        const s = window.__s, answer = () => s.settleAction(s.actions()[0].id, { status: "rejected", message: "The price changed." }), offer = () => window.__offer(21)
+        for (const step of answerFirst ? [answer, offer] : [offer, answer]) { step(); await pause() }
+        window.__offer(22)
+        await pause()
+        return { told, same: document.querySelector('[role="status"]') === status, count: document.querySelectorAll('[role="status"], [role="alert"]').length }
+      }, { answerFirst })
+      assert.deepEqual(told, { told: ["The price changed."], same: true, count: 1 }, name)
+      const cdp = await page.context().newCDPSession(page), { nodes } = await cdp.send("Accessibility.getFullAXTree")
+      const button = nodes.find(({ role, name }) => role?.value === "button" && name?.value === "Pay"), status = nodes.find(({ role }) => role?.value === "status")
+      assert.equal(button?.description?.value, "The price changed.", `${name}: the description of the button`)
+      assert.equal(status?.properties.find(({ name }) => name === "live")?.value.value, "polite", `${name}: the live region`)
+      assert.equal(await page.getByRole("button", { name: "Pay" }).isEnabled(), true)
+      await cdp.detach()
+    }
+    console.log("Answers passed: ./dom and ./react show a refusal next to its button before and after the new offer, and a live region gets it one time (no screen reader was used)")
+  }
+
   // ------------------------------------------------------------------ 6. inspector.html: every interface at every step, no other host
   if (sessionMode === "real") {
     const { interfaces } = await import("../fixtures/interfaces.mjs")

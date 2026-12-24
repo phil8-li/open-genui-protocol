@@ -1,4 +1,4 @@
-import { actionId, intentOf, isSecretId, isSettled, Ledger, randomBits, readOutcome, resolveArguments, sameArguments } from "./actions.js";
+import { actionId, corrects, intentOf, isSecretId, isSettled, Ledger, randomBits, readOutcome, resolveArguments, sameArguments } from "./actions.js";
 import { coreCatalog } from "./catalog.js";
 import { accepts, holds, inputArgument, isOffered, ownedValue, problemOf, readCatalog, resolve, show } from "./components.js";
 import { isNodeId, isTransition } from "./events.js";
@@ -182,7 +182,9 @@ export function createSurfaceSession(options = {}) {
             return undefined;
         const record = sentBefore(s, entry, wanted)?.record, status = wanted.repeat && record?.status !== "failed" && record?.status !== "rejected" ? undefined : record?.status;
         const state = status === "pending" || status === "unknown" ? status : status === "succeeded" ? "done" : blocked(s, look, wanted) ?? (status ? "failed" : "ready");
-        return Object.freeze({ name: wanted.name, state, ...(record?.message ? { message: record.message } : {}) });
+        const last = ledger.last(s.id, entry.id, (item) => !!item.last && item.record.epoch === s.epoch)?.record;
+        return Object.freeze({ name: wanted.name, state, ...(record?.message ? { message: record.message } : {}),
+            ...(last ? { last: Object.freeze({ id: last.id, status: last.status, ...(last.message ? { message: last.message } : {}) }) } : {}) });
     }
     function build(s, entry) {
         const look = shown(s, entry), offered = offers(s, look), input = offered ? inputOf(s, entry, look) : undefined, action = offered ? actionOf(s, entry, look) : undefined;
@@ -237,6 +239,8 @@ export function createSurfaceSession(options = {}) {
     }
     function absorb(s, commit, patch) {
         const updated = [];
+        for (const nodeId of commit.removed)
+            ledger.mark({ surfaceId: s.id, epoch: s.epoch, nodeId });
         if (s.inputs.size) {
             for (const entry of commit.updated)
                 syncInput(s, entry);
@@ -382,6 +386,7 @@ export function createSurfaceSession(options = {}) {
         item.record = Object.freeze({ ...record, args, attempt, status: "pending" });
         item.sent = sent;
         item.opaque = false;
+        ledger.mark(record);
         const earlier = item.controller, controller = item.controller = new AbortController(), { id } = record;
         item.cancelTimer = schedule(() => {
             if (item.record.status !== "pending" || item.record.attempt !== attempt)
@@ -402,7 +407,8 @@ export function createSurfaceSession(options = {}) {
             };
             const finished = (value) => {
                 const outcome = readOutcome(value);
-                if (outcome && ledger.get(id) === item && (item.record.attempt === attempt || outcome.status === "succeeded"))
+                const counts = item.record.attempt === attempt || outcome?.status === "succeeded" || (outcome?.status === "rejected" && item.record.status !== "pending");
+                if (outcome && counts && ledger.get(id) === item)
                     settle(item, outcome);
             };
             try {
@@ -420,10 +426,11 @@ export function createSurfaceSession(options = {}) {
     }
     function settle(item, outcome) {
         const { message: _message, ...record } = item.record;
-        if (record.status === "succeeded" || (isSettled(item.record) && outcome.status !== "succeeded"))
+        if (!corrects(outcome, item.record))
             return false;
         item.cancelTimer?.();
         item.record = Object.freeze({ ...record, ...outcome });
+        ledger.mark(record, item);
         const s = slots.get(record.surfaceId)?.surface;
         if (outcome.status === "succeeded" && s)
             for (const [key, value] of item.sent ?? sentValues(s, item.record)) {
@@ -874,7 +881,7 @@ export function createSurfaceSession(options = {}) {
                     }) });
             }
         return { format: "open-genui-checkpoint", version: 1, surfaces,
-            actions: Array.from(ledger.all(), ({ record, secret }) => secret || !inputs ? { ...record, args: null } : record) };
+            actions: Array.from(ledger.all(), ({ record, secret, last = false }) => ({ ...record, ...(secret || !inputs ? { args: null } : {}), last })) };
     }
     function restore(raw) {
         const refused = (code, message) => {
@@ -918,8 +925,11 @@ export function createSurfaceSession(options = {}) {
                     const room = ledger.makeRoom();
                     if (typeof room === "object")
                         gone.push(room);
-                    if (room)
-                        ledger.add(item);
+                    if (!room)
+                        continue;
+                    ledger.add(item);
+                    if (item.last !== false)
+                        ledger.mark(item.record, isSettled(item.record) ? item : undefined);
                 }
             trace({ kind: "restore", outcome: "restored", surfaceId: null, ids: made.slice(0, 100).map(({ id }) => id) });
             for (const s of made)
@@ -976,13 +986,13 @@ export function createSurfaceSession(options = {}) {
     function readAction(saved) {
         const good = isRecord(saved) && isNodeId(saved.id) && isNodeId(saved.surfaceId) && (saved.epoch === null || isNodeId(saved.epoch)) && isNodeId(saved.nodeId) &&
             typeof saved.name === "string" && (saved.args === null || isRecord(saved.args)) && isWhole(saved.revision) && isWhole(saved.attempt) && saved.attempt > 0 &&
-            typeof saved.createdAt === "number" && (saved.message === undefined || isMessage(saved.message)) &&
+            typeof saved.createdAt === "number" && (saved.last === undefined || typeof saved.last === "boolean") && (saved.message === undefined || isMessage(saved.message)) &&
             (saved.status === "pending" || saved.status === "unknown" || !!readOutcome({ status: saved.status }));
         if (!good)
             return fail("invalid_event", "The checkpoint has a bad action.");
         const { id, surfaceId, epoch, nodeId, name, args, revision, attempt, status, message, createdAt } = saved;
         return { record: Object.freeze({ id, surfaceId, epoch, nodeId, name, args, revision, attempt, status: status === "pending" ? "unknown" : status, ...(message ? { message } : {}), createdAt }),
-            secret: args === null, opaque: args === null };
+            secret: args === null, opaque: args === null, last: saved.last };
     }
     return {
         receive,

@@ -14,6 +14,8 @@ export type LedgerEntry = {
     secret: boolean;
     /** The arguments are gone: the checkpoint did not hold them. */
     opaque: boolean;
+    /** The view of its node shows this answer. At most one for a node in an epoch. */
+    last?: boolean | undefined;
     controller?: AbortController;
     cancelTimer?: () => void;
 };
@@ -25,6 +27,9 @@ export declare const isSecretId: (id: string) => boolean;
 /** The same intent has the same id in every session. `salt` makes an id that nobody can predict or guess back. */
 export declare function actionId(surfaceId: string, epoch: string | null, nodeId: string, { name, key }: Intent, args: JsonObject, salt?: string, secret?: boolean): string;
 export declare function readOutcome(value: unknown): ActionOutcome | undefined;
+/** The service knows more than a broken connection, so its refusal corrects a failure. What it did counts more than what it refused:
+ * the same id can go out again after a refusal, also from another page. Nothing corrects a success. */
+export declare const corrects: (outcome: ActionOutcome, { status }: ActionRecord) => boolean;
 export declare const isSettled: ({ status }: ActionRecord) => boolean;
 export declare class Ledger {
     private readonly entries;
@@ -37,6 +42,8 @@ export declare class Ledger {
     has(surfaceId: string, nodeId: string): boolean;
     /** The last entry of a node that matches. */
     last(surfaceId: string, nodeId: string, test: (entry: LedgerEntry) => boolean): LedgerEntry | undefined;
+    /** From now on the node shows the answer of `entry`, or none. */
+    mark({ surfaceId, epoch, nodeId }: Pick<ActionRecord, "surfaceId" | "epoch" | "nodeId">, entry?: LedgerEntry): void;
     /** Makes room for one entry: the oldest settled one goes. False when every action is still open. */
     makeRoom(): LedgerEntry | boolean;
     add(entry: LedgerEntry): void;

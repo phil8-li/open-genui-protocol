@@ -144,9 +144,12 @@ test("RENDERERS.md: the React sample draws a form, and the button works", () => 
     const session = createSurfaceSession({ onAction() {} }), draw = () => console.log(renderToStaticMarkup(createElement(Panel, { session })))
     session.receive({ v: 2, type: "surface.started", data: { surfaceId: "checkout", revision: 0, root: { children: [{ id: "g", type: "group", children: [
       { id: "f", type: "field", label: "Name", value: "Ada" }, { id: "w", type: "notice", text: "Final sale" }, { id: "b", type: "button", text: "Pay" }] }] } } })
-    draw(); session.receive({ type: "surface.completed", data: { surfaceId: "checkout", revision: 0 } }); draw()`)
-  assert.equal(html.split("\n")[0], '<section><label>Name<input type="text" value="Ada"/></label><div data-node-type="notice" data-fallback="true"><p>Final sale</p></div><button disabled="">Pay</button></section>')
-  assert.ok(html.split("\n")[1].endsWith("<button>Pay</button></section>"))
+    draw(); session.receive({ type: "surface.completed", data: { surfaceId: "checkout", revision: 0 } }); draw()
+    session.settleAction(session.surface("checkout").act("b").action.id, { status: "rejected", message: "The price changed." })
+    session.receive({ v: 2, type: "surface.updated", data: { surfaceId: "checkout", baseRevision: 0, nextRevision: 1, patch: [{ op: "set", nodeId: "b", props: { liveAction: true, action: { name: "pay", args: { total: 21 } } } }] } }); draw()`)
+  assert.equal(html.split("\n")[0], '<section><label>Name<input type="text" value="Ada"/></label><div data-node-type="notice" data-fallback="true"><p>Final sale</p></div><button disabled="" aria-describedby="b-answer">Pay</button><span id="b-answer" role="status"></span></section>')
+  assert.ok(html.split("\n")[1].endsWith('<button aria-describedby="b-answer">Pay</button><span id="b-answer" role="status"></span></section>'))
+  assert.ok(html.split("\n")[2].endsWith('<button aria-describedby="b-answer">Pay</button><span id="b-answer" role="status">The price changed.</span></section>'))
 })
 
 test("API.md names everything that the entries export", () => {

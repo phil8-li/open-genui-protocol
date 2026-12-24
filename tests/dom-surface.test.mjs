@@ -960,6 +960,39 @@ test("React shows a known component that the host does not draw, a failure, and 
   assert.ok(!draw("s", { fallback: () => null }).includes("This cannot be undone"))
   session.receive({ type: "surface.failed", data: { surfaceId: "s", revision: 0, error: { code: "http.503", message: "The service is down." } } })
   assert.match(draw("s"), /<p role="alert" data-surface-alert="true">http\.503: The service is down\.<\/p>$/)
+  // A page with its own message leaves the alert out, or draws it.
+  assert.equal(draw("s", { renderAlert: () => null }), html)
+  assert.equal(draw("s", { renderAlert: ({ error }) => createElement("em", null, error.code) }), `${html}<em>http.503</em>`)
   session.receive({ v: 2, type: "surface.started", data: { surfaceId: "m", revision: 0, root: { requires: ["map"], children: [{ id: "x", type: "text", text: "Hidden" }] } } })
   assert.equal(draw("m"), '<p data-surface-fallback="true">Unsupported surface requirements.</p>')
+})
+
+test("a button shows the answer to its last request in one status element that is there before the answer", () => {
+  const pay = { id: "pay", type: "button", text: "Pay", liveAction: true, action: { name: "pay", args: { total: { $bind: "/total" } } } }
+  for (const answerFirst of [true, false]) {
+    const { root } = enhanceSyntheticDom(), session = createSurfaceSession({ onAction() {} })
+    session.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { data: { total: 0 }, children: [pay] } } })
+    const mounted = mountSurface(root, session, "s"), view = session.surface("s"), btn = findDeep(mounted.element("pay"), (e) => e.tagName === "BUTTON")
+    const status = () => findDeep(mounted.element("pay"), (e) => e.getAttribute("data-part") === "message"), seen = () => [status().textContent, btn.getAttribute("aria-describedby"), btn.getAttribute("data-action-state")]
+    let revision = 0
+    const offer = (value) => session.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: revision, nextRevision: ++revision, patch: [{ op: "data", path: "/total", value }] } })
+    assert.equal(status(), null)
+    btn.dispatchEvent("click")
+    const el = status(), { id } = session.actions()[0], described = el.id || el.getAttribute("id")
+    assert.deepEqual([el.getAttribute("role"), ...seen()], ["status", "", null, "pending"])
+    if (!answerFirst) offer(1)
+    session.settleAction(id, { status: "rejected", message: "The price changed." })
+    if (answerFirst) offer(1)
+    assert.deepEqual([status() === el, ...seen()], [true, "The price changed.", described, "ready"])
+    // A new press takes it away. A late answer to the first request says that it is an older one.
+    btn.dispatchEvent("click")
+    assert.deepEqual([status() === el, ...seen()], [true, "", null, "pending"])
+    session.settleAction(id, { status: "succeeded", message: "Paid" })
+    assert.deepEqual(seen(), ["Earlier request: Paid", described, "pending"])
+    session.settleAction(session.actions()[1].id, { status: "rejected" })
+    assert.deepEqual(seen(), ["Failed.", described, "failed"])
+    offer(2)
+    assert.deepEqual([status() === el, ...seen()], [true, "Failed.", described, "ready"])
+    mounted.dispose()
+  }
 })

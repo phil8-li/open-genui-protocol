@@ -1,5 +1,10 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import test from "node:test"
+import { pathToFileURL } from "node:url"
 import { apply, isJsonValue, renderText, replay } from "../dist/index.js"
 import { commonProps, coreCatalog, createSurfaceSession, DEFAULT_LIMITS, readProtocolEvent, toFlatState } from "../dist/surface.js"
 import { checkoutConflictEvents, checkoutEvents, checkoutFailedBatchEvent, checkoutFailedEvents, checkoutReorderOptionsEvents } from "../fixtures/checkout-replay.mjs"
@@ -297,6 +302,82 @@ test("restore checks what an event would check: lengths, revisions, attempts and
   }
 })
 
+/** One button that was refused, a changed offer, and one that was refused and pressed again: what version 0.2.0 stores. */
+function refusedOffers({ createSurfaceSession: create }) {
+  const session = create({ clock: fakeClock(), onAction() {} }), button = (id) => ({ id, type: "button", text: "Pay", liveAction: true, action: { name: "pay", args: { total: { $bind: "/total" } } } })
+  session.receive(s.start([button("a"), button("b"), button("c")], { data: { total: 20 } }))
+  const view = session.surface("s")
+  for (const id of ["a", "b"]) session.receive(s.result(view.act(id).action.id, "rejected", "The price changed."))
+  session.receive(s.update(0, { op: "data", path: "/total", value: 21 }))
+  view.act("b")
+  view.act("c")
+  return session
+}
+/** Its first request, as version 0.2.0 wrote it. */
+const OLD_ACTION = { id: "a_0456ccd28cb0819430327cc0018f3735", surfaceId: "s", epoch: null, nodeId: "a", name: "pay", args: { total: 20 }, revision: 0, attempt: 1, status: "rejected", createdAt: 1000, message: "The price changed." }
+/** The entry `./surface` of version 0.2.0 from the Git history, or null in a copy without it. */
+async function version020(t) {
+  const files = new Map(), read = (name) => {
+    if (files.has(name)) return
+    files.set(name, execFileSync("git", ["show", `58a48a6703a19089cc254716952356fd0b111591:dist/${name}`], { cwd: new URL("..", import.meta.url), encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }))
+    for (const [, next] of files.get(name).matchAll(/from "\.\/([\w-]+\.js)"/g)) read(next)
+  }
+  try { read("surface.js") } catch {
+    assert.ok(!process.env.CI, "CI needs the full Git history: fetch-depth: 0")
+    return null
+  }
+  const folder = mkdtempSync(join(tmpdir(), "genui-0.2.0-"))
+  t.after(() => rmSync(folder, { recursive: true, force: true }))
+  writeFileSync(join(folder, "package.json"), '{"type":"module"}')
+  for (const [name, text] of files) writeFileSync(join(folder, name), text)
+  return import(pathToFileURL(join(folder, "surface.js")).href)
+}
+
+test("a checkpoint of version 0.2.0 loads, and its newest answer is there", () => {
+  // Version 0.2.0 has no `last`, so this is what it writes.
+  const saved = JSON.parse(JSON.stringify(refusedOffers({ createSurfaceSession }).checkpoint()))
+  for (const action of saved.actions) assert.equal(delete action.last, true)
+  assert.deepEqual(saved.actions[0], OLD_ACTION)
+  const { session } = open(undefined, {})
+  assert.equal(session.restore(saved).ok, true)
+  const view = session.surface("s"), { id, status, message } = OLD_ACTION
+  assert.deepEqual(view.getNode("a").action, { name: "pay", state: "ready", last: { id, status, message } })
+  // The newer request of this button has no answer, so the older answer does not come back.
+  assert.deepEqual(view.getNode("b").action, { name: "pay", state: "unknown" })
+  // What a session of this version writes decides by itself, also when no answer is shown.
+  const cleared = refusedOffers({ createSurfaceSession })
+  cleared.receive(s.update(1, { op: "remove", nodeId: "a" }))
+  cleared.receive(s.update(2, { op: "insert", parentId: "s", node: { id: "a", type: "button", text: "Pay", action: { name: "ask" } } }))
+  const later = open(undefined, {})
+  later.session.restore(JSON.parse(JSON.stringify(cleared.checkpoint())))
+  assert.equal(later.view.getNode("a").action.last, undefined)
+  for (const last of [1, "yes", null]) assert.equal(open(undefined, {}).session.restore({ ...saved, actions: [{ ...saved.actions[0], last }] }).code, "invalid_checkpoint")
+})
+
+test("version 0.2.0 and this one read each other's checkpoints", async (t) => {
+  const old = await version020(t)
+  if (!old) return t.skip("no Git history")
+  const now = { createSurfaceSession }, load = (api, saved) => {
+    const session = api.createSurfaceSession({ clock: fakeClock(), onAction() {} })
+    assert.deepEqual(session.restore(JSON.parse(JSON.stringify(saved))), { ok: true, surfaceIds: ["s"] })
+    return session
+  }
+  const states = (session) => ["a", "b", "c"].map((id) => session.surface("s").getNode(id).action.state)
+  // The old version writes what the test above reads.
+  const plain = (saved) => ({ ...saved, actions: saved.actions.map(({ last, ...action }) => action) })
+  assert.deepEqual(refusedOffers(old).checkpoint().actions[0], OLD_ACTION)
+  assert.deepEqual(refusedOffers(old).checkpoint(), plain(refusedOffers(now).checkpoint()))
+  const up = load(now, refusedOffers(old).checkpoint())
+  assert.deepEqual([states(up), up.surface("s").getNode("a").action.last.message], [["ready", "unknown", "unknown"], "The price changed."])
+  // Back: it skips the new key, keeps every request with its id and answer, and sends none again.
+  const down = load(old, refusedOffers(now).checkpoint())
+  assert.deepEqual([states(down), down.surface("s").getNode("a").action], [["ready", "unknown", "unknown"], { name: "pay", state: "ready" }])
+  assert.deepEqual(down.actions(), load(old, refusedOffers(old).checkpoint()).actions())
+  assert.equal(down.surface("s").act("b").code, "outcome_unknown")
+  // And up again.
+  assert.equal(load(now, down.checkpoint()).surface("s").getNode("a").action.last.message, "The price changed.")
+})
+
 test("a checkpoint without inputs has no user value, and the same intent is still known", () => {
   const { session, view } = open([{ id: "f", type: "field", label: "Name" }, { id: "go", type: "button", text: "Go", liveAction: true, action: { name: "go", args: { name: { $input: "f" } } } }], {})
   view.setInput("f", "private words")
@@ -337,14 +418,18 @@ test("after any mix of events, input and actions every cached view is what a fre
   const make = (id) => [() => text(id, next() < 0.5 ? { $bind: "/v" } : `t${pick(3)}`), () => ({ id, type: "field", label: "F", kind: ["text", "number"][pick(2)], required: next() < 0.5, value: next() < 0.3 ? { $bind: "/v" } : `${pick(3)}` }),
     () => ({ id, type: "checkbox", label: "C", checked: next() < 0.5 }), () => button(id), () => ({ id, type: "alien", title: "A", ...(next() < 0.5 ? { children: [] } : {}) }), () => group(id, []), () => button(id), () => button(id)][pick(8)]()
   const { session, view, changes } = open(list(9, (i) => make(`n${i}`)), { onAction: answer }, { data: { v: "0" } })
-  let revision = 0, epoch, known = new Map(), acted = 0
+  let revision = 0, epoch, known = new Map(), acted = 0, late = 0
   for (let step = 0; step < 4000; step++) {
     const id = `n${pick(9)}`, here = view.getNode(id), e = stream("s", epoch), r = next()
     let event
     if (r < 0.2) view.setInput(id, here?.type === "checkbox" ? next() < 0.5 : `${pick(3)}`)
     else if (r < 0.35) { for (let i = 0; i < 9; i++) if (view.act(`n${i}`).ok) acted++ }
     else if (r < 0.4) view.resolveConflict(id, next() < 0.5 ? "mine" : "theirs") || view.clearInput(id)
-    else if (r < 0.45) event = e.complete(revision)
+    else if (r < 0.43) {
+      // A second word about an old request: a refusal after a failure, a success after both, or nothing new.
+      const known = session.actions().filter(({ status }) => status !== "succeeded"), { id: actionId } = known[pick(known.length)] ?? {}
+      if (actionId && session.settleAction(actionId, { ...answer(), message: `late ${step}` })) late++
+    } else if (r < 0.45) event = e.complete(revision)
     else if (r < 0.455) event = e.fail(revision)
     else if (r < 0.5) event = stream("s", epoch = next() < 0.3 ? `e${step}` : epoch).start(list(9, (i) => make(`n${i}`)).filter(() => next() < 0.8), { data: { v: `${pick(3)}` }, ...(next() < 0.2 ? { requires: ["alien"] } : {}) }, ++revision)
     else if (r < 0.6) event = e.update(revision, { op: "data", path: "/v", ...(next() < 0.8 ? { value: next() < 0.5 ? pick(3) : `${pick(3)}` } : {}) })
@@ -361,5 +446,5 @@ test("after any mix of events, input and actions every cached view is what a fre
     for (const [key, node] of now) assert.deepEqual(node, fresh.surface("s").getNode(key), `step ${step}, "${key}"`)
     assert.deepEqual(fresh.surface("s").info(), view.info())
   }
-  assert.ok(acted > 50, `${acted} actions`)
+  assert.ok(acted > 50 && late > 30, `${acted} actions, ${late} late answers`)
 })
