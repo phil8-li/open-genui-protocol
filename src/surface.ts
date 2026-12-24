@@ -183,8 +183,8 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
   }
 
   /** Only what a renderer offers as a choice: a child that is shown as a row, and not in place of something unknown. */
-  function hasRow(s: Surface, table: Entry, id: string): boolean {
-    const row = s.tree.get(id), look = row?.parent === table ? shown(s, row) : undefined
+  function hasRow(s: Surface, table: Entry, id: string, read: (s: Surface, row: Entry) => Pick<ViewNode, "type" | "degraded"> = shown): boolean {
+    const row = s.tree.get(id), look = row?.parent === table ? read(s, row) : undefined
     return look?.type === "row" && !look.degraded
   }
 
@@ -329,10 +329,11 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
       }
     }
     review(s, updated.length ? commit.updated.filter((entry) => !updated.includes(entry.id)) : commit.updated, updated, true)
+    // Every cached view is right again from here on, so a table does not resolve its row anew.
     const pick = (table: Entry) => {
       const input = table.view?.input
       if (s.tree.get(table.id) !== table || !input?.value) s.pickers.delete(table)
-      else if (hasRow(s, table, String(input.value)) === (input.problem === "not_an_option")) review(s, [table], updated, false)
+      else if (hasRow(s, table, String(input.value), viewOf) === (input.problem === "not_an_option")) review(s, [table], updated, false)
     }
     if (s.pickers.size) {
       if (commit.placed.length || commit.removed.length) s.pickers.forEach(pick)

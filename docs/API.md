@@ -151,7 +151,7 @@ It imports only types, so it adds no session code. [DEBUGGING.md](DEBUGGING.md) 
 | `createRecorder({ maxEvents?, maxBytes?, redact?, now? })` | `record(raw)`, `recording()`, `clear()`. Redacts by default. |
 | `replayInto(session, recording, { until? })` | Calls `session.receive` for each event of a `Recording` and returns the results. |
 | `createInspector({ limit? })` | `onTrace`, `entries(filter?)`, `counts()`, `explain(entry)`, `clear()` |
-| `redactEvent(event)` | One event with its content replaced. It has no limit of depth. A cycle, which is not JSON, throws `RangeError` at once, and so do more than 1.5 million objects and lists. |
+| `redactEvent(event)` | One event with its content replaced. It has no limit of depth. A cycle, which is not JSON, throws `RangeError` at once. More than 1.5 million objects and lists throw it too. |
 | `outline(view)` | A surface as text, one line for each node |
 
 ## Main entry

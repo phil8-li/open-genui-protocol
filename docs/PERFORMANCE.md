@@ -70,7 +70,7 @@ Bytes after gzip. "Shipped" is the entry with every file that it imports. "Minif
 
 | Entry | Shipped, before | Shipped, after | Minified, after |
 | --- | ---: | ---: | ---: |
-| `./surface` | – | 32,130 | 23,399 |
+| `./surface` | – | 32,139 | 23,406 |
 | `./dom` | – | 14,956 | 10,566 |
 | `./react` | – | 1,852 | 1,389 |
 | `./inspect` | – | 3,143 | 2,600 |
@@ -80,8 +80,8 @@ Bytes after gzip. "Shipped" is the entry with every file that it imports. "Minif
 
 | A page that imports only | Minified, before | Minified, after |
 | --- | ---: | ---: |
-| `createSurfaceSession` and `mountSurface` | – | 32,550 |
-| `createSurfaceSession` and `Surface` | – | 23,485 |
+| `createSurfaceSession` and `mountSurface` | – | 32,559 |
+| `createSurfaceSession` and `Surface` | – | 23,491 |
 | `apply` and `renderKeyed` | 10,052 | 11,559 |
 | `createTreeSession` | 3,524 | 8,080 |
 

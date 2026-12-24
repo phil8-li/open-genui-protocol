@@ -112,8 +112,8 @@ export function createSurfaceSession(options = {}) {
         const owns = component?.definition.owns, owned = owns === undefined ? undefined : s.inputs.get(inputKey(owns, nodeId));
         return owned && holds(component, owned.value) ? owned : undefined;
     }
-    function hasRow(s, table, id) {
-        const row = s.tree.get(id), look = row?.parent === table ? shown(s, row) : undefined;
+    function hasRow(s, table, id, read = shown) {
+        const row = s.tree.get(id), look = row?.parent === table ? read(s, row) : undefined;
         return look?.type === "row" && !look.degraded;
     }
     function inputOf(s, entry, look) {
@@ -256,7 +256,7 @@ export function createSurfaceSession(options = {}) {
             const input = table.view?.input;
             if (s.tree.get(table.id) !== table || !input?.value)
                 s.pickers.delete(table);
-            else if (hasRow(s, table, String(input.value)) === (input.problem === "not_an_option"))
+            else if (hasRow(s, table, String(input.value), viewOf) === (input.problem === "not_an_option"))
                 review(s, [table], updated, false);
         };
         if (s.pickers.size) {
