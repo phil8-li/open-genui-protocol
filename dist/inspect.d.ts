@@ -8,6 +8,10 @@ export type Recording = Readonly<{
         event: Json;
     }>[];
 }>;
+/**
+ * Keeps protocol identifiers and catalog enums only at their protocol positions, and redacts all content.
+ * A stack of open containers and no recursion, so depth cannot overflow the call stack. A cycle throws `RangeError`.
+ */
 export declare function redactEvent(event: Json): Json;
 export declare function createRecorder(options?: {
     maxEvents?: number;

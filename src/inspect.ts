@@ -17,40 +17,47 @@ const ENUMS: Readonly<Record<string, string>> = {
   status: " waiting running done failed succeeded rejected pending unknown ",
 }
 
-// Where a value is: v event, d data, r root, o operation, n node, p props of a set, e error, a action, c column, m meta, x content.
+// Where a value is: v event, d data, r root, o operation, n node or fallback, p props of a set, e error, a action, c column, m meta, x content.
 // References live in a property (b), one level inside it (i), in the arguments (g) and one level inside them (h). Never deeper.
-const KEPT = " v.type d.surfaceId d.epoch d.actionId r.id o.op o.nodeId o.parentId o.prop o.path n.id n.type e.code a.name a.key c.key h.$input "
-const SUB = " v.meta:m v.data:d d.root:r d.error:e d.patch:o d.items:n r.children:n o.node:n o.props:p n.children:n n.action:a n.columns:c n.fallback:n n.*:b p.action:a p.columns:c p.fallback:n p.*:b a.args:g a.*:i b.*:i g.*:h "
+// A capital letter: in a list there. Only the lists that are named here have more than content.
+const KEPT = " v.type d.surfaceId d.epoch d.actionId r.id R.requires o.op o.nodeId o.parentId o.prop o.path O.unset n.id n.type N.requires P.requires e.code a.name a.key c.key h.$input "
+const SUB = " .:v v.meta:m v.data:d d.root:r d.error:e D.patch:o D.items:n R.children:n o.node:n o.props:p N.children:n n.action:a N.columns:c n.fallback:n n.*:b p.action:a P.columns:c p.fallback:n p.*:b a.args:g a.*:i b.*:i g.*:h "
 const at = (path: string) => SUB.split(` ${path}:`)[1]?.[0]
 
-// Keep protocol identifiers and catalog enums only at their protocol positions; redact all content.
-// A list of open containers and no recursion, so depth cannot overflow the stack.
-function redact(event: Json): Json {
-  const open: [Record<string, Json>, string, string][] = []
-  const copy = (v: Json, ctx: string, k: string): Json => {
+/**
+ * Keeps protocol identifiers and catalog enums only at their protocol positions, and redacts all content.
+ * A stack of open containers and no recursion, so depth cannot overflow the call stack. A cycle throws `RangeError`.
+ */
+export function redactEvent(event: Json): Json {
+  const open: [Json, Record<string, Json>, string, string][] = [], above = new Set<Json>()
+  let left = 15e5
+  const copy = (v: Json, ctx: string, k: string, up: string): Json => {
     const ck = `${ctx}.${k}`
     if (typeof v === "number") return has(" v.v d.revision d.baseRevision d.nextRevision o.index ", ck) ? v : 0
     if (isStr(v)) {
-      return ctx === "m" || has(KEPT, ck) || (k === "$bind" && v[0] === "/" && "nabigh".includes(ctx)) ||
+      // A whole fallback can be a reference. A node cannot.
+      return ctx === "m" || has(KEPT, ck) || (k === "$bind" && v[0] === "/" && ("abigh".includes(ctx) || ctx + up === "nfallback")) ||
         (Object.hasOwn(ENUMS, k) && has(ENUMS[k], v) && ("np".includes(ctx) || has(" d.status o.transition c.align ", ck))) ? v : "x".repeat(v.length)
     }
     if (!v || v === true) return v
+    // Inside itself, or more containers than JSON of 4 MiB can have.
+    if (above.has(v) || !left--) throw new RangeError("Not JSON")
     // A spread defines own properties, so a "__proto__" key stays data.
-    const next = (Array.isArray(v) ? [...v] : { ...v as JsonObject }) as Record<string, Json>
-    // JSON of 4 MiB cannot have as many. Without an end, a cycle would fill the memory.
-    if (open.push([next, ctx, k]) > 15e5) throw new RangeError("Not JSON")
+    const next = (isObj(v) ? { ...v } : [...v]) as Record<string, Json>
+    open.push([v, next, isObj(v) ? at(ck) ?? at(`${ctx}.*`) ?? "x" : ctx > "Z" ? ctx.toUpperCase() : "x", k])
     return next as Json
   }
-  const out = copy(event, "v", "")
-  for (const [box, ctx, k] of open) for (const key of Object.keys(box)) {
-    const v = box[key]
-    if (!Array.isArray(box)) box[key] = copy(v, isObj(v) ? at(`${ctx}.${key}`) ?? at(`${ctx}.*`) ?? "x" : ctx, key)
-    else if (!isStr(v) || !has(" r.requires n.requires p.requires o.unset ", `${ctx}.${k}`)) box[key] = copy(v, at(`${ctx}.${k}`) ?? "x", "")
+  const out = copy(event, "", "", "")
+  while (open.length) {
+    const [from, box, ctx, k] = open.at(-1)!
+    if (above.delete(from)) open.pop() // the second time: everything inside is done
+    else {
+      above.add(from)
+      for (const key of Object.keys(box)) box[key] = copy(box[key], ctx, isObj(from) ? key : k, k)
+    }
   }
   return out
 }
-
-export function redactEvent(event: Json): Json { return redact(event) }
 
 export function createRecorder(options?: {
   maxEvents?: number; maxBytes?: number; redact?: boolean; now?: () => number
@@ -65,7 +72,7 @@ export function createRecorder(options?: {
         let val: Json
         if (isStr(raw)) { try { val = JSON.parse(raw) as Json } catch { val = raw } }
         else val = JSON.parse(JSON.stringify(raw)) as Json
-        entry = freeze({ at: now(), event: hide ? redact(val) : val })
+        entry = freeze({ at: now(), event: hide ? redactEvent(val) : val })
         bytes = new TextEncoder().encode(JSON.stringify(entry)).length
       } catch { return void dropped++ }
       if (!maxE || bytes > maxB) return void dropped++

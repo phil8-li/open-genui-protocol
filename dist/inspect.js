@@ -10,38 +10,41 @@ const ENUMS = {
     kind: " text multiline number email url date password bar line ",
     status: " waiting running done failed succeeded rejected pending unknown ",
 };
-const KEPT = " v.type d.surfaceId d.epoch d.actionId r.id o.op o.nodeId o.parentId o.prop o.path n.id n.type e.code a.name a.key c.key h.$input ";
-const SUB = " v.meta:m v.data:d d.root:r d.error:e d.patch:o d.items:n r.children:n o.node:n o.props:p n.children:n n.action:a n.columns:c n.fallback:n n.*:b p.action:a p.columns:c p.fallback:n p.*:b a.args:g a.*:i b.*:i g.*:h ";
+const KEPT = " v.type d.surfaceId d.epoch d.actionId r.id R.requires o.op o.nodeId o.parentId o.prop o.path O.unset n.id n.type N.requires P.requires e.code a.name a.key c.key h.$input ";
+const SUB = " .:v v.meta:m v.data:d d.root:r d.error:e D.patch:o D.items:n R.children:n o.node:n o.props:p N.children:n n.action:a N.columns:c n.fallback:n n.*:b p.action:a P.columns:c p.fallback:n p.*:b a.args:g a.*:i b.*:i g.*:h ";
 const at = (path) => SUB.split(` ${path}:`)[1]?.[0];
-function redact(event) {
-    const open = [];
-    const copy = (v, ctx, k) => {
+export function redactEvent(event) {
+    const open = [], above = new Set();
+    let left = 15e5;
+    const copy = (v, ctx, k, up) => {
         const ck = `${ctx}.${k}`;
         if (typeof v === "number")
             return has(" v.v d.revision d.baseRevision d.nextRevision o.index ", ck) ? v : 0;
         if (isStr(v)) {
-            return ctx === "m" || has(KEPT, ck) || (k === "$bind" && v[0] === "/" && "nabigh".includes(ctx)) ||
+            return ctx === "m" || has(KEPT, ck) || (k === "$bind" && v[0] === "/" && ("abigh".includes(ctx) || ctx + up === "nfallback")) ||
                 (Object.hasOwn(ENUMS, k) && has(ENUMS[k], v) && ("np".includes(ctx) || has(" d.status o.transition c.align ", ck))) ? v : "x".repeat(v.length);
         }
         if (!v || v === true)
             return v;
-        const next = (Array.isArray(v) ? [...v] : { ...v });
-        if (open.push([next, ctx, k]) > 15e5)
+        if (above.has(v) || !left--)
             throw new RangeError("Not JSON");
+        const next = (isObj(v) ? { ...v } : [...v]);
+        open.push([v, next, isObj(v) ? at(ck) ?? at(`${ctx}.*`) ?? "x" : ctx > "Z" ? ctx.toUpperCase() : "x", k]);
         return next;
     };
-    const out = copy(event, "v", "");
-    for (const [box, ctx, k] of open)
-        for (const key of Object.keys(box)) {
-            const v = box[key];
-            if (!Array.isArray(box))
-                box[key] = copy(v, isObj(v) ? at(`${ctx}.${key}`) ?? at(`${ctx}.*`) ?? "x" : ctx, key);
-            else if (!isStr(v) || !has(" r.requires n.requires p.requires o.unset ", `${ctx}.${k}`))
-                box[key] = copy(v, at(`${ctx}.${k}`) ?? "x", "");
+    const out = copy(event, "", "", "");
+    while (open.length) {
+        const [from, box, ctx, k] = open.at(-1);
+        if (above.delete(from))
+            open.pop();
+        else {
+            above.add(from);
+            for (const key of Object.keys(box))
+                box[key] = copy(box[key], ctx, isObj(from) ? key : k, k);
         }
+    }
     return out;
 }
-export function redactEvent(event) { return redact(event); }
 export function createRecorder(options) {
     const maxE = cap(options?.maxEvents, 1000), maxB = cap(options?.maxBytes, 4 * 1024 * 1024);
     const { redact: hide = true, now = Date.now } = options ?? {};
@@ -61,7 +64,7 @@ export function createRecorder(options) {
                 }
                 else
                     val = JSON.parse(JSON.stringify(raw));
-                entry = freeze({ at: now(), event: hide ? redact(val) : val });
+                entry = freeze({ at: now(), event: hide ? redactEvent(val) : val });
                 bytes = new TextEncoder().encode(JSON.stringify(entry)).length;
             }
             catch {

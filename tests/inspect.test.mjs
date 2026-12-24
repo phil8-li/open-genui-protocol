@@ -334,9 +334,19 @@ test("redactEvent has no limit of depth, and a cycle ends with an error", () => 
   let at = redactEvent({ v: 2, type: "surface.updated", data: { patch: [{ op: "data", path: "/a", value: deep }] } }).data.patch[0].value
   while (typeof at === "object") at = Array.isArray(at) ? at[0] : at.next
   assert.equal(at, "xxxxxx")
-  const cycle = {}
-  cycle.self = cycle
-  assert.throws(() => redactEvent(cycle), RangeError)
+  // A cycle is seen where it closes, so it costs no time and no memory. Before, one million containers came first.
+  const one = {}, list = [], far = { data: { root: { children: [{ id: "a" }] } } }
+  one.self = one
+  list.push(list)
+  far.data.root.children[0].back = far.data
+  for (const cycle of [one, list, far]) {
+    const heap = process.memoryUsage().heapUsed, started = performance.now()
+    assert.throws(() => redactEvent(cycle), RangeError)
+    assert.ok(performance.now() - started < 500 && process.memoryUsage().heapUsed - heap < 16e6, "A cycle took too long or too much memory")
+  }
+  // The same object in two places is no cycle.
+  const shared = { word: "secret" }
+  assert.deepEqual(redactEvent({ data: { a: shared, b: [shared, { c: shared }] } }), { data: { a: { word: "xxxxxx" }, b: [{ word: "xxxxxx" }, { c: { word: "xxxxxx" } }] } })
 })
 
 test("a reference stays readable where the protocol reads one, and is content everywhere else", () => {
@@ -344,12 +354,19 @@ test("a reference stays readable where the protocol reads one, and is content ev
   const kept = [
     { op: "set", nodeId: "n", props: { text: { $bind: "/total" }, cells: { a: { $bind: "/a" } }, action: { name: "go", args: { who: { $input: "name" }, sum: { $bind: "/total" } } } } },
     { op: "insert", parentId: "s", node: { id: "n", type: "text", text: { $bind: "/total" }, fallback: { type: "text", text: { $bind: "/other" } }, action: { $bind: "/act" } } },
+    { op: "insert", parentId: "s", node: { id: "m", type: "later", fallback: { $bind: "/spare" } } },
+    { op: "insert", parentId: "s", node: { id: "t", type: "table", label: { $bind: "/l" }, columns: { $bind: "/columns" }, children: [{ id: "r", type: "row", cells: { $bind: "/cells" } }] } },
   ]
   assert.deepEqual(redactEvent(up(...kept)), up(...kept))
   const secret = "PRIVATE", both = { $bind: secret, $input: secret }, path = { $bind: `/${secret}`, $input: secret }
   for (const event of [
     up({ op: "data", path: "/a", value: both }), up({ op: "data", path: "/a", value: path }), up({ op: "data", path: "/a", value: { deep: [path] } }),
     up({ op: "set", nodeId: "n", props: { text: both } }), up({ op: "set", nodeId: "n", props: { list: [path] } }), up({ op: "set", nodeId: "n", props: { cells: { a: { b: path } } } }),
+    // Beside the properties of a node, and in lists, it is an unknown key.
+    ...[{ $bind: `/${secret}` }, { fallback: { type: "group", children: [{ id: "b", type: "text", $bind: `/${secret}` }] } }, { columns: [{ key: "a", $bind: `/${secret}` }] }, { action: [{ $bind: `/${secret}` }] },
+      { action: { name: "go", args: [path] } }, { options: [{ value: "a", label: path }] }].map((more) => up({ op: "insert", parentId: "s", node: { id: "n", type: "text", text: "Hi", ...more } })),
+    up({ op: "set", nodeId: "n", $bind: `/${secret}` }),
+    { v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [{ id: "n", type: "text", text: "Hi", $bind: `/${secret}` }] } } },
     { v: 2, type: "surface.started", data: { surfaceId: "s", revision: 0, root: { children: [], data: path } } },
     { v: 3, type: "surface.note", data: { surfaceId: "s", body: path } },
   ]) assert.ok(!JSON.stringify(redactEvent(event)).includes(secret), JSON.stringify(event))

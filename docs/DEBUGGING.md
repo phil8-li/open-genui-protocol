@@ -36,7 +36,7 @@ What redaction changes:
 - Booleans and `null` stay unchanged.
 
 What redaction keeps so traces stay debuggable (only at their protocol positions; custom properties and nested objects are redacted):
-- Object keys, ids (`surfaceId`, `id`, `nodeId`, `parentId`, `actionId`), `epoch`, `meta` (`source`, `task`, `cause`), `type`, operation names (`op`), `prop`, `unset`, `path`, `requires`, `$bind` / `$input` references where the protocol reads them (a property, a value directly inside one, an argument of an action, and never in data), `v`, `revision`, `baseRevision`, `nextRevision`, `index`, `action.name`, `action.key`, table column `key`, error `code`, and enum values defined in the core catalog.
+- Object keys, ids (`surfaceId`, `id`, `nodeId`, `parentId`, `actionId`), `epoch`, `meta` (`source`, `task`, `cause`), `type`, operation names (`op`), `prop`, `unset`, `path`, `requires`, `$bind` / `$input` references where the protocol reads them (a property, a value directly inside one, a whole `fallback`, an argument of an action; never in data, in a list, or as a key of the node itself), `v`, `revision`, `baseRevision`, `nextRevision`, `index`, `action.name`, `action.key`, table column `key`, error `code`, and enum values defined in the core catalog.
 
 WARNING: Setting `redact: false` stores raw event text and numbers in the recording, which can include private user content, names, or secrets. Use `redact: false` only in local development or on synthetic fixtures.
 
