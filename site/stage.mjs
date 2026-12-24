@@ -5,10 +5,10 @@ import { parseArgs } from 'node:util'
 
 const root = dirname(import.meta.dirname)
 const landing = [
-  'index.html', 'styles.css', 'app.js', 'studio.js', 'shader.js', 'family-shader.js', 'favicon.svg',
+  'index.html', 'styles.css', 'app.js', 'studio.js', 'shader.js', 'family-shader.js', 'track.js', 'favicon.ico', 'favicon.svg',
   'fonts/InstrumentSans-latin.woff2', 'fonts/InterVariable-latin.woff2',
   'fonts/LICENSE-OFL.txt', 'fonts/LICENSE-Inter.txt', 'og.jpg',
-  'entity.json', 'index.md', 'setup.md', 'llms.txt', 'compare/index.md', 'compare/index.html',
+  'index.md', 'setup.md', 'llms.txt', 'llms-full.txt', 'compare/index.md', 'compare/index.html',
   'compare/compare.css', 'robots.txt', 'sitemap.xml',
 ]
 const library = [

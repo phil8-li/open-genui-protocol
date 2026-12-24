@@ -1,0 +1,178 @@
+# Open GenUI Protocol — Complete Documentation
+
+> Canonical single-file documentation combining Overview (`index.md`), Setup Runbook (`setup.md`), and Comparison & FAQ (`compare/index.md`).
+
+- Site: https://phil8-li.github.io/open-genui-protocol/
+- Repository: https://github.com/phil8-li/open-genui-protocol
+- Package: `@phil8-li/open-genui-protocol` (v0.2.0, MIT)
+- Index: https://phil8-li.github.io/open-genui-protocol/llms.txt
+
+---
+
+# Open GenUI Protocol
+
+Open GenUI Protocol is a TypeScript library for streaming JSON into browser UI. It checks revisions and applies patches together without replacing unrelated fields.
+
+[Project](https://phil8-li.github.io/open-genui-protocol/) · [Setup](https://phil8-li.github.io/open-genui-protocol/setup.md) · [Comparison](https://phil8-li.github.io/open-genui-protocol/compare/) · [GitHub](https://github.com/phil8-li/open-genui-protocol)
+
+## Stream prices without losing focus.
+
+[Try the keyed surface and atomic patch studio](https://phil8-li.github.io/open-genui-protocol/#demo). Type a promo code and stream a price change. The renderer updates the total by ID and keeps the code in the same input. Switch between keyed DOM, plain text and time-travel replay. Complete the stream to enable the button, or fail it to keep the button disabled.
+
+The studio can inject a changed replacement ID, an out-of-range insert, an oversized event or a missing final target. Check that the original revision survives each rejected batch. In the copy-on-write tree, a price change creates a new price node and new ancestors, while unrelated branches keep their references.
+
+## Follow the checkout events
+
+- **`surface.started`**: Create a Studio headphones checkout with a price, a Promo code field and a disabled Confirm order button.
+- **`surface.updated`**: Replace the price by ID. The Promo code field keeps its DOM node, focus and draft.
+- **`surface.completed`**: Complete the current revision to enable the button. The host still checks permission before accepting the order.
+- **`surface.failed`**: Take this branch instead of completing the checkout. Show an alert and keep the button disabled.
+
+For a second example, open the [standalone replay](https://phil8-li.github.io/open-genui-protocol/replay.html).
+
+## What the package includes
+
+For nested interfaces with tables, charts, user values and actions:
+
+- `@phil8-li/open-genui-protocol/surface`: the headless session. It puts events in order, keeps what the user typed, gives each action an id and a result, and saves a checkpoint.
+- `@phil8-li/open-genui-protocol/dom` and `@phil8-li/open-genui-protocol/react`: draw a session with 13 built-in DOM components, or with your React components.
+- `@phil8-li/open-genui-protocol/inspect`: record, redact and replay a stream. Try the [inspector](https://phil8-li.github.io/open-genui-protocol/inspector.html).
+
+For flat surfaces, as in the studio on this site:
+
+- `@phil8-li/open-genui-protocol`: apply one event with `apply`, restore a sequence with `replay`, and display the result with `renderKeyed` or `renderText`.
+- `@phil8-li/open-genui-protocol/events`: validate JSON envelopes without a DOM.
+- `@phil8-li/open-genui-protocol/tree`: index nodes of your own types and apply a batch of operations atomically. Bring your own renderer.
+
+By default, an event of a flat surface can contain up to 512 KiB of JSON, an update can carry 1 to 256 patches, and the surface can hold up to 128 items. A nested surface can take events up to 4 MiB and hold up to 10,000 nodes. An update must advance the base revision by one. If any patch fails, the previous state remains intact.
+
+Limit frame bytes before parsing JSON. Validate custom node schemas, scope drafts to a session and surface, and authorize each action in the host application. A model cannot grant permission to act.
+
+## Get started
+
+Use Git, npm and Node.js 22 or newer. CI uses Node.js 22, 24 and 26. The MIT-licensed library has no runtime dependencies and 7 ES module entry points. The suite has 270+ Node tests.
+
+```sh
+git clone https://github.com/phil8-li/open-genui-protocol.git
+cd open-genui-protocol
+npm ci
+npm run typecheck
+npm test
+```
+
+Run `node example.mjs` for a forecast example, or `node site/serve.mjs` for the site. See the [setup guide](https://phil8-li.github.io/open-genui-protocol/setup.md) for the expected output and a checkout replay.
+
+## Contribute
+
+[Report a bug](https://github.com/phil8-li/open-genui-protocol/issues), read the [contributing guide](https://github.com/phil8-li/open-genui-protocol/blob/main/CONTRIBUTING.md) or check the [test plan](https://github.com/phil8-li/open-genui-protocol/blob/main/docs/TESTING.md). Use synthetic examples rather than real orders.
+
+[Haoyang (Phil) Li](https://github.com/phil8-li) · [MIT license](https://github.com/phil8-li/open-genui-protocol/blob/main/LICENSE) · [Guide index](https://phil8-li.github.io/open-genui-protocol/llms.txt)
+
+---
+
+# Set up Open GenUI Protocol
+
+Run the checkout example from source. It uses synthetic events and does not need a model, API key, account or live order.
+
+## 1. Check prerequisites
+
+Use Git, npm and Node.js 22 or newer (22, 24 and 26 in CI). Check `git --version`, `node --version` and `npm --version`. Start in a directory where Git can create a new checkout. If you already have a checkout, start at `npm ci` in its root. This command replaces the local dependency directory using the committed lockfile.
+
+## 2. Install, type-check and test
+
+```sh
+git clone https://github.com/phil8-li/open-genui-protocol.git
+cd open-genui-protocol
+npm ci
+npm run typecheck
+npm test
+```
+
+Expect a clean type check and zero failing Node tests. The test command builds the TypeScript distribution first. Run `node example.mjs` to print the forecast card. Look for `id: 'card'`, revision 0 and status `completed`. Run `node examples/headless.mjs` for a nested form with an action. The last line is `button: Book [done] Booked`.
+
+## 3. Replay the checkout
+
+Run this from the repository root in a POSIX shell:
+
+```sh
+node --input-type=module <<'EOF'
+import { replay, renderText } from './dist/index.js'
+import { checkoutEvents } from './fixtures/checkout-replay.mjs'
+const { snapshots, final } = replay(checkoutEvents)
+console.log(snapshots.length, final.status, final.revision, renderText(final))
+EOF
+```
+
+The output starts with `4 completed 2` and includes a total of $114.50. Completion does not increment the revision. For the browser version, run `node site/serve.mjs`, open the printed URL and type in the Promo code field of the Studio headphones checkout during a price update. Confirm the code and focus survive. To try the fixture shown above, open the [standalone replay](https://phil8-li.github.io/open-genui-protocol/replay.html). Stop the server with Ctrl+C.
+
+## 4. Handle failures
+
+- If installation fails, check the Node version and access to the npm registry. Keep the lockfile intact and report the first error. Do not skip type checks or tests.
+- If a compiled module is missing, run `npm run build` from the repository root and retry the example.
+- If an update is stale or invalid, preserve the last accepted state. Obtain the missing events in order or request a fresh snapshot from your host. Do not apply just part of the rejected batch.
+
+Limit frame bytes before parsing JSON. Validate custom node schemas, scope drafts to a session and surface, and authorize each action in the host application. A model cannot grant permission to act.
+
+[API and examples](https://github.com/phil8-li/open-genui-protocol/blob/main/docs/API.md) · [Testing](https://github.com/phil8-li/open-genui-protocol/blob/main/docs/TESTING.md) · [Comparison](https://phil8-li.github.io/open-genui-protocol/compare/index.md) · [Issues](https://github.com/phil8-li/open-genui-protocol/issues)
+
+---
+
+# What should a price update replace?
+
+Compare keyed DOM updates, full redraws, framework components and plain text for a checkout that changes while someone types.
+
+[Project](https://phil8-li.github.io/open-genui-protocol/) · [Setup](https://phil8-li.github.io/open-genui-protocol/setup.md) · [Comparison](https://phil8-li.github.io/open-genui-protocol/compare/) · [GitHub](https://github.com/phil8-li/open-genui-protocol)
+
+## Choose a rendering approach
+
+| Approach | When the price changes | What you manage |
+| --- | --- | --- |
+| Open GenUI Protocol | Replace the price by ID. The promo code field stays mounted. | Supply ordered events and stable IDs. Scope drafts and authorize actions. |
+| Full DOM replacement | Recreate the checkout from the latest snapshot, including the input. | Restore any draft, focus and selection you need to keep. |
+| Framework components | Pass the new total to the price component and keep the field identity stable. | Map stream events to component state and decide how to handle stale updates. |
+| Plain text | Send the new total as a line of text. The receipt has no editable controls. | Use a separate form to collect a promo code or confirm the order. |
+| Custom tree renderer | Use patchTree to update a nested price node in your own component tree. | Define the schema, render each node type and handle focus and keyboard input. |
+
+## When to use Open GenUI Protocol
+
+Choose Open GenUI Protocol when a stream sends small edits to a form and each revision must succeed or fail as a unit. The DOM renderer for nested surfaces has 13 components, from fields and buttons to tables and charts. The flat renderer has headings, text, fields and buttons.
+
+## When to choose another approach
+
+Keep your existing components if they already manage focus and form state. For a read-only receipt, send text. For components outside the catalog, add your own to the DOM renderer, or draw a session with your React components.
+
+## Frequently asked questions
+
+### Do I need a model or an API key?
+
+No. The examples replay local JSON events. A model, server or test fixture can produce them.
+
+### What keeps the promo code field in focus?
+
+The keyed renderer reuses a field when its surface ID, node ID and type stay the same during an unrelated price update. Removing the field or changing its type can replace the element.
+
+### What if the last patch targets a missing item?
+
+The whole batch fails. The apply function throws a SurfaceError and leaves the previous state intact. A session returns the outcome rejected with a code and asks for a snapshot. The separate patchTree API returns null for an invalid batch.
+
+### Can I use my own components?
+
+Yes. Add DOM components to mountSurface, or pass React components to the React adapter. To write another renderer, use the headless session: it tells you which nodes changed. The tree entry point holds your own node types without a session.
+
+### Does replay reconnect the stream?
+
+No. The host reconnects and supplies the missing events. A session puts late events in order and asks for a snapshot when one stays away. With replay, pass the last accepted state as initialState.
+
+### Can a completed stream place an order?
+
+No. Completion enables the button. The host must validate the selected action and authorize the order separately. A failed stream keeps actions disabled.
+
+### Can I render without a browser?
+
+Yes. The renderText function produces a plain-text view from a surface state. Use it for a transcript or a fallback where controls are unavailable.
+
+### What does the library depend on?
+
+The MIT-licensed package has no runtime dependencies. React is an optional peer for the React adapter only. Use Node.js 22 or newer to build and test it. The DOM renderers need a DOM.
+
+[Checkout studio](https://phil8-li.github.io/open-genui-protocol/#demo) · [Renderer source](https://github.com/phil8-li/open-genui-protocol/blob/main/src/index.ts) · [Test cases](https://github.com/phil8-li/open-genui-protocol/blob/main/test.mjs)

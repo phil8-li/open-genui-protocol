@@ -68,3 +68,10 @@ for (const button of document.querySelectorAll('[data-copy]')) {
     timer = setTimeout(() => { $('#copied').textContent = ''; }, 2400);
   };
 }
+
+const loadTrack = () => {
+  const mod = './' + 'track.js';
+  import(mod).then(m => m.initTracking?.()).catch(() => {});
+};
+if (document.readyState === 'complete') loadTrack();
+else addEventListener('load', loadTrack, { once: true });

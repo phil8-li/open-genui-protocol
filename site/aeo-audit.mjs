@@ -11,7 +11,7 @@ const { values } = parseArgs({ options: { 'base-url': { type: 'string' } } })
 const files = publication()
 const text = file => files.get(file).toString()
 const source = file => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8')
-const e = JSON.parse(text('entity.json'))
+const e = JSON.parse(source('site/entity.json'))
 const pkg = JSON.parse(source('package.json'))
 const home = text('index.html')
 const compare = text('compare/index.html')
@@ -104,14 +104,15 @@ for (const file of ['index.md', 'setup.md', 'llms.txt', 'README.md', 'CONTRIBUTI
   const doc = files.has(file) ? text(file) : source(file)
   check(doc.includes(commands.join('\n')), `${file}: source checkout command parity`)
 }
-for (const path of ['setup.md', 'index.md', 'compare/index.md']) check(text('llms.txt').includes(`(${e.url}${path})`), `llms.txt: ${path}`)
+for (const path of ['setup.md', 'index.md', 'compare/index.md', 'llms-full.txt']) check(text('llms.txt').includes(`(${e.url}${path})`), `llms.txt: ${path}`)
+check(text('llms-full.txt').includes(`# ${e.name}`) && text('llms-full.txt').includes(`# Set up ${e.name}`) && text('llms-full.txt').includes(`# ${e.comparison.headline}`), 'llms-full.txt: combines overview, setup and comparison')
 const robots = text('robots.txt')
 for (const bot of ['*', 'Googlebot', 'Google-Extended', 'OAI-SearchBot', 'GPTBot', 'ChatGPT-User', 'ClaudeBot', 'Claude-SearchBot', 'Claude-User', 'PerplexityBot', 'Perplexity-User', 'Applebot', 'Applebot-Extended', 'bingbot']) {
   check(robots.split('\n\n').includes(`User-agent: ${bot}\nAllow: /`), `robots.txt: explicit ${bot} allow`)
 }
 check(robots.includes(`Sitemap: ${e.url}sitemap.xml`) && !/^Disallow:/im.test(robots), 'robots.txt sitemap and access')
 const urls = [...text('sitemap.xml').matchAll(/<loc>(.*?)<\/loc>\s*<lastmod>(.*?)<\/lastmod>/g)]
-const routes = ['', 'compare/', 'index.md', 'compare/index.md', 'setup.md', 'llms.txt', 'replay.html']
+const routes = ['', 'compare/', 'index.md', 'compare/index.md', 'setup.md', 'llms.txt', 'llms-full.txt', 'replay.html']
 check(same(urls.map(m => m[1]).sort(), routes.map(path => e.url + path).sort()), 'sitemap coverage')
 for (const [, url, date] of urls) {
   const time = Date.parse(date)
@@ -123,7 +124,7 @@ const mime = {
   '.html': ['text/html'], '.css': ['text/css'], '.js': ['text/javascript', 'application/javascript'],
   '.mjs': ['text/javascript', 'application/javascript'], '.md': ['text/markdown', 'text/plain', 'text/x-markdown'],
   '.txt': ['text/plain'], '.xml': ['application/xml', 'text/xml'], '.jpg': ['image/jpeg'],
-  '.woff2': ['font/woff2', 'application/font-woff2'], '.svg': ['image/svg+xml'], '.json': ['application/json'],
+  '.woff2': ['font/woff2', 'application/font-woff2'], '.svg': ['image/svg+xml'], '.ico': ['image/x-icon', 'image/vnd.microsoft.icon'], '.json': ['application/json'],
 }
 async function online(base, file, expected) {
   const url = new URL(file.replace(/(^|\/)index\.html$/, '$1'), base)

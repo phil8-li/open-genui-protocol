@@ -77,7 +77,7 @@ function hygiene(name, body) {
   check(!/curl\b[^|\n]*\|\s*(?:ba)?sh\b/i.test(body), `${name}: pipe to shell`)
 }
 for (const [name] of files) {
-  if (/\.(?:jpg|woff2)$/.test(name)) continue
+  if (/\.(?:jpg|woff2|ico)$/.test(name)) continue
   const body = text(name)
   hygiene(name, body)
   if (name.endsWith('.html')) {

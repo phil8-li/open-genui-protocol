@@ -9,6 +9,7 @@ MIT license. TypeScript source, ESM exports and no runtime dependencies. Node.js
 - [Setup and verification](https://phil8-li.github.io/open-genui-protocol/setup.md): Run the local fixtures first.
 - [Overview](https://phil8-li.github.io/open-genui-protocol/index.md): Event lifecycle, entry points and host responsibilities.
 - [Compare rendering approaches and read the FAQ](https://phil8-li.github.io/open-genui-protocol/compare/index.md): Keyed fields, redraws, components, text and nested trees.
+- [Complete single-file documentation](https://phil8-li.github.io/open-genui-protocol/llms-full.txt): Combined overview, setup runbook, comparison matrix and FAQ.
 - [Interactive checkout](https://phil8-li.github.io/open-genui-protocol/#demo): Change the price of Studio headphones while editing a promo code.
 
 ## Source
