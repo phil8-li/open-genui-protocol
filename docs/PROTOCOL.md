@@ -203,7 +203,7 @@ not an event, not a restore, not a new subscriber.
 - The answer of the service counts more than a broken connection, whichever comes first and whichever attempt brings it. So a refusal corrects `failed`, and a success corrects `failed` and `rejected`: after a refusal the same id can go out again, also from
   another page. Nothing corrects a success, and a second answer of the same kind is `stale`.
 - `node.action.last` is the answer to the request of that node that ended last: its `id`, `status` and `message`. A service often refuses because the offer changed, and then the button offers another action: its `state` is `ready` and it has no
-  `message` of its own, but `last` still says why. The node is in `updated` when `last` changes. It ends when the node sends a new request, when a new epoch starts, and when the node is removed (not when one event removes it and inserts it again).
+  `message` of its own, but `last` still says why. The node is in `updated` when `last` changes. `last` ends when the node sends a new request, when a new epoch starts, and when the node is removed (not when one event removes it and inserts it again).
   An answer that arrives while the node is away waits for its return. An answer that arrives after a newer press is shown too, because it is news: compare `last.id` with the ids in `session.actions()`.
 - `retryAction(id)` sends a failed, rejected or unknown action again with its first arguments. The `signal` of the earlier attempt aborts then, and also on `close` and `dispose`.
 - The id is made from the surface, epoch, node, name and arguments, or from `action.key` instead of the arguments. The same intent has the same id after a double click, a reconnect, a reload and even a lost ledger.

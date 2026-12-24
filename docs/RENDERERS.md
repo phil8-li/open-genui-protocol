@@ -94,6 +94,7 @@ The package ships no stylesheet. The renderer emits semantic native elements and
 [data-surface-id] input:not([type="checkbox"]):not([type="radio"]), [data-surface-id] select, [data-surface-id] textarea { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); width: 100%; box-sizing: border-box; }
 [data-surface-id] [data-node-id] [data-field-control][aria-invalid="true"] { border-color: var(--alert); }
 [data-surface-id] [data-node-id] [data-field-control]:disabled { background: var(--bg); color: var(--text-2); cursor: not-allowed; }
+[data-node-type="button"] { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 [data-surface-id] button { font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--text); cursor: pointer; }
 [data-surface-id] button[data-tone="primary"] { background: var(--accent); border-color: var(--accent); color: var(--accent-on); }
 [data-surface-id] button[data-tone="danger"] { background: var(--alert); border-color: var(--alert); color: #fff; }
@@ -177,7 +178,7 @@ What `Surface` shows when your components do not cover it:
 | The surface failed | The content, then `<p role="alert" data-surface-alert="true">` with the code and the message. `renderAlert={(info) => …}` draws something else in its place, and `renderAlert={() => null}` leaves it out for a page that says it already. |
 | The root `requires` something that is missing | `<p data-surface-fallback="true">` with the root's `fallback`, or "Unsupported surface requirements." |
 
-The adapter draws no answers: `action.message` belongs to what the button offers now, and `action.last` is the answer to its last request, also after the offer changed. Keep the `role="status"` element in the page and change only its text, as in the sample. A new element with text in it is often not announced.
+The adapter draws no answers: `action.message` belongs to what the button offers now, and `action.last` is the answer to its last request, also after the offer changed. Keep the `role="status"` element in the page and change only its text, as in the sample. A new element with text in it is often not announced. A refusal can come without a message: `action.last.status` is `rejected` or `failed` then, and your page chooses the words.
 
 Your components decide about a node with `degraded`: it has no `input` and no `action`, so draw its control disabled, as above.
 
