@@ -83,7 +83,7 @@ export class Ledger {
   /** Action ids of each place, oldest first. */
   private readonly nodes = new Map<string, Set<string>>()
   /** The request whose answer a node shows: the one that ended last. */
-  private readonly answers = new Map<string, LedgerEntry>()
+  readonly answers = new Map<string, LedgerEntry>()
   private readonly max: number
   constructor(max: number) { this.max = max }
 
@@ -100,7 +100,6 @@ export class Ledger {
     return found
   }
 
-  answer(place: string): LedgerEntry | undefined { return this.answers.get(place) }
   /** From now on the node shows the answer of `entry`, or none. */
   show(place: string, entry?: LedgerEntry): void {
     if (entry) this.answers.set(place, entry)

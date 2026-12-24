@@ -180,7 +180,7 @@ export function createSurfaceSession(options = {}) {
         const wanted = intent(entry, look);
         if (!wanted)
             return undefined;
-        const place = placeOf(s.id, s.epoch, entry.id), record = sentBefore(s, entry, wanted, place)?.record, last = ledger.answer(place)?.record, status = record?.status;
+        const place = placeOf(s.id, s.epoch, entry.id), record = sentBefore(s, entry, wanted, place)?.record, last = ledger.answers.get(place)?.record, status = record?.status;
         const failed = status === "failed" || status === "rejected";
         const state = status && !failed && !wanted.repeat ? (status === "succeeded" ? "done" : status) : blocked(s, look, wanted) ?? (failed ? "failed" : "ready");
         return Object.freeze({ name: wanted.name, state, ...(record?.message ? { message: record.message } : {}),
@@ -239,8 +239,9 @@ export function createSurfaceSession(options = {}) {
     }
     function absorb(s, commit, patch) {
         const updated = [];
-        for (const nodeId of commit.removed)
-            ledger.show(placeOf(s.id, s.epoch, nodeId));
+        if (ledger.answers.size)
+            for (const nodeId of commit.removed)
+                ledger.show(placeOf(s.id, s.epoch, nodeId));
         if (s.inputs.size) {
             for (const entry of commit.updated)
                 syncInput(s, entry);
@@ -875,7 +876,7 @@ export function createSurfaceSession(options = {}) {
                     }) });
             }
         return { format: "open-genui-checkpoint", version: 1, surfaces,
-            actions: Array.from(ledger.all(), (item) => ({ ...item.record, args: item.secret || !inputs ? null : item.record.args, last: ledger.answer(placeOfRecord(item.record)) === item })) };
+            actions: Array.from(ledger.all(), (item) => ({ ...item.record, args: item.secret || !inputs ? null : item.record.args, last: ledger.answers.get(placeOfRecord(item.record)) === item })) };
     }
     function restore(raw) {
         const refused = (code, message) => {

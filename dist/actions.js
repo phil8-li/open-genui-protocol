@@ -65,7 +65,6 @@ export class Ledger {
         }
         return found;
     }
-    answer(place) { return this.answers.get(place); }
     show(place, entry) {
         if (entry)
             this.answers.set(place, entry);

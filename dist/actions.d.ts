@@ -36,7 +36,7 @@ export declare class Ledger {
     /** Action ids of each place, oldest first. */
     private readonly nodes;
     /** The request whose answer a node shows: the one that ended last. */
-    private readonly answers;
+    readonly answers: Map<string, LedgerEntry>;
     private readonly max;
     constructor(max: number);
     get(id: string): LedgerEntry | undefined;
@@ -44,7 +44,6 @@ export declare class Ledger {
     has(place: string): boolean;
     /** The last entry of a node that matches. */
     last(place: string, test: (entry: LedgerEntry) => boolean): LedgerEntry | undefined;
-    answer(place: string): LedgerEntry | undefined;
     /** From now on the node shows the answer of `entry`, or none. */
     show(place: string, entry?: LedgerEntry): void;
     /** Makes room for one entry: the oldest settled one goes. False when every action is still open. */

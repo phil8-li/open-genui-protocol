@@ -257,7 +257,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
   function actionOf(s: Surface, entry: Entry, look: Shown): ActionView | undefined {
     const wanted = intent(entry, look)
     if (!wanted) return undefined
-    const place = placeOf(s.id, s.epoch, entry.id), record = sentBefore(s, entry, wanted, place)?.record, last = ledger.answer(place)?.record, status = record?.status
+    const place = placeOf(s.id, s.epoch, entry.id), record = sentBefore(s, entry, wanted, place)?.record, last = ledger.answers.get(place)?.record, status = record?.status
     const failed = status === "failed" || status === "rejected"
     const state = status && !failed && !wanted.repeat ? (status === "succeeded" ? "done" : status) : blocked(s, look, wanted) ?? (failed ? "failed" : "ready")
     return Object.freeze({ name: wanted.name, state, ...(record?.message ? { message: record.message } : {}),
@@ -319,8 +319,8 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
   /** User values, cached views and the list of changed nodes after the tree changed. `s.revision` is already the new one. */
   function absorb(s: Surface, commit: Commit, patch: readonly SurfaceOp[]): string[] {
     const updated: string[] = []
-    // A node that comes back later is a new one. An answer that arrives while it is away waits for it.
-    for (const nodeId of commit.removed) ledger.show(placeOf(s.id, s.epoch, nodeId))
+    // A node that comes back later is a new one. An answer that arrives while it is away waits for it. Without an answer no node needs its name here.
+    if (ledger.answers.size) for (const nodeId of commit.removed) ledger.show(placeOf(s.id, s.epoch, nodeId))
     if (s.inputs.size) {
       for (const entry of commit.updated) syncInput(s, entry)
       for (const entry of commit.fresh) syncInput(s, entry)
@@ -890,7 +890,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
         }) })
     }
     return { format: "open-genui-checkpoint", version: 1, surfaces,
-      actions: Array.from(ledger.all(), (item) => ({ ...item.record, args: item.secret || !inputs ? null : item.record.args, last: ledger.answer(placeOfRecord(item.record)) === item })) }
+      actions: Array.from(ledger.all(), (item) => ({ ...item.record, args: item.secret || !inputs ? null : item.record.args, last: ledger.answers.get(placeOfRecord(item.record)) === item })) }
   }
 
   function restore(raw: unknown): RestoreResult {
