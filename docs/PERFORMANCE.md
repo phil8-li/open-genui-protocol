@@ -70,22 +70,22 @@ Bytes after gzip. "Shipped" is the entry with every file that it imports. "Minif
 
 | Entry | Shipped, before | Shipped, after | Minified, after |
 | --- | ---: | ---: | ---: |
-| `./surface` | – | 31,922 | 23,252 |
-| `./dom` | – | 14,932 | 10,567 |
+| `./surface` | – | 32,130 | 23,399 |
+| `./dom` | – | 14,956 | 10,566 |
 | `./react` | – | 1,852 | 1,389 |
-| `./inspect` | – | 3,070 | 2,549 |
-| `.` | 27,338 | 33,949 | 23,893 |
+| `./inspect` | – | 3,143 | 2,600 |
+| `.` | 27,338 | 33,992 | 23,921 |
 | `./events` | 4,413 | 3,905 | 2,979 |
-| `./tree` | 10,837 | 14,711 | 8,489 |
+| `./tree` | 10,837 | 14,734 | 8,497 |
 
 | A page that imports only | Minified, before | Minified, after |
 | --- | ---: | ---: |
-| `createSurfaceSession` and `mountSurface` | – | 32,518 |
-| `createSurfaceSession` and `Surface` | – | 23,441 |
-| `apply` and `renderKeyed` | 10,052 | 11,560 |
-| `createTreeSession` | 3,524 | 8,069 |
+| `createSurfaceSession` and `mountSurface` | – | 32,550 |
+| `createSurfaceSession` and `Surface` | – | 23,485 |
+| `apply` and `renderKeyed` | 10,052 | 11,559 |
+| `createTreeSession` | 3,524 | 8,080 |
 
-We wanted `./surface` at 18,432 bytes, `./dom` at 14,336 bytes and the file `tree.js` at 9,216 bytes (it has 11,090). All three targets are missed: checkpoints, the action list, recovery, the checks of what the user sees and the new tree operations need the code.
+We wanted `./surface` at 18,432 bytes, `./dom` at 14,336 bytes, `./inspect` at 3,072 bytes and the file `tree.js` at 9,216 bytes (it has 11,115). All four targets are missed: checkpoints, the action list, recovery, the checks of what the user sees, the redaction by position and the new tree operations need the code.
 `tests/size.test.mjs` fails when an entry grows by more than 3%.
 
 ## What to expect at scale

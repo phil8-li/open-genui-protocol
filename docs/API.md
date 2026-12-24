@@ -86,7 +86,7 @@ Reads one event without a session. `ReadResult` is `{ ok: true, event, byteLengt
 
 ### `toFlatState(view)`
 
-Returns `{ state, omitted }`: the surface as a `State` of the main entry, and the ids that do not fit there. See [Go back](MIGRATION.md#go-back).
+Returns `{ state, omitted }`: the surface as a `State` of the main entry, and the ids that do not fit there. A control that offers nothing becomes text. See [Go back](MIGRATION.md#go-back).
 
 ### Catalog
 
@@ -151,7 +151,7 @@ It imports only types, so it adds no session code. [DEBUGGING.md](DEBUGGING.md) 
 | `createRecorder({ maxEvents?, maxBytes?, redact?, now? })` | `record(raw)`, `recording()`, `clear()`. Redacts by default. |
 | `replayInto(session, recording, { until? })` | Calls `session.receive` for each event of a `Recording` and returns the results. |
 | `createInspector({ limit? })` | `onTrace`, `entries(filter?)`, `counts()`, `explain(entry)`, `clear()` |
-| `redactEvent(event)` | One event with its content replaced. It has no limit of depth. A cycle, which is not JSON, throws `RangeError`. |
+| `redactEvent(event)` | One event with its content replaced. It has no limit of depth. A cycle, which is not JSON, throws `RangeError` at once, and so do more than 1.5 million objects and lists. |
 | `outline(view)` | A surface as text, one line for each node |
 
 ## Main entry
@@ -188,7 +188,7 @@ export function onEvent(event) {
 | --- | --- |
 | `apply(previous, event, options?)` | The next `State`. Throws `SurfaceError` and leaves `previous` alone. `ApplyOptions`: `maxBytes`, `maxDepth`, `wireBytes`, `immutable`, `observer`. |
 | `replay(events, options?)` | `ReplayResult`: `snapshots`, `final`, and a `checkpoint` with `"resync"`. `ReplayOptions` adds `initialState`, `checkpoint`, `conflictPolicy`, `onConflict`, `maxSnapshots`, `allowRevisionReset`. |
-| `replaySurfaces(events, options?)` | A map with one `ReplayResult` for each surface of a mixed stream. Pass the map as `resume` to go on. At most `maxSurfaces` open, 64 by default. |
+| `replaySurfaces(events, options?)` | A map with one `ReplayResult` for each surface of a mixed stream. Pass the map as `resume` to go on. At most `maxSurfaces` open, 64 by default, and as many that wait for a start that can be applied. |
 | `SurfaceError` | An `Error` with a stable `code` (`SurfaceErrorCode`) |
 | `createSelector(select, itemIds?)` | Reuses the last result for the same state. With `itemIds` it also reuses it while those items, the status and the error stay the same. List every item that `select` reads, and do not list any when it reads the revision or the order. |
 | `createHistoryBuffer({ maxSnapshots? })` | A `HistoryBuffer` with `push`, `current`, `back`, `forward`, `jumpToRevision`, `snapshots` and `size`. It keeps 128 states by default. |
