@@ -1257,6 +1257,14 @@ try {
         window.places = () => [root.textContent, ...[...root.querySelectorAll("input,textarea")].map((e) => e.value), JSON.stringify(view().snapshot()), JSON.stringify(session.checkpoint()), JSON.stringify(calls.at(-1)?.args ?? null)].join("\n")
         window.at = () => { const a = document.activeElement; return a === document.body ? "body" : a === root ? "root" : a.closest("[data-node-id]")?.getAttribute("data-node-id") }
         window.frame = () => new Promise((ok) => requestAnimationFrame(() => setTimeout(ok, 0)))
+        window.until = async (pred, ms = 2000) => {
+          const end = Date.now() + ms
+          while (!pred()) {
+            if (Date.now() > end) return false
+            await frame()
+          }
+          return true
+        }
         if (adapter === "dom") window.mounted = (await import("/dist/dom.js")).mountSurface(root, session, "trip")
         else {
           const { createElement: h, useState, useEffect, StrictMode } = await import("react"), { createRoot } = await import("react-dom/client"), { Surface } = await import("/dist/react.js")
@@ -1268,7 +1276,7 @@ try {
             field: ({ node, view }) => {
               const [error, setError] = useState("")
               useEffect(() => { mounts += 1 }, [])
-              return h("div", { "data-node-id": node.id },
+              return h("div", { "data-node-id": node.id, "data-label": String(node.props.label) },
                 h("input", { value: String(node.input?.value ?? ""), onChange: (e) => { view.setInput(node.id, e.target.value); setError(`${e.target.value} is sold out`) } }),
                 h("textarea", {}), h("em", null, error))
             },
@@ -1277,7 +1285,7 @@ try {
           const drawn = createRoot(root)
           window.draw = (props) => { const surface = h(Surface, { session, surfaceId: "trip", components, ...props }); drawn.render(strictMode ? h(StrictMode, null, surface) : surface) }
           draw({})
-          await frame()
+          await until(() => mounts > 0 && el("city"))
         }
       }, { children, moveBefore, adapter, strictMode, sessionModUrl })
     }
@@ -1373,16 +1381,19 @@ try {
     })
     await check("dom, D5: the focus leaves a group that is hidden", async () => {
       await setup([{ id: "group", type: "group", children: [{ id: "in", type: "group", children: [city, note] }] }, { id: "off", type: "group", hidden: true, children: [{ id: "no", type: "field", label: "No" }] }, go])
-      await run(() => { box("city").focus(); send({ op: "set", nodeId: "group", props: { hidden: true } }); return frame() })
+      await run(() => { box("city").focus(); send({ op: "set", nodeId: "group", props: { hidden: true } }); return until(() => at() === "go") })
       assert.equal(await run(() => at()), "go")
+      await setup([{ id: "group", type: "group", children: [city, note] }, go])
+      await run(() => { box("city").focus(); send({ op: "set", nodeId: "group", props: { hidden: true } }, { op: "remove", nodeId: "city" }); return until(() => at() === "go") })
+      assert.equal(await run(() => at()), "go", "Hiding the group while removing the focused control still lands on the next visible sibling")
       await setup([{ id: "group", type: "group", children: [city] }, end])
-      await run(() => { box("city").focus(); send({ op: "set", nodeId: "group", props: { hidden: true } }); return frame() })
+      await run(() => { box("city").focus(); send({ op: "set", nodeId: "group", props: { hidden: true } }); return until(() => at() === "root") })
       assert.equal(await run(() => at()), "root", "Nothing after the group takes the focus")
       // Also in the middle of a composition: its text counts, the control was there when the user typed.
       await setup([{ id: "group", type: "group", children: [city] }, note])
       await run(() => box("city").focus())
       await compose("京都")
-      await run(() => { send({ op: "set", nodeId: "group", props: { hidden: true } }); return frame() })
+      await run(() => { send({ op: "set", nodeId: "group", props: { hidden: true } }); return until(() => at() === "note") })
       assert.deepEqual(await run(() => [at(), view().getNode("city").input.value, value("note")]), ["note", "京都", ["", null]])
       await page.keyboard.type("x")
       assert.deepEqual(await run(() => value("note")), ["x", "x"])
@@ -1411,12 +1422,13 @@ try {
     const fill = async () => {
       await run(() => { box("city").focus(); box("city").select() })
       await compose("jingdu"); await commit("京都")
-      await run(() => { el("city").querySelector("textarea").value = "draft of Kyoto"; window.first = box("city"); window.began = mounts; return frame() })
+      await run(() => until(() => el("city")?.querySelector("em")?.textContent === "京都 is sold out" && box("city").value === "京都"))
+      await run(() => { el("city").querySelector("textarea").value = "draft of Kyoto"; window.first = box("city"); window.began = mounts })
       assert.match(await run(() => el("city").textContent), /京都 is sold out/, "The test did not make an error in the component")
       assert.deepEqual(await run(() => value("city")), ["京都", "京都"])
     }
     const startsAgain = async (name) => {
-      await run(() => frame())
+      await run(() => until(() => first !== box("city") && mounts > began))
       assert.deepEqual(await run(() => [first === box("city"), box("city").value, el("city").querySelector("textarea").value, el("city").querySelector("em").textContent, at(), mounts > began]), [false, "", "", "", "body", true], name)
       assert.doesNotMatch(await run(() => document.querySelector("#root").textContent), /京都/, name)
     }
@@ -1428,12 +1440,12 @@ try {
       assert.doesNotMatch(await run(() => places()), /京都/)
       await run(() => box("city").focus())
       await compose("dongjing"); await commit("东京")
-      await run(() => frame())
+      await run(() => until(() => value("city")[0] === "东京" && value("city")[1] === "东京"))
       await page.getByRole("button", { name: "Go" }).click()
       assert.deepEqual(await run(() => calls.map(({ epoch, args }) => [epoch, args])), [["run-2", { city: "东京" }]], "Valid input of the second trip")
 
       // In the middle of a composition
-      await run((formOf) => { session.close("trip"); trip(formOf); return frame() }, formOf)
+      await run((formOf) => { const n = mounts; session.close("trip"); trip(formOf); return until(() => mounts > n && box("city").value === "") }, formOf)
       await fill()
       await compose("nailiang")
       await run((formOf) => { session.close("trip"); trip(formOf) }, formOf)
@@ -1448,7 +1460,7 @@ try {
       await run(() => draw({ surfaceId: "trip-2" }))
       await startsAgain("surfaceId")
       // Back: the session still has the value of the open first trip, the component has nothing.
-      await run(() => { draw({}); return frame() })
+      await run(() => { const n = mounts; draw({}); return until(() => mounts > n && value("city")[0] === "京都") })
       assert.deepEqual(await run(() => [value("city"), el("city").querySelector("em").textContent]), [["京都", "京都"], ""])
       await fill()
       await run((formOf) => { const other = makeSession(); trip(formOf, { on: other }); draw({ session: other }) }, formOf)
@@ -1457,16 +1469,15 @@ try {
     await check("react: an update, a snapshot and a new run of an open surface keep the component, its state, the focus and the caret", async () => {
       await setup(formOf, { adapter: "react" })
       await fill()
-      const steps = {
-        update: () => { send({ op: "set", nodeId: "city", props: { label: "Town" } }) },
-        reorder: () => { send({ op: "move", nodeId: "go", parentId: "trip", index: 0 }) },
-        snapshot: (formOf) => { const { epoch, revision } = view().info(); session.receive({ v: 2, type: "surface.started", data: { surfaceId: "trip", epoch, revision: revision + 1, root: { children: formOf } } }) },
-        "new run": (formOf) => { trip(formOf) },
-      }
+      const steps = [
+        ["update", () => { send({ op: "set", nodeId: "city", props: { label: "Town" } }); return until(() => el("city").getAttribute("data-label") === "Town") }],
+        ["reorder", () => { send({ op: "move", nodeId: "go", parentId: "trip", index: 0 }); return until(() => order() === "go,city,note") }],
+        ["snapshot", (formOf) => { const { epoch, revision } = view().info(); session.receive({ v: 2, type: "surface.started", data: { surfaceId: "trip", epoch, revision: revision + 1, root: { children: [{ ...formOf[0], label: "Town snap" }, ...formOf.slice(1)] } } }); return until(() => el("city").getAttribute("data-label") === "Town snap") }],
+        ["new run", (formOf) => { trip([{ ...formOf[0], label: "Town run 2" }, ...formOf.slice(1)]); return until(() => el("city").getAttribute("data-label") === "Town run 2") }],
+      ]
       await run(() => box("city").setSelectionRange(1, 1))
-      for (const [name, step] of Object.entries(steps)) {
-        await run(step, formOf)
-        await run(() => frame())
+      for (const [name, step] of steps) {
+        assert.equal(await run(step, formOf), true, `${name}: expected React commit`)
         assert.deepEqual(await run(() => [first === box("city"), value("city"), el("city").querySelector("textarea").value, el("city").querySelector("em").textContent, at(), box("city").selectionStart, mounts === began]),
           [true, ["京都", "京都"], "draft of Kyoto", "京都 is sold out", "city", 1, true], name)
       }

@@ -664,6 +664,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                     const want = opts !== null ? "select" : kind === "multiline" ? "textarea" : "input";
                     if (composing.has(ctrl) && (want !== mode || (want === "input" && ctrl.type !== type))) {
                         pendingNode = n;
+                        desc.sync(ctrl, n, false);
                         return;
                     }
                     const pendingSel = want !== mode || !ctrl ? bind(want) : null;
@@ -1416,8 +1417,10 @@ export function mountSurface(root, session, surfaceId, options = {}) {
             const nowActive = getActive(root, doc);
             if (!nowActive || nowActive === doc.body || !root.contains(nowActive) || !isShown(root, nowActive)) {
                 const ownerEl = activeOwnerId ? instances.get(activeOwnerId)?.inst.element : undefined;
-                const target = (preNext && root.contains(preNext) && isFocusable(preNext) && isShown(root, preNext) ? preNext : null) ??
-                    (ownerEl && root.contains(ownerEl) ? findNextFocusable(root, ownerEl, view) : null);
+                const preIn = preNext && root.contains(preNext) ? preNext : null;
+                const target = (preIn && isFocusable(preIn) && isShown(root, preIn) ? preIn : null) ??
+                    (ownerEl && root.contains(ownerEl) ? findNextFocusable(root, ownerEl, view) : null) ??
+                    (preIn ? findNextFocusable(root, preIn, view) : null);
                 if (target)
                     target.focus(NO_SCROLL);
                 else {

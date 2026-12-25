@@ -276,6 +276,18 @@ test("D5: when the group of the focused control is hidden, the focus goes to the
   assert.equal(kept.at(), "f")
   kept.send({ op: "remove", nodeId: "f" })
   assert.equal(kept.at(), "beside")
+
+  // Hiding the group and removing the focused child in one patch: the sibling beside it is now hidden too, so focus climbs out to the visible sibling after the group.
+  const both = form([group("g", [field("a"), field("b")]), group("off", [field("no")], { hidden: true }), field("c")])
+  both.control("a").focus()
+  both.send({ op: "set", nodeId: "g", props: { hidden: true } }, { op: "remove", nodeId: "a" })
+  assert.equal(both.at(), "c")
+
+  // Nested hidden container + removed focused child with nothing visible after it: falls back to root.
+  const bothEnd = form([group("g", [group("in", [field("a"), field("b")])])])
+  bothEnd.control("a").focus()
+  bothEnd.send({ op: "set", nodeId: "g", props: { hidden: true } }, { op: "remove", nodeId: "a" })
+  assert.equal(bothEnd.at(), "root")
 })
 
 // ---------------------------------------------------------------------------------------------------------------------- passwords, fallbacks, two clicks
@@ -296,6 +308,46 @@ test("S5: a conflict of a password field does not show the producer's value, als
   all(part(f.mounted.element("pw"), "conflict"), (e) => e.getAttribute("data-conflict-action") === "theirs")[0].dispatchEvent("click")
   assert.equal(f.view.getNode("pw").input.value, "hunter3")
   assert.equal(part(f.mounted.element("pw"), "conflict"), undefined)
+})
+
+test("S5: a conflict on a text field is masked immediately when kind becomes password mid-composition", () => {
+  const f = form([field("f")]), input = f.control("f")
+  input.value = "mine"; input.dispatchEvent("input")
+  f.send({ op: "set", nodeId: "f", props: { value: "theirs" } })
+  assert.equal(tag(part(f.mounted.element("f"), "conflict"), "SPAN").textContent, "Updated: theirs")
+  compose(input, "mine")
+  f.send({ op: "set", nodeId: "f", props: { kind: "password" } })
+  // Even before compositionend, the conflict text must be masked and both buttons must stay.
+  const conf = part(f.mounted.element("f"), "conflict")
+  assert.ok(conf)
+  assert.equal(tag(conf, "SPAN").textContent, "Updated.")
+  assert.deepEqual(all(conf, (e) => e.tagName === "BUTTON").map((e) => e.textContent), ["Keep mine", "Use updated"])
+  assert.doesNotMatch(seen(f.root), /theirs/)
+  // Also if the producer sends a new conflicting value while still composing.
+  f.send({ op: "set", nodeId: "f", props: { value: "hunter2" } })
+  assert.equal(tag(part(f.mounted.element("f"), "conflict"), "SPAN").textContent, "Updated.")
+  assert.doesNotMatch(seen(f.root), /hunter2/)
+  // Finishing composition transitions the input to password and keeps conflict controls working.
+  input.dispatchEvent("compositionend")
+  assert.equal(f.control("f").type, "password")
+  const afterConf = part(f.mounted.element("f"), "conflict")
+  assert.ok(afterConf)
+  assert.equal(tag(afterConf, "SPAN").textContent, "Updated.")
+  assert.deepEqual(all(afterConf, (e) => e.tagName === "BUTTON").map((e) => e.textContent), ["Keep mine", "Use updated"])
+  all(afterConf, (e) => e.getAttribute("data-conflict-action") === "theirs")[0].dispatchEvent("click")
+  assert.equal(f.view.getNode("f").input.value, "hunter2")
+  assert.equal(part(f.mounted.element("f"), "conflict"), undefined)
+
+  // Clicking "Keep mine" after a mid-composition secret transition also keeps user value and password masking.
+  const k = form([field("f")]), kInput = k.control("f")
+  kInput.value = "mine"; kInput.dispatchEvent("input")
+  k.send({ op: "set", nodeId: "f", props: { value: "theirs" } })
+  compose(kInput, "mine")
+  k.send({ op: "set", nodeId: "f", props: { kind: "password" } })
+  assert.equal(tag(part(k.mounted.element("f"), "conflict"), "SPAN").textContent, "Updated.")
+  kInput.dispatchEvent("compositionend")
+  all(part(k.mounted.element("f"), "conflict"), (e) => e.getAttribute("data-conflict-action") === "mine")[0].dispatchEvent("click")
+  assert.deepEqual([k.control("f").type, k.view.getNode("f").input.value, part(k.mounted.element("f"), "conflict")], ["password", "mine", undefined])
 })
 
 test("a text field that becomes a password field during a composition takes the end of the text as a password", () => {

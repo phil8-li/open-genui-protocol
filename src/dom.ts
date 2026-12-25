@@ -635,7 +635,11 @@ export function mountSurface(
           isNumber = kind === "number" // not `p.kind`: a former password goes out as it was typed
           setText(labelEl, str(p.label)); setAttr(wrap, "data-required", req ? "true" : null)
           const want: "select" | "textarea" | "input" = opts !== null ? "select" : kind === "multiline" ? "textarea" : "input"
-          if (composing.has(ctrl!) && (want !== mode || (want === "input" && (ctrl as HTMLInputElement).type !== type))) { pendingNode = n; return }
+          if (composing.has(ctrl!) && (want !== mode || (want === "input" && (ctrl as HTMLInputElement).type !== type))) {
+            pendingNode = n
+            desc.sync(ctrl!, n, false)
+            return
+          }
           const pendingSel = want !== mode || !ctrl ? bind(want) : null
           const el = ctrl!, rawVal = valOf(n, "value"), ph = str(p.placeholder)
           setAttr(el, "required", req ? "" : null); setBool(el, "disabled", isOff(n))
@@ -1200,9 +1204,11 @@ export function mountSurface(
       const nowActive = getActive(root, doc)
       if (!nowActive || nowActive === doc.body || !root.contains(nowActive) || !isShown(root, nowActive)) {
         const ownerEl = activeOwnerId ? instances.get(activeOwnerId)?.inst.element : undefined
+        const preIn = preNext && root.contains(preNext) ? preNext : null
         const target =
-          (preNext && root.contains(preNext) && isFocusable(preNext) && isShown(root, preNext) ? preNext : null) ??
-          (ownerEl && root.contains(ownerEl) ? findNextFocusable(root, ownerEl, view) : null)
+          (preIn && isFocusable(preIn) && isShown(root, preIn) ? preIn : null) ??
+          (ownerEl && root.contains(ownerEl) ? findNextFocusable(root, ownerEl, view) : null) ??
+          (preIn ? findNextFocusable(root, preIn, view) : null)
         if (target) target.focus(NO_SCROLL)
         else { setAttr(root, "tabindex", "-1"); root.focus(NO_SCROLL) }
       }
