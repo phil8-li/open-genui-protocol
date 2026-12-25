@@ -17,6 +17,7 @@ for (const entry of inspector.entries()) console.log(entry.kind, entry.outcome, 
 
 | What you see | Cause | What to do |
 | --- | --- | --- |
+| An earlier field vanished and `act` gives `invalid_input` | `inputRetention: "visible"` will not read a removed or hidden field | Ask for it again, or use `"scope"` for a multi-step form in the same task. |
 | The form is empty after `setScope` | A switch closes the surface | Deliver a new `surface.started` with a fresh epoch or restore that task’s checkpoint. Read the new view, not the old one. |
 | The surface stays empty | No `surface.started` arrived, or it was refused. Or the root `requires` something that is missing. | Read the result of `receive`, then `session.surface(id)?.info()`. `missing` names the requirements. |
 | A button does nothing and `action.state` is `waiting` | The producer is not done | Send `surface.completed`, or set `liveAction: true` on the button. |

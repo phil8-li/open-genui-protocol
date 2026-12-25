@@ -131,6 +131,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Scope
   const scopes = new Map<string, string>(), scopeOf = (id: string): string | undefined => scopes.get(id) ?? defaultScope
   const checkScope = (scope: string | undefined): void => { if (scope !== undefined && !isTag(scope)) throw new RangeError("A scope needs 1 to 128 letters, digits or . _ : @ / + -") }
   checkScope(defaultScope)
+  const { inputRetention = "scope" } = options, strict = inputRetention !== "scope"
   let listeners: readonly ((change: SurfaceChange) => void)[] = NONE
   let disposed = false, open = 0, heldBytes = 0, ids: readonly string[] | undefined, salt: string | undefined
 
@@ -220,7 +221,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Scope
     let secret = false, blank = false
     const { args, missing } = resolveArguments(wanted.args, s.tree.data, (nodeId) => {
       const target = s.tree.get(nodeId), look = target && shown(s, target)
-      const input = look && offers(s, look) ? inputOf(s, target!, look) : undefined
+      const input = look && offers(s, look) && (!strict || onScreen(s, target!)) ? inputOf(s, target!, look) : undefined
       if (look && input) {
         const { owns } = look.component.definition, key = inputKey(owns!, nodeId)
         sent.set(key, input.value)
@@ -232,7 +233,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Scope
         return inputArgument(input.value, look.props.kind === "number", look.component.rules.get(owns!)?.type === "boolean")
       }
       // The control is away, for example an earlier step of a workflow. The user's value is still here.
-      if (!target) for (const [key, owned] of s.inputs) if (owned.nodeId === nodeId) {
+      if (!strict && !target) for (const [key, owned] of s.inputs) if (owned.nodeId === nodeId) {
         sent.set(key, owned.value)
         secret ||= owned.secret
         blank ||= owned.secret && !owned.value
@@ -312,6 +313,21 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Scope
     owned.server = server
   }
 
+  /** A fallback can replace an entire container. A closed disclosure still offers its children. */
+  function onScreen(s: Surface, node: Entry): boolean {
+    for (let entry = node; entry !== s.tree.root; entry = entry.parent!) {
+      const { props, type } = shown(s, entry)
+      if (props.hidden === true || (entry !== node && !rules.container(type))) return false
+    }
+    return true
+  }
+
+  function outlived(s: Surface, owned: Owned): boolean {
+    if (!strict) return false
+    const found = ownedOf(s, owned.nodeId)
+    return found?.owned !== owned || !onScreen(s, found.entry)
+  }
+
   function writes(s: Surface, { nodeId, owns }: Owned, op: SurfaceOp): boolean {
     if (op.op === "data") {
       const source = s.tree.get(nodeId)?.props[owns]
@@ -331,7 +347,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Scope
       for (const entry of commit.fresh) syncInput(s, entry)
       // Writing the same value again still counts, for example an empty value that clears a form after it was sent.
       for (const owned of s.inputs.values()) {
-        if (!owned.accepted || !patch.some((op) => writes(s, owned, op))) continue
+        if (!outlived(s, owned) && (!owned.accepted || !patch.some((op) => writes(s, owned, op)))) continue
         release(s, owned)
         const entry = s.tree.get(owned.nodeId)
         if (entry) review(s, [entry], updated, true)
@@ -349,14 +365,16 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Scope
       else for (const { id, parent } of commit.updated) if (parent && s.pickers.has(parent) && parent.view?.input?.value === id) pick(parent)
     }
     // What an action sends decides whether it was sent before.
-    if (s.tree.senders.size) for (const id of [...updated, ...commit.removed, ...commit.fresh.map((entry) => entry.id)]) review(s, s.tree.senders.get(id) ?? NONE, updated, false)
+    // Hiding a container changes what its descendants can send without changing their ids.
+    if (strict) review(s, s.tree.acting, updated, false)
+    else if (s.tree.senders.size) for (const id of [...updated, ...commit.removed, ...commit.fresh.map((entry) => entry.id)]) review(s, s.tree.senders.get(id) ?? NONE, updated, false)
     return updated
   }
 
   function setInput(s: Surface, nodeId: string, value: InputValue): boolean {
     const entry = s.closed ? undefined : s.tree.get(nodeId), look = entry && shown(s, entry)
     if (!entry || !look || !offers(s, look) || look.component.definition.owns === undefined || !holds(look.component, value)) return false
-    if (typeof value === "string" && value.length > limits.maxTextLength) return false
+    if ((typeof value === "string" && value.length > limits.maxTextLength) || (strict && !onScreen(s, entry))) return false
     const { owns } = look.component.definition, key = inputKey(owns, nodeId), owned = userValue(s, nodeId, look.component)
     if (owned) {
       if (owned.value === value) return true
@@ -413,7 +431,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Scope
     // A repeated intent is a new request, except after a failure: the service may have done the first one, and the answer got lost.
     // After `rejected` nothing was done, and a service that remembers its answers would refuse the old id for ever.
     const old = !wanted.repeat || (last?.record.status === "failed" && last.record.args && sameArguments(last.record.args, prepared.args)) ? last : undefined
-    if (old?.record.args && !sameArguments(old.record.args, prepared.args)) {
+    if (old?.record.args && !(strict && prepared.missing !== undefined) && !sameArguments(old.record.args, prepared.args)) {
       return refuse(s, nodeId, "key_conflict", `The key of "${wanted.name}" was already used with other arguments. Send a new key for a new action.`)
     }
     if (old?.record.status === "pending") return refuse(s, nodeId, "pending", `"${wanted.name}" is running. Wait for its result.`)
@@ -1003,6 +1021,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Scope
       s.inputs.set(inputKey(owns, nodeId), { nodeId, owns, value, conflict: conflict as Owned["conflict"], accepted: item.accepted === true, secret: props?.kind === "password",
         server: props ? ownedValue(component!, props) : item.server as Owned["server"], number: props ? props.kind === "number" : item.number === true })
     }
+    if (strict) for (const owned of s.inputs.values()) if (outlived(s, owned)) release(s, owned)
     return s
   }
 

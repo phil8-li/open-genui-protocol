@@ -47,6 +47,7 @@ The factory throws `RangeError` for an invalid scope, a limit or a timeout that 
 | `onAction(request, { signal })` | none | Runs the real action. Return an `ActionOutcome`, a promise of one, or nothing when the result comes later. Without it no action can run. |
 | `allowActions` | every name | Action names that may reach `onAction`. |
 | `resend` | `"never"` | `"same-id"`: a click may send an action with an unknown result again. Use it only when the service removes duplicates by id. |
+| `inputRetention` | `"scope"` | Keep inputs for the task, including earlier steps. `"visible"` releases any input whose control is no longer offered or is hidden. [Rules and limits](PROTOCOL.md#scope-and-retention). |
 | `scope` | none | Host task or object id for every surface: 1–128 ASCII letters, digits or `. _ : @ / + -`. Appears on `SurfaceInfo`, `ActionRequest`, `ActionRecord` and stored surfaces and actions only when set. |
 | `onSnapshotNeeded(request)` | none | An event is missing. Ask the producer for a `surface.started`. |
 | `onTrace(entry)` | none | One `TraceEntry` for each decision, without content. |
@@ -79,7 +80,7 @@ The factory throws `RangeError` for an invalid scope, a limit or a timeout that 
 | `getChildIds(id)`, `getParentId(id)`, `getNextId(id)` | The structure. The root container has the id of the surface. |
 | `getData(pointer?)`, `snapshot()` | The data of the surface, and the whole surface as a `WireRoot` without user values. |
 | `inputs()` | What the user sees in each control, in document order. |
-| `setInput(id, value)` | Records a user value. `false` when the node takes none, the value has the wrong type or is too long, or `maxInputs` is reached. |
+| `setInput(id, value)` | Records a user value. `false` when the node takes none, is hidden in `"visible"` mode, the value has the wrong type or is too long, or `maxInputs` is reached. |
 | `clearInput(id)`, `resolveConflict(id, "mine" \| "theirs")` | Give a control back to the producer, or end a conflict. |
 | `act(id)` | `ActResult`. Starts the action of a node. |
 

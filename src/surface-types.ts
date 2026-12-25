@@ -301,6 +301,9 @@ export type SurfaceSessionOptions = Readonly<{
   resend?: "never" | "same-id"
   /** The task or object that every surface of this session belongs to, for example "trip-42". `setScope` can name another one for a surface. */
   scope?: string
+  /** "scope" (default) retains values across steps. "visible" releases them when their controls disappear
+   * or become hidden, and prevents new presses from resolving those controls as arguments. */
+  inputRetention?: "scope" | "visible"
   onSnapshotNeeded?: (request: SnapshotRequest) => void
   onTrace?: (entry: TraceEntry) => void
   limits?: Partial<SurfaceLimits>

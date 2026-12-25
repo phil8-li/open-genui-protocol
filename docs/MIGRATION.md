@@ -223,7 +223,7 @@ The elements differ: `./dom` has its own markup and its own `data-` attributes, 
 
 ## Switch tasks in one session
 
-No change is needed for a single unscoped task. Separate sessions isolate live values and actions, but cannot on their own distinguish identical action ids or reject another task's checkpoint. Give each its own `scope`. To reuse a mount, switch one surface instead:
+No change is needed for a single unscoped task. Keep `inputRetention: "scope"` (the default) for a wizard whose last step submits earlier fields. For a form that must read only controls still shown, use `createSurfaceSession({ inputRetention: "visible" })`; this works with or without a scope, but does not separate tasks that share visible controls. Separate sessions isolate live values and actions, but cannot on their own distinguish identical action ids or reject another task's checkpoint. Give each its own `scope`. To reuse a mount, switch one surface instead:
 
 ```js
 import { createSurfaceSession } from "@phil8-li/open-genui-protocol/surface"

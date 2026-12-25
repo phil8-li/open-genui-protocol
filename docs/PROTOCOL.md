@@ -177,9 +177,9 @@ A component can own one property, for example `value` of a field, `checked`, `op
 For a delivered value, a `set`, an `append`, or a `data` operation at the bound path or above it counts as a write even when the value is the same. So `set` with an empty value clears a form after it was sent.
 A `replace`, an `insert` and a snapshot carry every property of a node, also the ones that nobody meant to change. So they count only when they bring another value. To clear a form whose value was already empty, send `set`.
 
-While a node is degraded, its value is kept but hidden, and `setInput`, `clearInput` and `resolveConflict` return `false`.
+By default, while a node is degraded, its value is kept but hidden, and `setInput`, `clearInput` and `resolveConflict` return `false`.
 
-Removal, replacement, another component, a snapshot and a new epoch keep the user's value. It returns when a component that owns the same property returns under the same id. An action can send
+By default, removal, replacement, another component, a snapshot and a new epoch keep the user's value. It returns when a component that owns the same property returns under the same id. An action can send
 it while the control is away, so earlier steps of a workflow stay part of the request. A value that was typed into a password field never enters a checkpoint, the trace or a stored action.
 Its `input` has `secret: true`, also after the producer changed the `kind`. Never draw such a value as readable text.
 
@@ -194,6 +194,19 @@ A surface id names a place on screen. The host's `scope` names the task in that 
 - A switch closes just that surface. The mount stays, the old view refuses writes, held events and user values go, pending handlers receive an abort signal, and all action records for that id are removed. Late promises cannot settle the new request. Aborting does not undo a service call.
 - Start again with a fresh epoch. After closing a scoped surface, a start without one is stale (`missing_epoch`). Ended epochs stay retired across a switch or restore, except the specific run recovered by restore. The limits below apply.
 - Stop the old stream before switching. An unseen epoch has no known owner. A wire snapshot contains producer content, **not** proof of ownership: only deliver it on the right stream.
+
+`inputRetention` controls how long a user value lives **within** a task:
+
+| Policy | When the user value goes away |
+| --- | --- |
+| `"scope"` (default) | When the surface closes, its scope changes, or the rules in [User input](#user-input) release it. |
+| `"visible"` | Also when a committed event or a restore leaves the control absent, degraded, unable to own that value, hidden, or inside a hidden or replaced container. This includes an unmet root requirement. |
+
+Visibility follows the protocol, not CSS or the viewport. A closed disclosure still counts. A move, a remove and insert in one update, or a new run that keeps the control visible retains the input. A refused update never releases it.
+
+In `"visible"` mode `setInput` refuses off-screen controls. A new `act` cannot read them via `$input`, not even a hidden producer value. If the request could otherwise run it returns `invalid_input`; a pending or completed keyed action still reports its existing state. Use a literal or `$bind` for fixed producer data. An empty optional control on screen can still supply `null`.
+
+This policy does not erase past requests. `retryAction(id)` is an explicit host request to resend its **original** stored arguments, even after the field disappears. Use `checkpoint({ inputs: false })` to omit stored arguments and values. In JavaScript a supplied policy other than `"scope"` uses the stricter rules; omitting it or passing `undefined` keeps the default.
 
 ## Actions
 

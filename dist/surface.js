@@ -57,6 +57,7 @@ export function createSurfaceSession(options = {}) {
     const checkScope = (scope) => { if (scope !== undefined && !isTag(scope))
         throw new RangeError("A scope needs 1 to 128 letters, digits or . _ : @ / + -"); };
     checkScope(defaultScope);
+    const { inputRetention = "scope" } = options, strict = inputRetention !== "scope";
     let listeners = NONE;
     let disposed = false, open = 0, heldBytes = 0, ids, salt;
     const jobs = [];
@@ -142,7 +143,7 @@ export function createSurfaceSession(options = {}) {
         let secret = false, blank = false;
         const { args, missing } = resolveArguments(wanted.args, s.tree.data, (nodeId) => {
             const target = s.tree.get(nodeId), look = target && shown(s, target);
-            const input = look && offers(s, look) ? inputOf(s, target, look) : undefined;
+            const input = look && offers(s, look) && (!strict || onScreen(s, target)) ? inputOf(s, target, look) : undefined;
             if (look && input) {
                 const { owns } = look.component.definition, key = inputKey(owns, nodeId);
                 sent.set(key, input.value);
@@ -154,7 +155,7 @@ export function createSurfaceSession(options = {}) {
                     problems.push(Object.freeze({ nodeId, code: input.problem }));
                 return inputArgument(input.value, look.props.kind === "number", look.component.rules.get(owns)?.type === "boolean");
             }
-            if (!target)
+            if (!strict && !target)
                 for (const [key, owned] of s.inputs)
                     if (owned.nodeId === nodeId) {
                         sent.set(key, owned.value);
@@ -233,6 +234,20 @@ export function createSurfaceSession(options = {}) {
             owned.conflict = server === owned.value ? undefined : Object.freeze({ value: server, revision: s.revision });
         owned.server = server;
     }
+    function onScreen(s, node) {
+        for (let entry = node; entry !== s.tree.root; entry = entry.parent) {
+            const { props, type } = shown(s, entry);
+            if (props.hidden === true || (entry !== node && !rules.container(type)))
+                return false;
+        }
+        return true;
+    }
+    function outlived(s, owned) {
+        if (!strict)
+            return false;
+        const found = ownedOf(s, owned.nodeId);
+        return found?.owned !== owned || !onScreen(s, found.entry);
+    }
     function writes(s, { nodeId, owns }, op) {
         if (op.op === "data") {
             const source = s.tree.get(nodeId)?.props[owns];
@@ -252,7 +267,7 @@ export function createSurfaceSession(options = {}) {
             for (const entry of commit.fresh)
                 syncInput(s, entry);
             for (const owned of s.inputs.values()) {
-                if (!owned.accepted || !patch.some((op) => writes(s, owned, op)))
+                if (!outlived(s, owned) && (!owned.accepted || !patch.some((op) => writes(s, owned, op))))
                     continue;
                 release(s, owned);
                 const entry = s.tree.get(owned.nodeId);
@@ -276,7 +291,9 @@ export function createSurfaceSession(options = {}) {
                     if (parent && s.pickers.has(parent) && parent.view?.input?.value === id)
                         pick(parent);
         }
-        if (s.tree.senders.size)
+        if (strict)
+            review(s, s.tree.acting, updated, false);
+        else if (s.tree.senders.size)
             for (const id of [...updated, ...commit.removed, ...commit.fresh.map((entry) => entry.id)])
                 review(s, s.tree.senders.get(id) ?? NONE, updated, false);
         return updated;
@@ -285,7 +302,7 @@ export function createSurfaceSession(options = {}) {
         const entry = s.closed ? undefined : s.tree.get(nodeId), look = entry && shown(s, entry);
         if (!entry || !look || !offers(s, look) || look.component.definition.owns === undefined || !holds(look.component, value))
             return false;
-        if (typeof value === "string" && value.length > limits.maxTextLength)
+        if ((typeof value === "string" && value.length > limits.maxTextLength) || (strict && !onScreen(s, entry)))
             return false;
         const { owns } = look.component.definition, key = inputKey(owns, nodeId), owned = userValue(s, nodeId, look.component);
         if (owned) {
@@ -343,7 +360,7 @@ export function createSurfaceSession(options = {}) {
             return refuse(s, nodeId, "no_action", `Node "${nodeId}" offers no action. Only a node whose view has "action" can act.`);
         const prepared = prepare(s, entry, wanted), last = sentBefore(s, entry, wanted, placeOf(s.id, s.epoch, nodeId), prepared);
         const old = !wanted.repeat || (last?.record.status === "failed" && last.record.args && sameArguments(last.record.args, prepared.args)) ? last : undefined;
-        if (old?.record.args && !sameArguments(old.record.args, prepared.args)) {
+        if (old?.record.args && !(strict && prepared.missing !== undefined) && !sameArguments(old.record.args, prepared.args)) {
             return refuse(s, nodeId, "key_conflict", `The key of "${wanted.name}" was already used with other arguments. Send a new key for a new action.`);
         }
         if (old?.record.status === "pending")
@@ -1016,6 +1033,10 @@ export function createSurfaceSession(options = {}) {
             s.inputs.set(inputKey(owns, nodeId), { nodeId, owns, value, conflict: conflict, accepted: item.accepted === true, secret: props?.kind === "password",
                 server: props ? ownedValue(component, props) : item.server, number: props ? props.kind === "number" : item.number === true });
         }
+        if (strict)
+            for (const owned of s.inputs.values())
+                if (outlived(s, owned))
+                    release(s, owned);
         return s;
     }
     const isMessage = (value) => typeof value === "string" && value.length <= MAX_MESSAGE;

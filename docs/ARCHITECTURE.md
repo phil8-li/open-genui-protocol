@@ -51,7 +51,7 @@ Each one has a test. A change that breaks one is a defect, also when all other t
 2. The final state depends on the set of events and not on their order, as long as each gap closes inside the buffer. The starts of two runs must arrive in order.
 3. An event of an older revision or an ended epoch never changes anything.
 4. A node stays the same object until its own content changes. A container stays the same when only something inside it changes.
-5. No producer event deletes or replaces a user value, unless an action delivered that value and succeeded. It can mark a conflict or a problem.
+5. No producer event deletes or replaces a user value, unless an action delivered that value and succeeded, or the host chose `inputRetention: "visible"` and the control is no longer visible at commit. It can mark a conflict or a problem.
 6. An action runs only from `act` or `retryAction`. `receive`, `restore`, `replayInto` and a mount never call `onAction`.
 7. An action id is sent again only after `failed` or `rejected`, by `retryAction`, or with `resend: "same-id"` after an unknown result.
 8. A degraded node offers no action and no input.
@@ -77,6 +77,7 @@ In a `./tree` batch, each touched parent gets one child list that the batch may 
 | The revision is the only barrier | A "resync" mode that drops events | It throws away valid events |
 | An optional `epoch` names a run | A stricter comparison of revisions | A restart at revision 0 is legal |
 | User values belong to the session | Values in the control | A control can go away and come back |
+| Check visibility after the whole update | Clear on each removal | A move or removal followed by reinsertion in the same event must not lose input |
 | Close the surface on a host scope switch | Clear only the input map | The old tree, requests and held events could still affect the next task |
 | Host scope in the action id and checkpoint | Separate sessions alone | Sessions isolate live state but can still generate identical ids and restore each other’s files |
 | An action id is made from the content | A random id | It has to be the same after a reload |
