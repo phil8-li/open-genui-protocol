@@ -3,8 +3,10 @@
 // Usage: PLAYWRIGHT_MODULE=/path/to/playwright/index.mjs node site/track-smoke.mjs
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { publication } from "./stage.mjs";
@@ -33,23 +35,59 @@ async function loadPlaywright() {
   throw new Error("Playwright not found; set PLAYWRIGHT_MODULE or SITE_PLAYWRIGHT_DIR");
 }
 
+function verifyIcoFrames(ico) {
+  assert.equal(ico.readUInt16LE(0), 0, "favicon.ico reserved header");
+  assert.equal(ico.readUInt16LE(2), 1, "favicon.ico type=1");
+  const count = ico.readUInt16LE(4);
+  assert.equal(count, 3, "favicon.ico must have 3 frames");
+  const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const sizes = [];
+  for (let i = 0; i < count; i++) {
+    const base = 6 + i * 16;
+    const w = ico.readUInt8(base) || 256;
+    const h = ico.readUInt8(base + 1) || 256;
+    const len = ico.readUInt32LE(base + 8);
+    const off = ico.readUInt32LE(base + 12);
+    const frame = ico.subarray(off, off + len);
+    assert(frame.subarray(0, 8).equals(pngSig), `ICO frame ${i} must be PNG`);
+    assert.equal(frame.subarray(12, 16).toString("ascii"), "IHDR", `ICO frame ${i} missing IHDR`);
+    assert.equal(frame.readUInt32BE(16), w, `ICO frame ${i} PNG width mismatch`);
+    assert.equal(frame.readUInt32BE(20), h, `ICO frame ${i} PNG height mismatch`);
+    sizes.push(`${w}x${h}`);
+  }
+  assert.deepEqual(sizes, ["16x16", "32x32", "48x48"], `unexpected ICO sizes: ${sizes}`);
+}
+
 function checkStatic(files) {
   const trackBuf = fs.readFileSync(path.join(HERE, "track.js"));
   const trackText = trackBuf.toString("utf8");
-  assert(trackBuf.length > 0 && trackBuf.length < 3072, `track.js must be < 3072 bytes, got ${trackBuf.length}`);
+  assert(trackBuf.length > 0 && trackBuf.length < 2900, `track.js must be < 2900 bytes, got ${trackBuf.length}`);
   assert(!/\b(document\.cookie|localStorage|sessionStorage)\b/.test(trackText), "track.js must not use cookies or web storage");
-  assert(/export\s+const\s+GOATCOUNTER_SITE_CODE\s*=\s*""/.test(trackText), "GOATCOUNTER_SITE_CODE must default to empty string");
+  const codeMatch = trackText.match(/export\s+const\s+GOATCOUNTER_SITE_CODE\s*=\s*["']([^"']*)["']/);
+  assert(codeMatch, "GOATCOUNTER_SITE_CODE export missing");
 
   const ico = fs.readFileSync(path.join(HERE, "favicon.ico"));
-  assert.equal(ico.readUInt16LE(0), 0, "favicon.ico reserved header");
-  assert.equal(ico.readUInt16LE(2), 1, "favicon.ico type=1");
-  assert.equal(ico.readUInt16LE(4), 3, "favicon.ico 3 sizes (16/32/48)");
+  verifyIcoFrames(ico);
 
   for (const req of ["favicon.ico", "track.js", "llms-full.txt"]) assert(files.has(req), `staged missing ${req}`);
   for (const ban of ["track-smoke.mjs", "aeo-gen.mjs", "aeo-audit.mjs", "entity.json", "docs/growth-learnings.md"]) {
     assert(!files.has(ban), `staged leaked ${ban}`);
   }
-  console.log(`STATIC OK: track.js=${trackBuf.length}B (<3072B), favicon.ico=${ico.length}B (3 frames), stage manifest clean`);
+
+  // Verify re-staging cleans stale retired entity.json cleanly
+  const tmpStage = fs.mkdtempSync(path.join(os.tmpdir(), "ogp-restage-"));
+  try {
+    fs.writeFileSync(path.join(tmpStage, ".nojekyll"), "");
+    fs.writeFileSync(path.join(tmpStage, "entity.json"), "{}");
+    execFileSync(process.execPath, [path.join(HERE, "stage.mjs"), tmpStage], { stdio: "pipe" });
+    assert(!fs.existsSync(path.join(tmpStage, "entity.json")), "stale entity.json must be removed on re-stage");
+    assert(fs.existsSync(path.join(tmpStage, "track.js")), "track.js must be staged");
+  } finally {
+    fs.rmSync(tmpStage, { recursive: true, force: true });
+  }
+
+  console.log(`STATIC OK: track.js=${trackBuf.length}B (<2900B), favicon.ico=${ico.length}B (16/32/48 PNG), re-stage cleanup clean`);
+  return codeMatch[1];
 }
 
 function startServer(files) {
@@ -76,103 +114,129 @@ function startServer(files) {
   });
 }
 
-async function waitFor(page, fn, timeout = 5000) {
-  await page.waitForFunction(fn, undefined, { timeout });
-}
-
 const files = publication();
-checkStatic(files);
+const configuredCode = checkStatic(files);
 const { chromium } = await loadPlaywright();
 const srv = await startServer(files);
 const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROME_BIN });
 
 try {
-  // 1. Default load on both index.html and compare/index.html
+  // 1. Default load on both / and /compare/ (strict no-op when GOATCOUNTER_SITE_CODE === "")
   for (const sub of ["", "compare/"]) {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
     const page = await ctx.newPage();
     const consoleErrs = [], pageErrs = [], gcReqs = [];
-    let trackSeen = false, icoStatus = 0;
+    let trackSeen = false;
+    await page.route("https://gc.zgo.at/**", (r) => r.fulfill({ status: 200, contentType: "application/javascript", body: "" }));
     page.on("console", (m) => { if (m.type() === "error") consoleErrs.push(m.text()); });
     page.on("pageerror", (e) => pageErrs.push(e.message));
     page.on("request", (r) => {
       if (/gc\.zgo\.at|goatcounter\.com/i.test(r.url())) gcReqs.push(r.url());
       if (r.url().endsWith("/track.js")) trackSeen = true;
     });
-    page.on("response", (r) => { if (r.url().endsWith("/favicon.ico")) icoStatus = r.status(); });
 
     await page.goto(srv.url + sub, { waitUntil: "load" });
     await page.waitForTimeout(250);
     const icoResp = await page.request.get(srv.url + "favicon.ico");
     assert.equal(icoResp.status(), 200, `${sub}: favicon.ico HTTP 200`);
-    assert(trackSeen, `${sub}: track.js loaded after load`);
-    assert.equal(gcReqs.length, 0, `${sub}: zero GoatCounter requests when code is empty`);
+    assert(trackSeen, `${sub}: track.js dynamically loaded after load`);
     assert.equal(consoleErrs.length, 0, `${sub}: console errors: ${consoleErrs.join("; ")}`);
     assert.equal(pageErrs.length, 0, `${sub}: page errors: ${pageErrs.join("; ")}`);
     const state = await page.evaluate(() => ({
-      cookies: document.cookie,
-      ls: localStorage.length,
-      ss: sessionStorage.length,
+      cookies: document.cookie, ls: localStorage.length, ss: sessionStorage.length,
+      gcType: typeof window.goatcounter,
       gcScripts: document.querySelectorAll("script[data-goatcounter]").length,
     }));
     assert.equal(state.cookies, "", `${sub}: zero cookies`);
     assert.equal(state.ls, 0, `${sub}: zero localStorage items`);
     assert.equal(state.ss, 0, `${sub}: zero sessionStorage items`);
-    assert.equal(state.gcScripts, 0, `${sub}: zero GoatCounter script tags`);
+    if (!configuredCode) {
+      assert.equal(gcReqs.length, 0, `${sub}: zero GoatCounter requests when empty`);
+      assert.equal(state.gcType, "undefined", `${sub}: window.goatcounter untouched when empty`);
+      assert.equal(state.gcScripts, 0, `${sub}: zero GoatCounter scripts when empty`);
+    }
     await ctx.close();
-    console.log(`DEFAULT LOAD OK: /${sub} (icoStatus=${icoStatus || icoResp.status()})`);
+
+    // Strict no-op even if a global window.goatcounter.count already exists when code === ""
+    if (!configuredCode) {
+      const ctx2 = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+      const p2 = await ctx2.newPage();
+      await p2.addInitScript(() => {
+        window.__gcEvents = [];
+        window.goatcounter = { count(ev) { window.__gcEvents.push(ev); } };
+      });
+      await p2.goto(srv.url + sub + "?utm_source=x&utm_campaign=noop", { waitUntil: "load" });
+      await p2.waitForTimeout(250);
+      const evs = await p2.evaluate(() => ({ count: window.__gcEvents.length, hasPath: "path" in window.goatcounter }));
+      assert.equal(evs.count, 0, `${sub}: zero events when code is empty even with mock global`);
+      assert.equal(evs.hasPath, false, `${sub}: window.goatcounter.path not attached when code is empty`);
+      await ctx2.close();
+    }
+    console.log(`DEFAULT LOAD OK: /${sub}`);
   }
 
-  // 2. Instrumented load on index.html (UTM, clicks, demo, scroll, engaged:30s)
+  // 2. Instrumented active mode on / (explicit siteCode, UTM, command-content copies, demo control/Tab filter, scroll, engaged:30s)
   {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
     const page = await ctx.newPage();
+    await page.route("https://gc.zgo.at/**", (r) => r.fulfill({ status: 200, contentType: "application/javascript", body: "" }));
     await page.clock.install();
     await page.addInitScript(() => {
       window.__gcEvents = [];
       window.goatcounter = { count(ev) { window.__gcEvents.push(ev); } };
     });
-    const qs = "?utm_source=x&utm_campaign=launch-smoke&utm_medium=social&utm_content=hero&fbclid=stripme";
+    const qs = "?utm_source=x&utm_campaign=ogp-launch-v1&utm_medium=social&utm_content=hero&fbclid=stripme";
     await page.goto(srv.url + qs, { waitUntil: "load" });
     await page.clock.runFor(100);
-    await waitFor(page, () => window.__gcEvents.some((e) => e.path === "source:x"));
+    await page.evaluate(async () => {
+      const m = await import("./track.js");
+      m.initTracking({ siteCode: "smoke-test", engageMs: 30000 });
+    });
 
     const norm = await page.evaluate(() => window.goatcounter.path(location.pathname));
-    assert.equal(norm, `${BASE_PATH}?utm_source=x&utm_medium=social&utm_campaign=launch-smoke&utm_content=hero`);
+    assert.equal(norm, `${BASE_PATH}?utm_source=x&utm_medium=social&utm_campaign=ogp-launch-v1&utm_content=hero`);
 
-    // Prevent outbound/page nav in bubble phase so capture-phase tracking runs cleanly
     await page.evaluate(() => {
       document.addEventListener("click", (e) => { if (e.target.closest("a[href]")) e.preventDefault(); }, false);
     });
 
-    // Click real links & copy buttons
     await page.locator(`#top a[href="${REPO_URL}"]`).first().click();
     await page.locator(`a[href="${REPO_URL}/issues/new"]`).first().click();
     await page.locator(`a[href="${REPO_URL}/blob/main/CONTRIBUTING.md"]`).first().click();
     await page.locator('footer a[href="./compare/"]').first().click();
     await page.locator('a[href="./setup.md"]').first().click();
+    // Card 1 has git clone -> copy:clone-commands; Card 2 has npm test -> copy:test-commands
     await page.locator('[data-copy][aria-label="Copy install commands"]').click();
     await page.locator('[data-copy][aria-label="Copy test commands"]').click();
 
-    // Test download & releases & repo#readme guard via synthetic anchors
     await page.evaluate((repo) => {
       const box = document.createElement("div");
       for (const href of [`${repo}#readme`, `${repo}/releases`, `${repo}/releases/download/v0.2.0/app.dmg`, `${repo}/releases/download/v0.2.0/app.zip`, `${repo}/releases/download/v0.2.0/app.tar.gz`]) {
         const a = document.createElement("a");
-        a.href = href;
-        a.textContent = href;
-        box.appendChild(a);
+        a.href = href; a.textContent = href; box.appendChild(a);
       }
+      const inst = document.createElement("button");
+      inst.setAttribute("data-copy", "npm install @phil8-li/open-genui-protocol");
+      box.appendChild(inst);
+      const snip = document.createElement("button");
+      snip.setAttribute("data-copy", "echo hello");
+      box.appendChild(snip);
       document.body.appendChild(box);
-      for (const a of box.querySelectorAll("a")) a.click();
+      for (const el of box.querySelectorAll("a,button")) el.click();
       box.remove();
     }, REPO_URL);
 
-    // Demo interaction (twice -> fires exactly once)
+    // Passive Tab key & non-control click inside #sample must NOT emit demo:interaction
+    await page.locator("#sample .stream").focus();
+    await page.keyboard.press("Tab");
+    await page.locator("#sample .feedback").click();
+    const beforeDemo = await page.evaluate(() => window.__gcEvents.filter((e) => e.path === "demo:interaction").length);
+    assert.equal(beforeDemo, 0, "Tab and passive text click must not trigger demo:interaction");
+
+    // Interactive button inside #sample triggers demo:interaction strictly once
     await page.locator("#sample .stream").click();
     await page.locator("#sample .stream").click();
 
-    // Scroll 50% and 95%
     await page.evaluate(() => {
       const h = document.documentElement.scrollHeight;
       window.scrollTo({ top: Math.round(h * 0.55), behavior: "instant" });
@@ -181,47 +245,55 @@ try {
       window.dispatchEvent(new Event("scroll"));
     });
 
-    // Advance clock 30s for engaged:30s
     await page.clock.runFor(30500);
 
     const events = await page.evaluate(() => window.__gcEvents);
     const names = events.map((e) => e.path);
     assert(events.every((e) => e.event === true), "every event must set event: true");
     const countOf = (n) => names.filter((x) => x === n).length;
-    assert.equal(countOf("source:x"), 1, "source:x fires once");
-    assert.equal(countOf("campaign:launch-smoke"), 1, "campaign:launch-smoke fires once");
-    assert.equal(countOf("click:github-repo"), 1, "click:github-repo fires once (excludes /issues, /blob, #readme)");
-    assert.equal(countOf("click:releases"), 1, "click:releases fires once");
-    assert.equal(countOf("download:dmg"), 1, "download:dmg fires once");
-    assert.equal(countOf("download:zip"), 1, "download:zip fires once");
-    assert.equal(countOf("download:tarball"), 1, "download:tarball fires once");
-    assert.equal(countOf("click:compare"), 1, "click:compare fires once");
-    assert.equal(countOf("click:docs"), 1, "click:docs fires once");
-    assert.equal(countOf("copy:install-commands"), 1, "copy:install-commands fires once");
-    assert.equal(countOf("copy:clone-commands"), 1, "copy:clone-commands fires once");
-    assert.equal(countOf("demo:interaction"), 1, "demo:interaction fires strictly once");
-    assert.equal(countOf("scroll:50"), 1, "scroll:50 fires once");
-    assert.equal(countOf("scroll:90"), 1, "scroll:90 fires once");
-    assert.equal(countOf("engaged:30s"), 1, "engaged:30s fires once");
+    assert.equal(countOf("source:x"), 1);
+    assert.equal(countOf("campaign:ogp-launch-v1"), 1);
+    assert.equal(countOf("click:github-repo"), 1);
+    assert.equal(countOf("click:releases"), 1);
+    assert.equal(countOf("download:dmg"), 1);
+    assert.equal(countOf("download:zip"), 1);
+    assert.equal(countOf("download:tarball"), 1);
+    assert.equal(countOf("click:compare"), 1);
+    assert.equal(countOf("click:docs"), 1);
+    assert.equal(countOf("copy:clone-commands"), 1, "git clone card -> copy:clone-commands");
+    assert.equal(countOf("copy:test-commands"), 1, "npm test card -> copy:test-commands");
+    assert.equal(countOf("copy:install-commands"), 1);
+    assert.equal(countOf("copy:snippet"), 1);
+    assert.equal(countOf("demo:interaction"), 1);
+    assert.equal(countOf("scroll:50"), 1);
+    assert.equal(countOf("scroll:90"), 1);
+    assert.equal(countOf("engaged:30s"), 1);
     await ctx.close();
     console.log(`INSTRUMENTED HOME OK: ${events.length} verified events`);
   }
 
-  // 3. Instrumented load on compare/index.html
+  // 3. Instrumented /compare/: internal same-host referrer suppresses source:direct; skip link never fires click:compare
   {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
     const page = await ctx.newPage();
+    await page.route("https://gc.zgo.at/**", (r) => r.fulfill({ status: 200, contentType: "application/javascript", body: "" }));
     await page.clock.install();
     await page.addInitScript(() => {
       window.__gcEvents = [];
       window.goatcounter = { count(ev) { window.__gcEvents.push(ev); } };
     });
-    await page.goto(srv.url + "compare/?utm_source=hn&utm_campaign=cmp-smoke", { waitUntil: "load" });
+    // Navigate from home -> compare so document.referrer is same-host!
+    await page.goto(srv.url, { waitUntil: "load" });
+    await page.locator('footer a[href="./compare/"]').first().click();
+    await page.waitForURL("**/compare/");
     await page.clock.runFor(100);
-    await waitFor(page, () => window.__gcEvents.some((e) => e.path === "source:hn"));
-    await page.evaluate(() => {
+    await page.evaluate(async () => {
+      const m = await import("../track.js");
+      m.initTracking({ siteCode: "smoke-test", engageMs: 30000 });
       document.addEventListener("click", (e) => { if (e.target.closest("a[href]")) e.preventDefault(); }, false);
     });
+    // Click skip link (#main) on /compare/ -> MUST NOT fire click:compare
+    await page.evaluate(() => document.querySelector('a[href="#main"]').click());
     await page.locator(`a[href="${REPO_URL}"]`).first().click();
     await page.locator('a[href="../setup.md"]').first().click();
     await page.evaluate(() => {
@@ -230,46 +302,52 @@ try {
     });
     await page.clock.runFor(30500);
     const names = await page.evaluate(() => window.__gcEvents.map((e) => e.path));
-    for (const expected of ["source:hn", "campaign:cmp-smoke", "click:github-repo", "click:docs", "scroll:50", "scroll:90", "engaged:30s"]) {
+    assert(!names.some((n) => n.startsWith("source:")), `internal nav must not emit source:*, got ${names}`);
+    assert(!names.includes("click:compare"), `skip link on /compare/ must not emit click:compare, got ${names}`);
+    for (const expected of ["click:github-repo", "click:docs", "scroll:50", "scroll:90", "engaged:30s"]) {
       assert(names.includes(expected), `compare missing ${expected}`);
     }
     await ctx.close();
-    console.log("INSTRUMENTED COMPARE OK");
+    console.log("INSTRUMENTED COMPARE + SAME-HOST REFERRER + SKIP-LINK GUARD OK");
   }
 
-  // 4. DNT test (zero events, zero script injection)
-  {
+  // 4. DNT AND GPC tests (both must suppress tracking and injection completely)
+  for (const [label, initFn] of [
+    ["DNT", () => Object.defineProperty(navigator, "doNotTrack", { value: "1", configurable: true })],
+    ["GPC", () => Object.defineProperty(navigator, "globalPrivacyControl", { value: true, configurable: true })],
+  ]) {
     const ctx = await browser.newContext();
     const page = await ctx.newPage();
+    await page.addInitScript(initFn);
     await page.addInitScript(() => {
-      Object.defineProperty(navigator, "doNotTrack", { value: "1", configurable: true });
       window.__gcEvents = [];
       window.goatcounter = { count(ev) { window.__gcEvents.push(ev); } };
     });
-    await page.goto(srv.url + "?utm_source=x&utm_campaign=dnt-test", { waitUntil: "load" });
-    await page.waitForTimeout(250);
-    const dntRes = await page.evaluate(async () => {
+    await page.goto(srv.url + "?utm_source=x&utm_campaign=privacy-test", { waitUntil: "load" });
+    await page.waitForTimeout(200);
+    const res = await page.evaluate(async () => {
       const m = await import("./track.js");
-      const injected = m.injectGoatCounter("smoke-test");
-      return { events: window.__gcEvents.length, injected, scripts: document.querySelectorAll("script[data-goatcounter]").length };
+      return {
+        initOk: m.initTracking({ siteCode: "smoke-test" }),
+        injectOk: m.injectGoatCounter("smoke-test"),
+        events: window.__gcEvents.length,
+        scripts: document.querySelectorAll("script[data-goatcounter]").length,
+      };
     });
-    assert.equal(dntRes.events, 0, "DNT: zero events");
-    assert.equal(dntRes.injected, false, "DNT: injectGoatCounter blocked");
-    assert.equal(dntRes.scripts, 0, "DNT: zero scripts");
+    assert.equal(res.initOk, false, `${label}: initTracking blocked`);
+    assert.equal(res.injectOk, false, `${label}: injectGoatCounter blocked`);
+    assert.equal(res.events, 0, `${label}: zero events`);
+    assert.equal(res.scripts, 0, `${label}: zero scripts`);
     await ctx.close();
-    console.log("DNT RESPECT OK");
+    console.log(`${label} RESPECT OK`);
   }
 
-  // 5. Single guarded script injection & offline/blocked GoatCounter resilience
+  // 5. Single guarded injection (success) + onerror cleanup & retry (aborted)
   {
     const ctx = await browser.newContext();
     const page = await ctx.newPage();
-    const consoleErrs = [], pageErrs = [];
-    page.on("console", (m) => { if (m.type() === "error" && !/ERR_FAILED|Failed to load resource/i.test(m.text())) consoleErrs.push(m.text()); });
-    page.on("pageerror", (e) => pageErrs.push(e.message));
-    await page.route("https://gc.zgo.at/**", (r) => r.abort());
+    await page.route("https://gc.zgo.at/**", (r) => r.fulfill({ status: 200, contentType: "application/javascript", body: "" }));
     await page.goto(srv.url, { waitUntil: "load" });
-    await page.waitForTimeout(200);
     const res = await page.evaluate(async () => {
       const m = await import("./track.js");
       const empty = m.injectGoatCounter("");
@@ -277,23 +355,38 @@ try {
       const first = m.injectGoatCounter("smoke-test");
       const second = m.injectGoatCounter("smoke-test");
       const scripts = [...document.querySelectorAll("script[data-goatcounter]")].map((s) => ({
-        defer: s.defer, src: s.src, gc: s.dataset.goatcounter,
+        defer: s.defer, async: s.async, src: s.src, gc: s.dataset.goatcounter,
       }));
       return { empty, invalid, first, second, scripts };
     });
-    await page.waitForTimeout(200);
     assert.equal(res.empty, false);
     assert.equal(res.invalid, false);
     assert.equal(res.first, true);
     assert.equal(res.second, false);
     assert.equal(res.scripts.length, 1);
     assert.equal(res.scripts[0].defer, true);
+    assert.equal(res.scripts[0].async, true);
     assert.equal(res.scripts[0].src, "https://gc.zgo.at/count.js");
     assert.equal(res.scripts[0].gc, "https://smoke-test.goatcounter.com/count");
+    await ctx.close();
+
+    // Aborted load removes dead tag via onerror and allows retry with zero app errors
+    const ctx2 = await browser.newContext();
+    const p2 = await ctx2.newPage();
+    const consoleErrs = [], pageErrs = [];
+    p2.on("console", (m) => { if (m.type() === "error" && !/ERR_FAILED|Failed to load resource/i.test(m.text())) consoleErrs.push(m.text()); });
+    p2.on("pageerror", (e) => pageErrs.push(e.message));
+    await p2.route("https://gc.zgo.at/**", (r) => r.abort());
+    await p2.goto(srv.url, { waitUntil: "load" });
+    const firstAbort = await p2.evaluate(async () => (await import("./track.js")).injectGoatCounter("smoke-test"));
+    assert.equal(firstAbort, true);
+    await p2.waitForFunction(() => document.querySelectorAll("script[data-goatcounter]").length === 0, undefined, { timeout: 3000 });
+    const retryOk = await p2.evaluate(async () => (await import("./track.js")).injectGoatCounter("smoke-test"));
+    assert.equal(retryOk, true, "retry after onerror cleanup succeeds");
     assert.equal(consoleErrs.length, 0, `unexpected console errors: ${consoleErrs.join("; ")}`);
     assert.equal(pageErrs.length, 0, `unexpected page errors: ${pageErrs.join("; ")}`);
-    await ctx.close();
-    console.log("INJECTION + BLOCKED RESILIENCE OK");
+    await ctx2.close();
+    console.log("INJECTION IDEMPOTENCY + ONERROR RECOVERY OK");
   }
 
   console.log("TRACK SMOKE PASS (all checks verified in Chromium)");

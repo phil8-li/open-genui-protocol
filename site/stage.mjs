@@ -37,13 +37,14 @@ function stage(destination, files) {
     throw new Error('Choose an empty directory or a previous Pages stage')
   }
   const allowed = new Set([...landing, ...library, '.nojekyll'])
+  const retired = new Set(['entity.json'])
   const directories = new Set([...allowed].map(dirname))
   const previous = []
   function inspect(prefix) {
     for (const entry of readdirSync(join(destination, prefix), { withFileTypes: true })) {
       const name = prefix + entry.name
       if (entry.isDirectory() && directories.has(name)) inspect(`${name}/`)
-      else if (entry.isFile() && allowed.has(name)) previous.push(join(destination, name))
+      else if (entry.isFile() && (allowed.has(name) || retired.has(name))) previous.push(join(destination, name))
       else throw new Error(`Unexpected staging entry: ${name}`)
     }
   }

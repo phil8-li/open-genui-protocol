@@ -284,7 +284,7 @@ ${faq.map(([q, a]) => `        <div><dt>${h(q)}</dt><dd>${h(a)}</dd></div>`).joi
       <a href="./index.md">Markdown</a><a href="../setup.md">Setup</a><a href="${repo}">GitHub</a>
     </nav>
   </footer>
-  <script type="module" src="../track.js"></script>
+  <script type="module">const t=()=>import("../track.js").then(m=>m.initTracking?.()).catch(()=>{});document.readyState==="complete"?t():addEventListener("load",t,{once:true});</script>
 </body>
 </html>
 `
