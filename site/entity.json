@@ -9,13 +9,13 @@
   "image": "og.jpg",
   "imageAlt": "Open GenUI Protocol checkout with a live price and a keyed surface tree",
   "modified": {
-    "": "2026-12-23",
-    "compare/": "2026-12-23",
-    "index.md": "2026-12-23",
+    "": "2026-12-25",
+    "compare/": "2026-12-25",
+    "index.md": "2026-12-25",
     "compare/index.md": "2026-12-23",
     "setup.md": "2026-12-23",
     "llms.txt": "2026-12-23",
-    "llms-full.txt": "2026-12-24",
+    "llms-full.txt": "2026-12-25",
     "replay.html": "2026-12-22"
   },
   "commands": ["npm ci", "npm run typecheck", "npm test"],

@@ -38,7 +38,7 @@ console.log(view.act("yes").code) // already_done
 
 ### `createSurfaceSession(options?)`
 
-Returns a `ScopedSurfaceSession`: a `SurfaceSession` with `setScope`. The original interface still works for custom implementations. Keep the same `SurfaceView` object until close and return a new one on reopening, so React knows when to reset component state.
+Returns a `ScopedSurfaceSession`: a `SurfaceSession` with `setScope`. The original interface still works for custom implementations: a hand-made `SurfaceSession` must return the same `SurfaceView` object while a surface stays open (until `close`) and return a new one on reopening, so `./react` keeps component state during updates and resets it across openings.
 
 The factory throws `RangeError` for an invalid scope, a limit or a timeout that is not a number of 0 or more, and `TypeError` for a catalog without `text` and `group`.
 
@@ -76,7 +76,7 @@ The factory throws `RangeError` for an invalid scope, a limit or a timeout that 
 | Member of `SurfaceView` | Result |
 | --- | --- |
 | `id`, `size`, `info()` | The id, the number of nodes, and `SurfaceInfo` (revision, epoch, status, `waiting`, `missing`, error). |
-| `getNode(id)` | `ViewNode`: `type`, resolved `props`, and `degraded`, `input` or `action` where they apply. `action.message` belongs to what the node offers now, and [`action.last`](PROTOCOL.md#actions) is the answer to its last request. |
+| `getNode(id)` | `ViewNode`: `type`, resolved `props`, and `degraded`, `input` or `action` where they apply. `action.message` belongs to what the node offers now, and [`action.last`](PROTOCOL.md#actions) is the answer to its last request. Never render `InputView.conflict` verbatim when `secret` is `true`. |
 | `getChildIds(id)`, `getParentId(id)`, `getNextId(id)` | The structure. The root container has the id of the surface. |
 | `getData(pointer?)`, `snapshot()` | The data of the surface, and the whole surface as a `WireRoot` without user values. |
 | `inputs()` | What the user sees in each control, in document order. |

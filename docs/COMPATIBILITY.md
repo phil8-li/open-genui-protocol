@@ -6,10 +6,11 @@ What was tested, with which version, and what was not. "Not tested" means that n
 
 | Where | State | What ran |
 | --- | --- | --- |
-| Node.js 22.24.0, 24.24.0, 26.8.2 on macOS | Tested | Clean install, build, type check, the full test suite, the packed archive in empty folders with and without React, and the 74 tests of 0.1.0 with the new files |
-| Node.js 22, 24, 26 on Linux | Tested in CI | The jobs of [test.yml](../.github/workflows/test.yml), also with the Chrome of the runner. They passed for 0.2.0. |
+| Node.js 22 and 24 on Linux (0.3.0) | Tested | Build, type check, full test suite, packed archive with and without React, `examples/palette-scopes.mjs`, and site checks. Node.js 26 was not tested locally for 0.3.0 (covered in CI). |
+| Node.js 22.24.0, 24.24.0, 26.8.2 on macOS (0.2.0) | Tested | Clean install, build, type check, the full test suite, the packed archive in empty folders with and without React, and the 74 tests of 0.1.0 with the new files |
+| Node.js 22, 24, 26 on Linux | Tested in CI | The jobs of [test.yml](../.github/workflows/test.yml), also with the Chrome of the runner. |
 | Node.js below 22 | Not supported | `engines` asks for 22 |
-| Chromium 153, headless shell and full browser | Tested | 93 combinations of a control and an event, with and without `Element.moveBefore`; a composition through the debugging protocol; 5,000 random events against a fresh mount; keyboard order; 1,000 mounts |
+| Chromium 153 and Chrome 159, headless shell and full browser | Tested | 93 combinations of a control and an event, with and without `Element.moveBefore`; CDP IME composition; scope switching, focus recovery, and React remounting (Chrome 159 for 0.3.0); 5,000 random events against a fresh mount; keyboard order; 1,000 mounts |
 | WebKit of macOS 27.2 | Partly tested | Ten checks of `renderKeyed` during development, before the last fixes. Not `./dom`. |
 | Safari as an application, Firefox | Not tested | The unit tests use the event order of Firefox and WebKit for input methods, on a simulated DOM |
 | Phones, tablets, touch keyboards | Not tested | The example page was looked at in a window of 390 pixels. Which keypad a number field opens was not seen on a device. |
@@ -35,7 +36,7 @@ The files are ES2022 modules without a build step for the browser. They use `Obj
 
 ## Versions of the protocol
 
-| Producer sends | 0.1.0, any entry | 0.2.0, main entry | 0.2.0, `./surface` |
+| Producer sends | 0.1.0, any entry | 0.2.x–0.3.0, main entry | 0.2.x–0.3.0, `./surface` |
 | --- | --- | --- | --- |
 | Protocol 1 events | Reads them | Reads them | Reads them |
 | Protocol 1 events with `epoch` | Refuses them | Reads them | Reads them |
@@ -51,7 +52,7 @@ A producer cannot know the version of a consumer by itself. Send `session.hello(
 | Data | Written by | Read by |
 | --- | --- | --- |
 | `State` and `ReplayCheckpoint` as JSON | Any version | Any version. 0.1.0 ignores `epoch` and `retiredEpochs`. |
-| `SurfaceCheckpoint`, `version: 1` | `./surface` | `./surface`. 0.2.0 and 0.2.1 read each other's: 0.2.0 skips `last` of an action, and 0.2.1 works without it. A higher version gives `unsupported_checkpoint` and changes nothing. |
+| `SurfaceCheckpoint`, `version: 1` | `./surface` | `./surface`. Unscoped checkpoints from 0.2.0, 0.2.1 and 0.3.0 are mutually compatible: 0.2.0 skips `last` of an action, and newer versions work without it. In 0.3.0, scoped checkpoints add optional `scope` on each surface and action; restoring across different scopes (including scoped vs unscoped in either direction) returns `scope_mismatch`. Rolling back to 0.2.0 or 0.2.1 loads version 1 files and skips `scope`, so scope isolation is lost on rollback ([migration note](MIGRATION.md#switch-tasks-in-one-session)). A higher version gives `unsupported_checkpoint` and changes nothing. |
 | `Recording`, `version: 1` | `./inspect` | `./inspect`. Another version gives no events. |
 
 Old, new and old again was tested: 1,000 running surfaces with 2,542 fields, and 1,000 stored replay states of which 444 had lost an event. There was no difference in items, drafts or revision. [How to go back](MIGRATION.md#go-back)
