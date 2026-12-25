@@ -17,6 +17,7 @@ for (const entry of inspector.entries()) console.log(entry.kind, entry.outcome, 
 
 | What you see | Cause | What to do |
 | --- | --- | --- |
+| The form is empty after `setScope` | A switch closes the surface | Deliver a new `surface.started` with a fresh epoch or restore that task’s checkpoint. Read the new view, not the old one. |
 | The surface stays empty | No `surface.started` arrived, or it was refused. Or the root `requires` something that is missing. | Read the result of `receive`, then `session.surface(id)?.info()`. `missing` names the requirements. |
 | A button does nothing and `action.state` is `waiting` | The producer is not done | Send `surface.completed`, or set `liveAction: true` on the button. |
 | A button is off | It is disabled, the surface failed, `onAction` is absent, or `allowActions` does not have the name | `view.act(id)` returns the code. |
@@ -47,7 +48,7 @@ An event is applied whole or changes nothing. When the last column says "asks", 
 | `held` | `revision_gap` | It came early. It waits for the missing event or the start. | Nothing. After `gapTimeoutMs` the session asks. |
 | `stale` | `stale_revision` | Already known, or the action already has a result | Nothing |
 | `stale` | `retired_epoch` | An event of a run that ended | Nothing. For a new run, use a new epoch. |
-| `stale` | `missing_epoch` | The surface has an epoch, and this event has none | Send the epoch with each event. |
+| `stale` | `missing_epoch` | The event lacks the current epoch, or a scoped surface reopened without one | Send the epoch with each event. |
 | `stale` | `inactive_surface` | The host closed the surface | Send a start to open it again. |
 | `ignored` | `unsupported_event` | An unknown event type | Nothing. A producer sends changes as `surface.updated`. |
 | `ignored` | `unknown_action` | A result for an action that this session does not have | Check the action id. |
@@ -85,6 +86,7 @@ A refused `surface.started` of a new surface asks for nothing: send a corrected 
 | Code | What to do |
 | --- | --- |
 | `invalid_checkpoint` | Nothing was restored. Keep the bytes for a report, and ask the producer for a snapshot. |
+| `scope_mismatch` | The saved surfaces or actions belong to another task, or only one side has a scope. Check the owner in trusted storage. Do not choose the scope from the file. |
 | `unsupported_checkpoint` | A newer version wrote it. Keep the bytes and upgrade. |
 | `surface_exists` | Restore before you receive events, or close that surface. |
 

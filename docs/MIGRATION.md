@@ -221,6 +221,34 @@ Move one surface at a time. Both entries can run in one page.
 
 The elements differ: `./dom` has its own markup and its own `data-` attributes, so check your styles and tests.
 
+## Switch tasks in one session
+
+No change is needed for a single unscoped task. Separate sessions isolate live values and actions, but cannot on their own distinguish identical action ids or reject another task's checkpoint. Give each its own `scope`. To reuse a mount, switch one surface instead:
+
+```js
+import { createSurfaceSession } from "@phil8-li/open-genui-protocol/surface"
+
+const session = createSurfaceSession()
+const start = (epoch) => session.receive({ v: 2, type: "surface.started", data: {
+  surfaceId: "trip", epoch, revision: 0, root: { children: [{ id: "city", type: "field", label: "City" }] }
+} })
+session.setScope("trip", "trip-1")
+start("a")
+session.surface("trip").setInput("city", "Kyoto")
+const first = session.checkpoint()
+
+// Stop the first stream before accepting events from the second.
+session.setScope("trip", "trip-2")
+start("b")
+console.log(session.restore(first).code) // scope_mismatch
+session.setScope("trip", "trip-1")
+if (session.restore(first).ok) console.log(session.surface("trip").getNode("city").input.value) // Kyoto
+```
+
+`checkpoint()` includes all surfaces. To resume only one, keep its entry in `surfaces` and its records in `actions` (by `surfaceId`). `close(id)` clears live state but keeps the binding. Use a fresh epoch on reopening. An old `SurfaceSession` type annotation still works; use the inferred return type or `ScopedSurfaceSession` to call `setScope`. Handle `scope_mismatch` in exhaustive `RestoreResult` checks.
+
+Old unscoped files restore into unscoped sessions. To migrate, first verify the owner outside the file. Set `scope` on **both** the stored surfaces and their actions in trusted storage. Old ids remain unscoped, so settle outstanding requests with the service before accepting new presses. **Rollback to 0.2.x loses scope checks**: it reads version 1 but ignores the optional scope. Keep files separated by owner, or do not load them there.
+
 ## Go back
 
 Pin the commit that you had before. The package writes nothing by itself, so there is no data to convert. Check these first:

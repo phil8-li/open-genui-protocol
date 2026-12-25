@@ -59,6 +59,7 @@ Each one has a test. A change that breaks one is a defect, also when all other t
 10. Every buffer has a bound. When it is full the result says so, and what was accepted stays.
 11. A trace has ids, codes, revisions and counts. It never has a property, a user value or an argument.
 12. Two surfaces share no state.
+13. Only the host chooses scope. A switch ends the previous surface; no value, held event or action record carries into the next task.
 
 ## Two trees, two contracts
 
@@ -76,6 +77,8 @@ In a `./tree` batch, each touched parent gets one child list that the batch may 
 | The revision is the only barrier | A "resync" mode that drops events | It throws away valid events |
 | An optional `epoch` names a run | A stricter comparison of revisions | A restart at revision 0 is legal |
 | User values belong to the session | Values in the control | A control can go away and come back |
+| Close the surface on a host scope switch | Clear only the input map | The old tree, requests and held events could still affect the next task |
+| Host scope in the action id and checkpoint | Separate sessions alone | Sessions isolate live state but can still generate identical ids and restore each other’s files |
 | An action id is made from the content | A random id | It has to be the same after a reload |
 | The last answer of a node is part of its view, in `action.last` | The answer in `action.message` of the new offer | A host must be able to tell an answer to this offer from one to an earlier offer |
 | A plain JSON catalog with a small checker | A schema library | Size, a dependency, and use from other languages |

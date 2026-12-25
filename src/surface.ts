@@ -8,8 +8,8 @@ import { isBinding, LiveTree, type Commit, type Entry, type StoreRules } from ".
 import { cut, detach, equal, fail, Fault, isRecord, isTag, isWhole, jsonDepth, lookup, MAX_EVENT_BYTES, MAX_MESSAGE, readEvent, seal, textBytes, unsupportedOp, type Reading } from "./protocol.ts"
 import type {
   ActCode, ActionOutcome, ActionRecord, ActionRequest, ActionView, ActResult, InputProblem, InputValue, InputView, Json, ProtocolEvent, ReceiveResult,
-  RestoreResult, SnapshotRequest, SurfaceChange, SurfaceCheckpoint, SurfaceClock, SurfaceCode, SurfaceHello, SurfaceInfo, SurfaceLimits, SurfaceMeta, SurfaceOp,
-  SurfaceSession, SurfaceSessionOptions, SurfaceStatus, SurfaceView, TraceEntry, ViewNode, WireRoot,
+  RestoreResult, ScopedSurfaceSession, SnapshotRequest, SurfaceChange, SurfaceCheckpoint, SurfaceClock, SurfaceCode, SurfaceHello, SurfaceInfo, SurfaceLimits, SurfaceMeta, SurfaceOp,
+  SurfaceSessionOptions, SurfaceStatus, SurfaceView, TraceEntry, ViewNode, WireRoot,
 } from "./surface-types.ts"
 
 export { commonProps, coreCatalog } from "./catalog.ts"
@@ -41,6 +41,7 @@ type Owned = {
 
 type Surface = {
   readonly id: string
+  readonly scope: string | undefined
   readonly tree: LiveTree
   readonly inputs: Map<string, Owned>
   /** Tables whose view shows a selected row. When rows come, go or change, the row can be gone or unusable. */
@@ -107,8 +108,8 @@ function readLimits(partial: Partial<SurfaceLimits> | undefined): SurfaceLimits 
   return Object.freeze(limits)
 }
 
-export function createSurfaceSession(options: SurfaceSessionOptions = {}): SurfaceSession {
-  const { onAction, onSnapshotNeeded, onTrace, clock = systemClock, gapTimeoutMs = 1000, actionTimeoutMs = 60_000, resend = "never" } = options
+export function createSurfaceSession(options: SurfaceSessionOptions = {}): ScopedSurfaceSession {
+  const { onAction, onSnapshotNeeded, onTrace, clock = systemClock, gapTimeoutMs = 1000, actionTimeoutMs = 60_000, resend = "never", scope: defaultScope } = options
   const catalog = options.catalog ?? coreCatalog, components = readCatalog(catalog), limits = readLimits(options.limits)
   for (const [name, ms] of [["gapTimeoutMs", gapTimeoutMs], ["actionTimeoutMs", actionTimeoutMs]] as const) {
     if (typeof ms !== "number" || !(ms >= 0)) throw new RangeError(`${name} must be a number of 0 or more`)
@@ -126,6 +127,10 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
   const slots = new Map<string, Slot>(), ledger = new Ledger(limits.maxActions)
   /** Surfaces that the host closed, with their epochs. Late events must not open them again. */
   const closed = new Map<string, readonly string[]>()
+  /** Only the host can change these bindings. Capture the default once, too. */
+  const scopes = new Map<string, string>(), scopeOf = (id: string): string | undefined => scopes.get(id) ?? defaultScope
+  const checkScope = (scope: string | undefined): void => { if (scope !== undefined && !isTag(scope)) throw new RangeError("A scope needs 1 to 128 letters, digits or . _ : @ / + -") }
+  checkScope(defaultScope)
   let listeners: readonly ((change: SurfaceChange) => void)[] = NONE
   let disposed = false, open = 0, heldBytes = 0, ids: readonly string[] | undefined, salt: string | undefined
 
@@ -237,7 +242,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
     })
     // An id made from a password could be guessed back, so it needs a secret of this session.
     const salted = secret && !wanted.repeat && wanted.key === undefined, extra = wanted.repeat ? randomBits() : salted ? salt ??= randomBits() : undefined
-    return { id: actionId(s.id, s.epoch, entry.id, wanted, args, extra, salted), args, missing, problems, sent, secret, blank }
+    return { id: actionId(s.id, s.epoch, entry.id, wanted, args, extra, salted, s.scope), args, missing, problems, sent, secret, blank }
   }
 
   /** The ledger entry of what the node offers now. A new offer with the same node id has none. */
@@ -429,7 +434,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
     if (old) return run(old, prepared)
     const room = ledger.makeRoom()
     if (!room) return refuse(s, nodeId, "max_actions", `${limits.maxActions} actions have no result yet. Settle one with settleAction.`)
-    const record: ActionRecord = Object.freeze({ id: prepared.id, surfaceId: s.id, epoch: s.epoch, nodeId, name: wanted.name, args: prepared.args,
+    const record: ActionRecord = Object.freeze({ id: prepared.id, surfaceId: s.id, ...(s.scope === undefined ? {} : { scope: s.scope }), epoch: s.epoch, nodeId, name: wanted.name, args: prepared.args,
       revision: s.revision, attempt: 0, status: "pending", createdAt: clock.now() })
     const item: LedgerEntry = { record, secret: prepared.secret, opaque: false }
     ledger.add(item)
@@ -459,7 +464,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
     later(() => {
       // A listener can close the surface or settle the action.
       if (ledger.get(id) !== item || item.record.status !== "pending" || item.record.attempt !== attempt) return
-      const request: ActionRequest = Object.freeze({ id, surfaceId: record.surfaceId, epoch: record.epoch, nodeId: record.nodeId, name: record.name, args, revision: record.revision, attempt })
+      const request: ActionRequest = Object.freeze({ id, surfaceId: record.surfaceId, ...(record.scope === undefined ? {} : { scope: record.scope }), epoch: record.epoch, nodeId: record.nodeId, name: record.name, args, revision: record.revision, attempt })
       const finished = (value: unknown) => {
         // What the service did stays done, whichever attempt brings the news. A refusal or an error of an earlier attempt says nothing about the one after it.
         if (ledger.get(id) === item && (item.record.attempt === attempt || readOutcome(value)?.status === "succeeded")) settle(item, value)
@@ -699,6 +704,8 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
     const s = slot?.surface
     if (!s) {
       if (epoch !== null && closed.get(id)?.includes(epoch)) return stale("retired_epoch", `The surface was closed in the run "${epoch}". Start a new run with a new epoch.`)
+      // The scope of a late start without an epoch is not known.
+      if (epoch === null && closed.has(id) && scopeOf(id) !== undefined) return stale("missing_epoch", "The surface was closed, and it has a scope. Send a new epoch with the start.")
       if (open >= limits.maxSurfaces) return at("max_surfaces", `${limits.maxSurfaces} surfaces are open. Close one first.`)
     } else if (epoch === null && s.epoch !== null) return stale("missing_epoch", `The start has no epoch, but the surface runs with epoch "${s.epoch}". Send the epoch with each event.`)
     else if (epoch !== null && s.retired.includes(epoch)) return stale("retired_epoch", `The run "${epoch}" ended. Send events of the current run.`)
@@ -801,17 +808,27 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
 
   // ---------------------------------------------------------------- surfaces
 
+  function setScope(id: string, scope?: string): boolean {
+    checkScope(scope)
+    if (!isNodeId(id)) throw new RangeError("setScope needs the id of a surface")
+    if (disposed || (scope ?? defaultScope) === scopeOf(id)) return false
+    if (scope === undefined) scopes.delete(id)
+    else scopes.set(id, scope)
+    close(id)
+    return true
+  }
+
   const createSlot = (id: string): Slot => ({ id, surface: undefined, held: new Map(), waiting: "no", broken: false, place: undefined, asked: undefined, cancelTimer: undefined })
 
   function createSurface(slot: Slot): Surface {
-    const { id } = slot, tree = new LiveTree(id, limits, rules)
+    const { id } = slot, tree = new LiveTree(id, limits, rules), scope = scopeOf(id)
     const s: Surface = {
-      id, tree, slot, inputs: new Map(), pickers: new Set(), epoch: null, revision: 0, status: "streaming", error: undefined, requires: undefined, missing: NONE, fallback: undefined,
+      id, scope, tree, slot, inputs: new Map(), pickers: new Set(), epoch: null, revision: 0, status: "streaming", error: undefined, requires: undefined, missing: NONE, fallback: undefined,
       retired: [], info: undefined, wire: undefined, closed: false,
       view: Object.freeze<SurfaceView>({
         id,
         get size() { return tree.size },
-        info: () => s.info ??= Object.freeze({ id, epoch: s.epoch, revision: s.revision, status: s.status, ...(s.error ? { error: s.error } : {}),
+        info: () => s.info ??= Object.freeze({ id, ...(scope === undefined ? {} : { scope }), epoch: s.epoch, revision: s.revision, status: s.status, ...(s.error ? { error: s.error } : {}),
           waiting: slot.waiting, missing: s.missing, ...(s.fallback === undefined ? {} : { fallback: s.fallback }) }),
         getNode(nodeId) {
           const entry = tree.get(nodeId)
@@ -861,18 +878,25 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
 
   function close(id: string): boolean {
     const slot = slots.get(id), s = slot?.surface
-    if (!slot) return false
-    slots.delete(id)
-    slot.cancelTimer?.()
-    dropHeld(slot, () => true)
-    if (!s) return false
+    if (slot) {
+      slots.delete(id)
+      slot.cancelTimer?.()
+      dropHeld(slot, () => true)
+    }
+    // A restore can bring actions without a surface. Remove them all before abort listeners can open another run.
+    const ending = [...ledger.all()].filter((item) => item.record.surfaceId === id)
+    for (const item of ending) ledger.delete(item, false)
+    const abort = () => { for (const item of ending) item.controller?.abort() }
+    if (!s) { abort(); return false }
     open--
     ids = undefined
     s.closed = true
-    for (const item of [...ledger.all()]) if (item.record.surfaceId === id) ledger.delete(item)
     closed.set(id, (s.epoch === null ? s.retired : [...s.retired, s.epoch]).slice(-MAX_RETIRED))
     if (closed.size > MAX_CLOSED) closed.delete(closed.keys().next().value!)
-    deliver(Object.freeze({ ...changed(s, "closed", NONE, true), removed: Object.freeze(Array.from(s.tree.entries(), (entry) => entry.id)) }))
+    together(() => {
+      deliver(Object.freeze({ ...changed(s, "closed", NONE, true), removed: Object.freeze(Array.from(s.tree.entries(), (entry) => entry.id)) }))
+      abort()
+    })
     return true
   }
 
@@ -882,7 +906,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
     const surfaces: SurfaceCheckpoint["surfaces"][number][] = []
     for (const { surface: s } of slots.values()) if (s) {
       const values = inputs ? [...s.inputs.values()].filter(({ secret }) => !secret) : []
-      surfaces.push({ id: s.id, epoch: s.epoch, revision: s.revision, status: s.status, ...(s.error ? { error: s.error } : {}), root: snapshot(s), retired: [...s.retired],
+      surfaces.push({ id: s.id, ...(s.scope === undefined ? {} : { scope: s.scope }), epoch: s.epoch, revision: s.revision, status: s.status, ...(s.error ? { error: s.error } : {}), root: snapshot(s), retired: [...s.retired],
         inputs: values.map(({ nodeId, owns, value, accepted, conflict, server, number }) => {
           const here = components.get(s.tree.get(nodeId)?.type ?? "")?.definition.owns === owns
           return { nodeId, owns, value, ...(accepted ? { accepted } : {}), ...(conflict ? { conflict } : {}),
@@ -906,11 +930,16 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
       if (value.version !== 1) return refused("unsupported_checkpoint", `This version reads checkpoint version 1, not ${value.version}. Keep the stored checkpoint and use a newer version of the package.`)
       if (!Array.isArray(value.surfaces) || !Array.isArray(value.actions)) return refused("invalid_checkpoint", "The checkpoint has no surfaces or no actions.")
       seal(value, 2 * wireLimits.maxDepth + 32)
-      for (const saved of value.surfaces) made.push(readSurface(saved))
+      const surfaces = value.surfaces
+      for (const saved of surfaces) made.push(readSurface(saved))
+      for (const saved of value.actions) actions.push(readAction(saved))
+      if (new Set(made.map(({ id }) => id)).size < made.length) return refused("invalid_checkpoint", "The checkpoint has one surface twice.")
+      // The file sets no scope, it only has to come from the present one.
+      if (made.some((s, i) => s.scope !== surfaces[i].scope) || actions.some(({ record }) => record.scope !== scopeOf(record.surfaceId))) {
+        return refused("scope_mismatch", "The checkpoint is from another scope. Check its owner before restoring it.")
+      }
       for (const { id } of made) if (slots.get(id)?.surface) return refused("surface_exists", `Surface "${id}" is open. Close it before the restore.`)
       if (open + made.length > limits.maxSurfaces) return refused("invalid_checkpoint", `The checkpoint opens more than ${limits.maxSurfaces} surfaces.`)
-      if (new Set(made.map(({ id }) => id)).size < made.length) return refused("invalid_checkpoint", "The checkpoint has one surface twice.")
-      for (const saved of value.actions) actions.push(readAction(saved))
     } catch (error) {
       // Only a proxy of the caller can throw something else.
       return refused("invalid_checkpoint", `The checkpoint cannot be used: ${error instanceof Fault ? error.message : "It cannot be read as plain JSON."}`)
@@ -944,6 +973,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
     if (!isRecord(saved) || !isNodeId(saved.id)) return bad("id")
     const { id, epoch, revision, status, error, root, retired, inputs } = saved
     if (epoch !== null && !isNodeId(epoch)) bad("epoch")
+    if (saved.scope !== undefined && !isTag(saved.scope)) bad("scope")
     // The same checks as for an event: a stored file is input like any other.
     const read = readEvent({ v: 2, type: "surface.started", data: { surfaceId: id, revision, root } }, { ...wireLimits, maxBytes: Number.MAX_SAFE_INTEGER, maxDepth: 2 * wireLimits.maxDepth })
     if (!read.ok) return fail(read.code, read.message)
@@ -955,7 +985,11 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
     const s = createSurface(slots.get(id) ?? createSlot(id))
     s.tree.reset(data.root.children, data.root.data, read.longest)
     readRoot(s, data.root)
-    Object.assign(s, { epoch, revision: data.revision, status, retired: retired.slice(-MAX_RETIRED) })
+    // Restore the saved run, not permission to restart the runs closed since the file was saved.
+    const past = new Set<string>(retired)
+    for (const run of closed.get(id) ?? []) { past.delete(run); past.add(run) }
+    if (typeof epoch === "string") past.delete(epoch)
+    Object.assign(s, { epoch, revision: data.revision, status, retired: [...past].slice(-MAX_RETIRED) })
     if (isRecord(error)) s.error = Object.freeze({ code: error.code as string, message: error.message as string })
     const isValue = (value: unknown, max = limits.maxTextLength): value is InputValue => typeof value === "boolean" || (typeof value === "string" && value.length <= max)
     // The producer's value can come from the data, which has its own limit.
@@ -974,14 +1008,14 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
 
   const isMessage = (value: unknown): value is string => typeof value === "string" && value.length <= MAX_MESSAGE
   function readAction(saved: unknown): LedgerEntry & { last: boolean } {
-    const good = isRecord(saved) && isNodeId(saved.id) && isNodeId(saved.surfaceId) && (saved.epoch === null || isNodeId(saved.epoch)) && isNodeId(saved.nodeId) &&
+    const good = isRecord(saved) && isNodeId(saved.id) && isNodeId(saved.surfaceId) && (saved.scope === undefined || isTag(saved.scope)) && (saved.epoch === null || isNodeId(saved.epoch)) && isNodeId(saved.nodeId) &&
       typeof saved.name === "string" && (saved.args === null || isRecord(saved.args)) && isWhole(saved.revision) && isWhole(saved.attempt) && saved.attempt > 0 &&
       typeof saved.createdAt === "number" && (saved.message === undefined || isMessage(saved.message)) && (saved.last === undefined || typeof saved.last === "boolean") &&
       (saved.status === "pending" || saved.status === "unknown" || !!readOutcome(saved))
     if (!good) return fail("invalid_event", "The checkpoint has a bad action.")
-    const { id, surfaceId, epoch, nodeId, name, args, revision, attempt, status, message, createdAt } = saved as unknown as ActionRecord
+    const { id, surfaceId, epoch, nodeId, name, args, revision, attempt, status, message, createdAt, scope } = saved as unknown as ActionRecord
     // Nobody waits for the answer any more, so nobody knows how it ended.
-    return { record: Object.freeze({ id, surfaceId, epoch, nodeId, name, args, revision, attempt, status: status === "pending" ? "unknown" : status, ...(message ? { message } : {}), createdAt }),
+    return { record: Object.freeze({ id, surfaceId, ...(scope === undefined ? {} : { scope }), epoch, nodeId, name, args, revision, attempt, status: status === "pending" ? "unknown" : status, ...(message ? { message } : {}), createdAt }),
       secret: args === null, opaque: args === null,
       // Version 0.2.0 did not write which answer a node shows. Then its newest request decides. What this session knows about the node is newer than the file.
       last: saved.last !== false && !ledger.has(placeOf(surfaceId, epoch, nodeId)) }
@@ -1007,6 +1041,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
     retryAction,
     checkpoint,
     restore,
+    setScope,
     hello: (): SurfaceHello => Object.freeze({ protocol: Object.freeze({ min: 1, max: 2 }), catalog: `${catalog.id}@${catalog.version}`, components: Object.freeze([...components.names]), limits }),
     close,
     dispose() {
@@ -1020,6 +1055,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Surfa
       for (const item of [...ledger.all()]) ledger.delete(item)
       slots.clear()
       closed.clear()
+      scopes.clear()
       ids = undefined
       open = heldBytes = 0
     },

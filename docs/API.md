@@ -38,19 +38,24 @@ console.log(view.act("yes").code) // already_done
 
 ### `createSurfaceSession(options?)`
 
-Returns a `SurfaceSession`. It throws `RangeError` for a limit or a timeout that is not a number of 0 or more, and `TypeError` for a catalog without `text` and `group`.
+Returns a `ScopedSurfaceSession`: a `SurfaceSession` with `setScope`. The original interface still works for custom implementations. Keep the same `SurfaceView` object until close and return a new one on reopening, so React knows when to reset component state.
+
+The factory throws `RangeError` for an invalid scope, a limit or a timeout that is not a number of 0 or more, and `TypeError` for a catalog without `text` and `group`.
 
 | Option of `SurfaceSessionOptions` | Default | Meaning |
 | --- | --- | --- |
 | `onAction(request, { signal })` | none | Runs the real action. Return an `ActionOutcome`, a promise of one, or nothing when the result comes later. Without it no action can run. |
 | `allowActions` | every name | Action names that may reach `onAction`. |
 | `resend` | `"never"` | `"same-id"`: a click may send an action with an unknown result again. Use it only when the service removes duplicates by id. |
+| `scope` | none | Host task or object id for every surface: 1–128 ASCII letters, digits or `. _ : @ / + -`. Appears on `SurfaceInfo`, `ActionRequest`, `ActionRecord` and stored surfaces and actions only when set. |
 | `onSnapshotNeeded(request)` | none | An event is missing. Ask the producer for a `surface.started`. |
 | `onTrace(entry)` | none | One `TraceEntry` for each decision, without content. |
 | `catalog` | `coreCatalog` | Components that this consumer knows. |
 | `limits` | `DEFAULT_LIMITS` | Any subset of `SurfaceLimits`. |
 | `gapTimeoutMs`, `actionTimeoutMs` | 1,000, 60,000 | Time before a snapshot request, and before a pending action becomes `unknown`. |
 | `clock` | system time | A `SurfaceClock` with `now()` and `schedule(run, ms)`, for tests. |
+
+`session.setScope(surfaceId, scope?)` binds one id even before its first start. Omit `scope` to return to the session default. A change closes the surface and returns `true`; an unchanged scope or a disposed session returns `false`. An invalid id or scope throws `RangeError` before anything changes. The binding survives `close`. See [switching tasks](MIGRATION.md#switch-tasks-in-one-session).
 
 | Member of `SurfaceSession` | Result |
 | --- | --- |
@@ -112,7 +117,7 @@ console.log(session.surface("review").getNode("map")) // type "text", degraded: 
 | --- | --- |
 | On the wire | `ProtocolEvent`, `SurfaceOp`, `WireNode`, `WireRoot`, `SurfaceMeta`, `SurfaceHello`, `Json`, `JsonObject` |
 | Catalog and limits | `Catalog`, `ComponentDefinition`, `PropRule`, `SurfaceLimits` |
-| Session | `SurfaceSession`, `SurfaceSessionOptions`, `SurfaceClock`, `ReceiveResult`, `ReadResult`, `SurfaceCode`, `SnapshotRequest`, `SurfaceChange`, `TraceEntry` |
+| Session | `SurfaceSession`, `ScopedSurfaceSession`, `SurfaceSessionOptions`, `SurfaceClock`, `ReceiveResult`, `ReadResult`, `SurfaceCode`, `SnapshotRequest`, `SurfaceChange`, `TraceEntry` |
 | View | `SurfaceView`, `SurfaceInfo`, `SurfaceStatus`, `ViewNode`, `InputView`, `InputValue`, `InputProblem`, `ActionView` |
 | Actions | `ActionRequest`, `ActionOutcome`, `ActionRecord`, `ActResult`, `ActCode` |
 | Storage | `SurfaceCheckpoint`, `RestoreResult` |

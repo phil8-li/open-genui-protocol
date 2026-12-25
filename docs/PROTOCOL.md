@@ -186,6 +186,15 @@ Its `input` has `secret: true`, also after the producer changed the `kind`. Neve
 `input.problem` is one of `required`, `too_long`, `bad_number`, `too_small`, `too_large`, `bad_format`, `not_an_option`. The last one means that the value is no option of the field, no row of the table, or no point of the chart, for example because the chosen row is gone. A row counts when it is a child of the table and is shown as a `row` that is not degraded. The table is reported as changed when its chosen row stops to count, or counts again.
 An action whose arguments name a control with a problem is refused with `invalid_input`. These checks help the user. The service must check again.
 
+## Scope and retention
+
+A surface id names a place on screen. The host's `scope` names the task in that place. The producer's `epoch` names one run within the task. Changing the run alone does **not** clear the form.
+
+- Use `createSurfaceSession({ scope: "trip-1" })` for a single task. In a shared session, call `session.setScope(id, "trip-2")` before delivering the next task's events. No event field, including `meta.task`, can change the binding.
+- A switch closes just that surface. The mount stays, the old view refuses writes, held events and user values go, pending handlers receive an abort signal, and all action records for that id are removed. Late promises cannot settle the new request. Aborting does not undo a service call.
+- Start again with a fresh epoch. After closing a scoped surface, a start without one is stale (`missing_epoch`). Ended epochs stay retired across a switch or restore, except the specific run recovered by restore. The limits below apply.
+- Stop the old stream before switching. An unseen epoch has no known owner. A wire snapshot contains producer content, **not** proof of ownership: only deliver it on the right stream.
+
 ## Actions
 
 `view.act(nodeId)` resolves the arguments, checks the controls that they name, records the request as `pending`, and then calls `onAction`. Nothing else calls `onAction`:
@@ -208,7 +217,7 @@ not an event, not a restore, not a new subscriber.
   `message` of its own, but `last` still says why. The node is in `updated` when `last` changes. `last` ends when the node sends a new request, when a new epoch starts, and when the node is removed (not when one event removes it and inserts it again).
   An answer that arrives while the node is away waits for its return. An answer that arrives after a newer press is shown too, because it is news: compare `last.id` with the ids in `session.actions()`.
 - `retryAction(id)` sends a failed, rejected or unknown action again with its first arguments. The `signal` of the earlier attempt aborts then, and also on `close` and `dispose`.
-- The id is made from the surface, epoch, node, name and arguments, or from `action.key` instead of the arguments. The same intent has the same id after a double click, a reconnect, a reload and even a lost ledger.
+- The id is made from the surface, epoch, node, name and arguments, or from `action.key` instead of the arguments. When present, the host scope is also part of the id, even with a key and no epoch. Without a scope the id is unchanged. The same intent has the same id after a double click, a reconnect, a reload and even a lost ledger.
   Another argument is another intent. A key with other arguments gives `key_conflict`.
 - `repeat: true` lets a button send the same intent more than once. A control that sends its `action` on change repeats by default. Each press is a new request with a new id, also while an earlier one is `pending` or `unknown`.
   There is one exception: when the last request `failed`, the same arguments go out again under its id with `attempt + 1`, because the service can have done it and its answer got lost. Other arguments, and a press after `rejected`, get a new id.
@@ -238,6 +247,7 @@ Each action has `last`, which says whether its node still shows that answer. A c
 A restore can also bring actions of a surface that is open already. It is told in a change with the cause `action`, and an answer from the file never replaces what the session knows about the node. Version 0.2.0 reads the checkpoints of later 0.2 versions and skips `last`.
 Held events are not part of it: after a reconnect the producer sends them again, or a snapshot. `checkpoint({ inputs: false })` leaves out all user values and arguments.
 
+- Version 1 stores an optional `scope` per surface and per action. After validating the file, `restore` compares each with the host binding for that surface id, including the absence of a scope. A single difference returns `scope_mismatch`, even for an open surface. No file can select its own scope. This check cannot detect a forged file: protect storage and verify ownership.
 - Save the checkpoint inside `onAction` before you send. The record is already `pending`, so a crash cannot make a second request with a new id.
 - A checkpoint with a larger `version` gives `unsupported_checkpoint` and changes nothing. Keep the stored bytes.
 
