@@ -12,7 +12,7 @@ const base = '/open-genui-protocol/'
 const mime = {
   '.html': 'text/html', '.css': 'text/css', '.mjs': 'text/javascript', '.js': 'text/javascript',
   '.md': 'text/markdown', '.txt': 'text/plain', '.json': 'application/json', '.xml': 'application/xml',
-  '.svg': 'image/svg+xml', '.jpg': 'image/jpeg', '.woff2': 'font/woff2', '.vtt': 'text/vtt', '.wav': 'audio/wav',
+  '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.jpg': 'image/jpeg', '.woff2': 'font/woff2', '.vtt': 'text/vtt', '.wav': 'audio/wav',
 }
 // Requests only select from the in-memory Pages artifact, never filesystem paths.
 const files = publication(values)

@@ -5,10 +5,10 @@ import { parseArgs } from 'node:util'
 
 const root = dirname(import.meta.dirname)
 const landing = [
-  'index.html', 'styles.css', 'app.js', 'studio.js', 'shader.js', 'family-shader.js', 'favicon.svg',
+  'index.html', 'styles.css', 'app.js', 'studio.js', 'shader.js', 'family-shader.js', 'track.js', 'favicon.ico', 'favicon.svg',
   'fonts/InstrumentSans-latin.woff2', 'fonts/InterVariable-latin.woff2',
   'fonts/LICENSE-OFL.txt', 'fonts/LICENSE-Inter.txt', 'og.jpg',
-  'entity.json', 'index.md', 'setup.md', 'llms.txt', 'compare/index.md', 'compare/index.html',
+  'index.md', 'setup.md', 'llms.txt', 'llms-full.txt', 'compare/index.md', 'compare/index.html',
   'compare/compare.css', 'robots.txt', 'sitemap.xml',
 ]
 const library = [
@@ -37,13 +37,14 @@ function stage(destination, files) {
     throw new Error('Choose an empty directory or a previous Pages stage')
   }
   const allowed = new Set([...landing, ...library, '.nojekyll'])
+  const retired = new Set(['entity.json'])
   const directories = new Set([...allowed].map(dirname))
   const previous = []
   function inspect(prefix) {
     for (const entry of readdirSync(join(destination, prefix), { withFileTypes: true })) {
       const name = prefix + entry.name
       if (entry.isDirectory() && directories.has(name)) inspect(`${name}/`)
-      else if (entry.isFile() && allowed.has(name)) previous.push(join(destination, name))
+      else if (entry.isFile() && (allowed.has(name) || retired.has(name))) previous.push(join(destination, name))
       else throw new Error(`Unexpected staging entry: ${name}`)
     }
   }

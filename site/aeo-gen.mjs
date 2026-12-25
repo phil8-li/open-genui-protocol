@@ -160,6 +160,7 @@ ${pkg.license} license. TypeScript source, ESM exports and no runtime dependenci
 - [Setup and verification](${url}setup.md): Run the local fixtures first.
 - [Overview](${url}index.md): Event lifecycle, entry points and host responsibilities.
 - [Compare rendering approaches and read the FAQ](${url}compare/index.md): Keyed fields, redraws, components, text and nested trees.
+- [Complete single-file documentation](${url}llms-full.txt): Combined overview, setup runbook, comparison matrix and FAQ.
 - [Interactive checkout](${url}#demo): Change the price of Studio headphones while editing a promo code.
 
 ## Source
@@ -230,6 +231,7 @@ const compareHtml = `<!doctype html>
   <meta name="twitter:description" content="${h(c.description)}">
   <meta name="twitter:image" content="${image}">
   <meta name="twitter:image:alt" content="${h(e.imageAlt)}">
+  <link rel="icon" href="../favicon.ico" sizes="any">
   <link rel="icon" href="../favicon.svg" type="image/svg+xml">
   <link rel="preload" href="../fonts/InterVariable-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../fonts/InstrumentSans-latin.woff2" as="font" type="font/woff2" crossorigin>
@@ -282,8 +284,31 @@ ${faq.map(([q, a]) => `        <div><dt>${h(q)}</dt><dd>${h(a)}</dd></div>`).joi
       <a href="./index.md">Markdown</a><a href="../setup.md">Setup</a><a href="${repo}">GitHub</a>
     </nav>
   </footer>
+  <script type="module">const t=()=>import("../track.js").then(m=>m.initTracking?.()).catch(()=>{});document.readyState==="complete"?t():addEventListener("load",t,{once:true});</script>
 </body>
 </html>
+`
+
+const llmsFull = `# ${name} — Complete Documentation
+
+> Canonical single-file documentation combining Overview (\`index.md\`), Setup Runbook (\`setup.md\`), and Comparison & FAQ (\`compare/index.md\`).
+
+- Site: ${url}
+- Repository: ${repo}
+- Package: \`${pkg.name}\` (v${pkg.version}, ${pkg.license})
+- Index: ${url}llms.txt
+
+---
+
+${overview.trim()}
+
+---
+
+${runbook.trim()}
+
+---
+
+${comparison.trim()}
 `
 
 const robots = bots.map(bot => `User-agent: ${bot}\nAllow: /\n`).join('\n') + `\nSitemap: ${url}sitemap.xml\n`
@@ -296,7 +321,7 @@ ${Object.entries(e.modified).map(([file, date]) => `  <url><loc>${h(url + file)}
 export function outputs() {
   return new Map([
     ['index.html', homepage()], ['index.md', overview], ['setup.md', runbook], ['llms.txt', index],
-    ['compare/index.md', comparison], ['compare/index.html', compareHtml],
+    ['llms-full.txt', llmsFull], ['compare/index.md', comparison], ['compare/index.html', compareHtml],
     ['robots.txt', robots], ['sitemap.xml', sitemap],
   ])
 }
