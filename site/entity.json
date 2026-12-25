@@ -1,6 +1,17 @@
 {
   "name": "Open GenUI Protocol",
-  "author": { "name": "Haoyang (Phil) Li", "handle": "phil8-li" },
+  "version": "0.2.1",
+  "pinnedCommit": "71496826cf36f8ee8c5c6a973cb23ee138bfd7b1",
+  "author": {
+    "name": "Phil Li",
+    "alternateName": "Haoyang Li",
+    "handle": "phil8-li",
+    "url": "https://www.haoyangli.com",
+    "sameAs": [
+      "https://github.com/phil8-li",
+      "https://www.linkedin.com/in/haoyang-li/"
+    ]
+  },
   "url": "https://phil8-li.github.io/open-genui-protocol/",
   "repository": "https://github.com/phil8-li/open-genui-protocol",
   "title": "Open GenUI Protocol — Keyed UI for streaming JSON",
@@ -9,14 +20,14 @@
   "image": "og.jpg",
   "imageAlt": "Open GenUI Protocol checkout with a live price and a keyed surface tree",
   "modified": {
-    "": "2026-12-23",
-    "compare/": "2026-12-23",
-    "index.md": "2026-12-23",
-    "compare/index.md": "2026-12-23",
-    "setup.md": "2026-12-23",
-    "llms.txt": "2026-12-23",
-    "llms-full.txt": "2026-12-24",
-    "replay.html": "2026-12-22"
+    "": "2026-12-25",
+    "compare/": "2026-12-25",
+    "index.md": "2026-12-25",
+    "compare/index.md": "2026-12-25",
+    "setup.md": "2026-12-25",
+    "llms.txt": "2026-12-25",
+    "llms-full.txt": "2026-12-25",
+    "replay.html": "2026-12-25"
   },
   "commands": ["npm ci", "npm run typecheck", "npm test"],
   "limits": "By default, an event of a flat surface can contain up to 512 KiB of JSON, an update can carry 1 to 256 patches, and the surface can hold up to 128 items. A nested surface can take events up to 4 MiB and hold up to 10,000 nodes.",
@@ -50,6 +61,8 @@
     ["Does replay reconnect the stream?", "No. The host reconnects and supplies the missing events. A session puts late events in order and asks for a snapshot when one stays away. With replay, pass the last accepted state as initialState."],
     ["Can a completed stream place an order?", "No. Completion enables the button. The host must validate the selected action and authorize the order separately. A failed stream keeps actions disabled."],
     ["Can I render without a browser?", "Yes. The renderText function produces a plain-text view from a surface state. Use it for a transcript or a fallback where controls are unavailable."],
-    ["What does the library depend on?", "The MIT-licensed package has no runtime dependencies. React is an optional peer for the React adapter only. Use Node.js 22 or newer to build and test it. The DOM renderers need a DOM."]
+    ["What does the library depend on?", "The MIT-licensed package has no runtime dependencies. React is an optional peer for the React adapter only. Use Node.js 22 or newer to build and test it. The DOM renderers need a DOM."],
+    ["How do I install Open GenUI Protocol v0.2.1?", "Open GenUI Protocol is not published on the npm registry. Install v0.2.1 directly from its pinned GitHub tarball URL with npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/71496826cf36f8ee8c5c6a973cb23ee138bfd7b1. It requires Node.js 22+ for tooling and ships ES2022 modules with zero runtime dependencies."],
+    ["Which browsers, frameworks, and protocol versions are compatible?", "Node.js 22, 24, and 26, TypeScript 5.9, React 19 (and React 18 on the server), and Chromium 153 are tested. Protocol 2 sessions in ./surface also read protocol 1 events, and 0.1.0 consumers continue to compile without changes. Safari, Firefox, mobile touch keypads, system IMEs, screen readers, and native UIKit/Compose renderers are not yet verified or shipped."]
   ]
 }

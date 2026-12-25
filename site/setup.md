@@ -1,12 +1,20 @@
 # Set up Open GenUI Protocol
 
-Run the checkout example from source. It uses synthetic events and does not need a model, API key, account or live order.
+Run the checkout example from source (`v0.2.1`). It uses synthetic events and does not need a model, API key, account or live order.
 
 ## 1. Check prerequisites
 
 Use Git, npm and Node.js 22 or newer (22, 24 and 26 in CI). Check `git --version`, `node --version` and `npm --version`. Start in a directory where Git can create a new checkout. If you already have a checkout, start at `npm ci` in its root. This command replaces the local dependency directory using the committed lockfile.
 
-## 2. Install, type-check and test
+## 2. Install as a dependency or build from source
+
+Install `@phil8-li/open-genui-protocol@0.2.1` from its pinned GitHub tarball (not published to the npm registry):
+
+```sh
+npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/71496826cf36f8ee8c5c6a973cb23ee138bfd7b1
+```
+
+Or clone, install dev tools, type-check, and run the test suite from source:
 
 ```sh
 git clone https://github.com/phil8-li/open-genui-protocol.git
@@ -41,4 +49,4 @@ The output starts with `4 completed 2` and includes a total of $114.50. Completi
 
 Limit frame bytes before parsing JSON. Validate custom node schemas, scope drafts to a session and surface, and authorize each action in the host application. A model cannot grant permission to act.
 
-[API and examples](https://github.com/phil8-li/open-genui-protocol/blob/main/docs/API.md) · [Testing](https://github.com/phil8-li/open-genui-protocol/blob/main/docs/TESTING.md) · [Comparison](https://phil8-li.github.io/open-genui-protocol/compare/index.md) · [Issues](https://github.com/phil8-li/open-genui-protocol/issues)
+[API and examples](https://github.com/phil8-li/open-genui-protocol/blob/main/docs/API.md) · [Compatibility](https://github.com/phil8-li/open-genui-protocol/blob/main/docs/COMPATIBILITY.md) · [Testing](https://github.com/phil8-li/open-genui-protocol/blob/main/docs/TESTING.md) · [Comparison](https://phil8-li.github.io/open-genui-protocol/compare/index.md) · [Issues](https://github.com/phil8-li/open-genui-protocol/issues)

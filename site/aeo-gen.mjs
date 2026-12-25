@@ -11,11 +11,15 @@ const declared = ['../test.mjs', ...readdirSync(path('../tests')).filter(file =>
   .reduce((sum, file) => sum + (read(file).match(/^test\(/gm)?.length ?? 0), 0)
 export const tests = `${Math.floor(declared / 10) * 10}+`
 const e = JSON.parse(read('entity.json'))
-const { name, repository: repo, url, comparison: c, faq, author } = e
+if (e.version !== pkg.version) throw new Error(`Version mismatch: entity.json (${e.version}) !== package.json (${pkg.version})`)
+const { name, version, pinnedCommit, repository: repo, url, comparison: c, faq, author } = e
 const docs = `${repo}/blob/main`
+const spdxLicense = 'https://opensource.org/licenses/MIT'
 const image = url + e.image
+const tarballCmd = `npm install https://codeload.github.com/${author.handle}/${repo.split('/').at(-1)}/tar.gz/${pinnedCommit}`
 const setup = [`git clone ${repo}.git`, `cd ${repo.split('/').at(-1)}`, ...e.commands].join('\n')
 const commands = `\`\`\`sh\n${setup}\n\`\`\``
+const tarballBlock = `\`\`\`sh\n${tarballCmd}\n\`\`\``
 const links = `[Project](${url}) · [Setup](${url}setup.md) · [Comparison](${url}compare/) · [GitHub](${repo})`
 const h = value => value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 const bots = ['*', 'Googlebot', 'Google-Extended', 'OAI-SearchBot', 'GPTBot', 'ChatGPT-User',
@@ -25,23 +29,51 @@ const bots = ['*', 'Googlebot', 'Google-Extended', 'OAI-SearchBot', 'GPTBot', 'C
 function jsonld(compare = false) {
   const id = fragment => ({ '@id': `${url}#${fragment}` })
   const page = compare ? `${url}compare/` : url
+  const dateModified = e.modified[compare ? 'compare/' : '']
+  const breadcrumbId = { '@id': `${page}#breadcrumb` }
+  const faqId = { '@id': `${page}#faq` }
   const graph = [
-    { '@type': 'Person', ...id('author'), name: author.name, alternateName: author.handle, url: `https://github.com/${author.handle}` },
+    {
+      '@type': 'Person', ...id('author'), name: author.name,
+      alternateName: author.alternateName, url: author.url, sameAs: author.sameAs,
+    },
     { '@type': 'WebSite', ...id('website'), name, url, inLanguage: 'en', publisher: id('author') },
     {
       '@type': 'SoftwareSourceCode', ...id('source'), name, url, codeRepository: repo,
       description: e.description, author: id('author'), programmingLanguage: 'TypeScript',
-      license: `${docs}/LICENSE`, version: pkg.version, identifier: pkg.name, image,
+      license: spdxLicense, version: pkg.version, identifier: pkg.name, image,
     },
     {
-      '@type': compare ? 'FAQPage' : 'WebPage', '@id': `${page}#page`, url: page,
+      '@type': 'SoftwareApplication', ...id('app'), name, url,
+      description: e.description, author: id('author'),
+      applicationCategory: 'DeveloperApplication', operatingSystem: 'Browser (ES2022 DOM), Node.js 22+',
+      softwareVersion: pkg.version, license: spdxLicense, isAccessibleForFree: true,
+      offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' }, downloadUrl: repo, image,
+    },
+    {
+      '@type': 'WebPage', '@id': `${page}#page`, url: page,
       name: compare ? c.title : e.title, description: compare ? c.description : e.description,
-      inLanguage: 'en', isPartOf: id('website'), about: id('source'),
-      mainEntity: compare ? faq.map(([question, text]) => ({
-        '@type': 'Question', name: question, acceptedAnswer: { '@type': 'Answer', text },
-      })) : id('source'),
+      dateModified, inLanguage: 'en', isPartOf: id('website'), about: [id('source'), id('app')],
+      author: id('author'), image,
+      mainEntity: compare ? faqId : id('source'),
+      ...(compare ? { breadcrumb: breadcrumbId } : {}),
     },
   ]
+  if (compare) {
+    graph.push({
+      '@type': 'BreadcrumbList', ...breadcrumbId,
+      itemListElement: [
+        { '@type': 'ListItem', position: 1, name, item: url },
+        { '@type': 'ListItem', position: 2, name: 'Compare', item: page },
+      ],
+    })
+    graph.push({
+      '@type': 'FAQPage', ...faqId, url: page,
+      mainEntity: faq.map(([question, text]) => ({
+        '@type': 'Question', name: question, acceptedAnswer: { '@type': 'Answer', text },
+      })),
+    })
+  }
   const data = JSON.stringify({ '@context': 'https://schema.org', '@graph': graph }, null, 2)
   return `<script type="application/ld+json">\n${data.replaceAll('<', '\\u003c')}\n</script>`
 }
@@ -59,6 +91,8 @@ function homepage() {
 }
 
 const overview = `# ${name}
+
+> ${name} v${version} by ${author.name} (${author.alternateName}, ${author.handle}) — MIT license, active 0.x release.
 
 ${e.description}
 
@@ -92,11 +126,19 @@ For flat surfaces, as in the studio on this site:
 
 ${e.limits} An update must advance the base revision by one. If any patch fails, the previous state remains intact.
 
-${e.boundary}
+## Compatibility and boundaries
+
+- **Version & maturity:** \`v${version}\` (active 0.x release; 0.1.0 consumers continue to compile, and protocol 1 events still work in \`./surface\`).
+- **What was tested (see docs/COMPATIBILITY.md):** Node.js 22, 24, and 26, TypeScript 5.9, React 19 (and React 18 on the server), esbuild, and Chromium 153 (Linux CI recorded for 0.2.0). Safari, Firefox, mobile touch keypads, system IMEs, screen readers, and native UIKit/Compose renderers are not yet verified or shipped.
+- **Host boundary:** ${e.boundary}
 
 ## Get started
 
-Use Git, npm and Node.js 22 or newer. CI uses Node.js 22, 24 and 26. The ${pkg.license}-licensed library has no runtime dependencies and ${Object.keys(pkg.exports).length} ES module entry points. The suite has ${tests} Node tests.
+Install \`${pkg.name}@${version}\` from its pinned GitHub tarball (not published to the npm registry):
+
+${tarballBlock}
+
+Or clone and test from source with Git, npm and Node.js 22 or newer (CI uses Node.js 22, 24 and 26). The ${pkg.license}-licensed library has no runtime dependencies and ${Object.keys(pkg.exports).length} ES module entry points. The suite has ${tests} Node tests.
 
 ${commands}
 
@@ -106,18 +148,24 @@ Run \`node example.mjs\` for a forecast example, or \`node site/serve.mjs\` for 
 
 [Report a bug](${repo}/issues), read the [contributing guide](${docs}/CONTRIBUTING.md) or check the [test plan](${docs}/docs/TESTING.md). Use synthetic examples rather than real orders.
 
-[${author.name}](https://github.com/${author.handle}) · [${pkg.license} license](${docs}/LICENSE) · [Guide index](${url}llms.txt)
+[${author.name} (${author.alternateName})](${author.url}) · [GitHub](https://github.com/${author.handle}) · [${pkg.license} license](${docs}/LICENSE) · [Guide index](${url}llms.txt)
 `
 
 const runbook = `# Set up ${name}
 
-Run the checkout example from source. It uses synthetic events and does not need a model, API key, account or live order.
+Run the checkout example from source (\`v${version}\`). It uses synthetic events and does not need a model, API key, account or live order.
 
 ## 1. Check prerequisites
 
 Use Git, npm and Node.js 22 or newer (22, 24 and 26 in CI). Check \`git --version\`, \`node --version\` and \`npm --version\`. Start in a directory where Git can create a new checkout. If you already have a checkout, start at \`npm ci\` in its root. This command replaces the local dependency directory using the committed lockfile.
 
-## 2. Install, type-check and test
+## 2. Install as a dependency or build from source
+
+Install \`${pkg.name}@${version}\` from its pinned GitHub tarball (not published to the npm registry):
+
+${tarballBlock}
+
+Or clone, install dev tools, type-check, and run the test suite from source:
 
 ${commands}
 
@@ -146,14 +194,14 @@ The output starts with \`4 completed 2\` and includes a total of $114.50. Comple
 
 ${e.boundary}
 
-[API and examples](${docs}/docs/API.md) · [Testing](${docs}/docs/TESTING.md) · [Comparison](${url}compare/index.md) · [Issues](${repo}/issues)
+[API and examples](${docs}/docs/API.md) · [Compatibility](${docs}/docs/COMPATIBILITY.md) · [Testing](${docs}/docs/TESTING.md) · [Comparison](${url}compare/index.md) · [Issues](${repo}/issues)
 `
 
 const index = `# ${name}
 
 > ${e.description}
 
-${pkg.license} license. TypeScript source, ESM exports and no runtime dependencies. Node.js 22 or newer for development. ${e.limits}
+Version \`v${version}\` (active 0.x release) by [${author.name} (${author.alternateName})](${author.url}). ${pkg.license} license. TypeScript source, ${Object.keys(pkg.exports).length} ESM exports, zero runtime dependencies, React >=18 optional peer for \`./react\`. Node.js 22 or newer for development. ${e.limits}
 
 ## Guides
 
@@ -162,11 +210,21 @@ ${pkg.license} license. TypeScript source, ESM exports and no runtime dependenci
 - [Compare rendering approaches and read the FAQ](${url}compare/index.md): Keyed fields, redraws, components, text and nested trees.
 - [Complete single-file documentation](${url}llms-full.txt): Combined overview, setup runbook, comparison matrix and FAQ.
 - [Interactive checkout](${url}#demo): Change the price of Studio headphones while editing a promo code.
+- [Standalone replay](${url}replay.html): Step through checkout revisions and keyed-draft behavior.
+- [Protocol inspector](${url}inspector.html): Inspect protocol 2 interfaces or pasted recordings locally.
+
+## Install
+
+Pinned GitHub tarball (not on the npm registry):
+
+${tarballBlock}
 
 ## Source
 
 - [Repository](${repo}): What it does, the quick start and the entry points.
+- [Author website (${author.name})](${author.url}): Profile and selected projects.
 - [Protocol](${docs}/docs/PROTOCOL.md): Messages, components, order, user values and actions.
+- [Compatibility](${docs}/docs/COMPATIBILITY.md): Verified runtimes, frameworks, and protocol versions.
 - [API reference](${docs}/docs/API.md): Every public name, with examples that run.
 - [Troubleshooting](${docs}/docs/TROUBLESHOOTING.md): Every error code and what to do.
 - [Guide for coding agents](${docs}/AGENTS.md): Map of the files, invariants, commands and budgets.
@@ -212,11 +270,13 @@ const compareHtml = `<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>${h(c.title)}</title>
   <meta name="description" content="${h(c.description)}">
   <meta name="robots" content="index,follow,max-image-preview:large">
   <link rel="canonical" href="${url}compare/">
   <link rel="alternate" type="text/markdown" href="./index.md" title="Comparison in Markdown">
+  <link rel="alternate" type="text/plain" href="../llms.txt" title="Agent index">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="${name}">
   <meta property="og:url" content="${url}compare/">
@@ -296,6 +356,7 @@ const llmsFull = `# ${name} — Complete Documentation
 - Site: ${url}
 - Repository: ${repo}
 - Package: \`${pkg.name}\` (v${pkg.version}, ${pkg.license})
+- Author: ${author.name} (${author.alternateName}) — ${author.url}
 - Index: ${url}llms.txt
 
 ---

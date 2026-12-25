@@ -5,12 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Open GenUI Protocol — Keyed UI for streaming JSON</title>
   <meta name="description" content="Render streaming JSON as keyed browser UI with Open GenUI Protocol. Try atomic patches, keep field drafts and focus, and replay revisions with this MIT TypeScript library.">
+  <meta name="robots" content="index,follow,max-image-preview:large">
   <link rel="canonical" href="https://phil8-li.github.io/open-genui-protocol/">
   <link rel="alternate" type="text/markdown" href="./index.md">
   <link rel="help" type="text/markdown" href="./setup.md">
   <link rel="alternate" type="text/plain" href="./llms.txt">
   <link rel="icon" href="./favicon.ico" sizes="any">
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <meta property="og:site_name" content="Open GenUI Protocol">
   <meta property="og:title" content="Open GenUI Protocol — Keyed UI for streaming JSON">
   <meta property="og:description" content="Type a promo code while the price changes. See how keyed updates preserve focus and drafts, then test atomic rollback.">
   <meta property="og:type" content="website">
@@ -22,6 +24,7 @@
   <meta name="twitter:title" content="Open GenUI Protocol — Keyed UI for streaming JSON">
   <meta name="twitter:description" content="Try atomic patches, replay revisions and keep keyboard focus as streaming JSON updates a checkout.">
   <meta name="twitter:image" content="https://phil8-li.github.io/open-genui-protocol/og.jpg">
+  <meta name="twitter:image:alt" content="Open GenUI Protocol checkout with a live price and a keyed surface tree">
   <link rel="preload" as="font" href="./fonts/InstrumentSans-latin.woff2" type="font/woff2" crossorigin>
   <link rel="preload" as="font" href="./fonts/InterVariable-latin.woff2" type="font/woff2" crossorigin>
   <script>
@@ -44,9 +47,13 @@
     {
       "@type": "Person",
       "@id": "https://phil8-li.github.io/open-genui-protocol/#author",
-      "name": "Haoyang (Phil) Li",
-      "alternateName": "phil8-li",
-      "url": "https://github.com/phil8-li"
+      "name": "Phil Li",
+      "alternateName": "Haoyang Li",
+      "url": "https://www.haoyangli.com",
+      "sameAs": [
+        "https://github.com/phil8-li",
+        "https://www.linkedin.com/in/haoyang-li/"
+      ]
     },
     {
       "@type": "WebSite",
@@ -69,9 +76,31 @@
         "@id": "https://phil8-li.github.io/open-genui-protocol/#author"
       },
       "programmingLanguage": "TypeScript",
-      "license": "https://github.com/phil8-li/open-genui-protocol/blob/main/LICENSE",
+      "license": "https://opensource.org/licenses/MIT",
       "version": "0.2.1",
       "identifier": "@phil8-li/open-genui-protocol",
+      "image": "https://phil8-li.github.io/open-genui-protocol/og.jpg"
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://phil8-li.github.io/open-genui-protocol/#app",
+      "name": "Open GenUI Protocol",
+      "url": "https://phil8-li.github.io/open-genui-protocol/",
+      "description": "Open GenUI Protocol is a TypeScript library for streaming JSON into browser UI. It checks revisions and applies patches together without replacing unrelated fields.",
+      "author": {
+        "@id": "https://phil8-li.github.io/open-genui-protocol/#author"
+      },
+      "applicationCategory": "DeveloperApplication",
+      "operatingSystem": "Browser (ES2022 DOM), Node.js 22+",
+      "softwareVersion": "0.2.1",
+      "license": "https://opensource.org/licenses/MIT",
+      "isAccessibleForFree": true,
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      },
+      "downloadUrl": "https://github.com/phil8-li/open-genui-protocol",
       "image": "https://phil8-li.github.io/open-genui-protocol/og.jpg"
     },
     {
@@ -80,13 +109,23 @@
       "url": "https://phil8-li.github.io/open-genui-protocol/",
       "name": "Open GenUI Protocol — Keyed UI for streaming JSON",
       "description": "Open GenUI Protocol is a TypeScript library for streaming JSON into browser UI. It checks revisions and applies patches together without replacing unrelated fields.",
+      "dateModified": "2026-12-25",
       "inLanguage": "en",
       "isPartOf": {
         "@id": "https://phil8-li.github.io/open-genui-protocol/#website"
       },
-      "about": {
-        "@id": "https://phil8-li.github.io/open-genui-protocol/#source"
+      "about": [
+        {
+          "@id": "https://phil8-li.github.io/open-genui-protocol/#source"
+        },
+        {
+          "@id": "https://phil8-li.github.io/open-genui-protocol/#app"
+        }
+      ],
+      "author": {
+        "@id": "https://phil8-li.github.io/open-genui-protocol/#author"
       },
+      "image": "https://phil8-li.github.io/open-genui-protocol/og.jpg",
       "mainEntity": {
         "@id": "https://phil8-li.github.io/open-genui-protocol/#source"
       }
@@ -122,7 +161,7 @@
     <div data-act class="intro">
       <div class="brand"><svg aria-hidden="true"><use href="#mark"/></svg>Open GenUI Protocol</div>
       <h1 id="title" tabindex="-1">Stream prices without losing focus.</h1>
-      <p class="visually-hidden">Open GenUI Protocol by Haoyang (Phil) Li (phil8-li) is an open-source MIT-licensed TypeScript library for streaming JSON into keyed browser UI.</p>
+      <p class="visually-hidden">Open GenUI Protocol v0.2.1 by Phil Li (Haoyang Li, phil8-li) is an open-source MIT-licensed TypeScript library for streaming JSON into keyed browser UI.</p>
       <p>Turn streaming JSON into interactive UI that keeps your draft and cursor in place as the price changes.</p>
       <div class="actions"><a class="btn primary" href="#demo">Try the studio <svg aria-hidden="true"><use href="#arrow"/></svg></a><a class="btn secondary" href="https://github.com/phil8-li/open-genui-protocol"><svg aria-hidden="true"><use href="#icon-github"/></svg>GitHub</a></div>
     </div>
@@ -167,9 +206,50 @@
     <h2 id="facts-title" class="visually-hidden">Protocol facts</h2>
     <dl class="facts"><div><dt>7</dt><dd>ES module entry points</dd></div><div><dt>0</dt><dd>Runtime dependencies</dd></div><div><dt>290+</dt><dd>Node tests</dd></div><div><dt>256</dt><dd>Patches per event, max</dd></div></dl>
   </section>
+  <section id="compatibility" class="wrap section" aria-labelledby="compat-heading">
+    <div class="section-head"><h2 id="compat-heading">Compatibility and honest limits</h2>
+      <p>Test results from <a href="https://github.com/phil8-li/open-genui-protocol/blob/main/docs/COMPATIBILITY.md">docs/COMPATIBILITY.md</a> for v0.2.1 (CI row recorded for v0.2.0; active 0.x release; 0.1.0 consumers continue to compile without changes). Page updated 2026-12-25.</p></div>
+    <div class="compat-wrap" tabindex="0" role="region" aria-labelledby="compat-heading">
+      <table class="compat-table">
+        <thead><tr><th scope="col">Environment</th><th scope="col">Status</th><th scope="col">What was tested</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Node.js 22, 24, 26</th><td>Tested</td><td>Clean install, build, typecheck, 290+ Node tests, packed consumer with and without React</td></tr>
+          <tr><th scope="row">Chromium 153</th><td>Tested</td><td>93 control/event combinations, IME composition via CDP, 5,000 random events, keyboard focus order</td></tr>
+          <tr><th scope="row">TypeScript 5.9 &amp; React 19</th><td>Tested</td><td>Strict NodeNext &amp; bundler types; React 19 in browser/server, React 18 on server only</td></tr>
+          <tr><th scope="row">Safari, Firefox &amp; mobile</th><td>Not verified</td><td>Not yet tested in Safari/Firefox apps, mobile touch keypads, system IMEs, or screen readers</td></tr>
+          <tr><th scope="row">Native iOS / Android</th><td>No renderer</td><td>Mapping guide in docs only; no SwiftUI, UIKit, or Compose renderer ships in this package</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="limits-grid">
+      <article>
+        <h3>Scope and limitations</h3>
+        <ul class="limits-list">
+          <li><strong>No transport or storage:</strong> Your app opens connections, reconnects, and persists checkpoints.</li>
+          <li><strong>Host owns authorization:</strong> A model can emit any action name or argument; your server must authorize every action and deduplicate by <code>action.id</code>.</li>
+          <li><strong>No arbitrary code or HTML:</strong> Producers pick from the 13 core components or your registered catalog — never <code>innerHTML</code> or script expressions.</li>
+          <li><strong>Event and size bounds:</strong> Nested surfaces default to 4 MiB events, 256 operations, and 10,000 nodes; flat surfaces default to 512 KiB and 128 items.</li>
+        </ul>
+      </article>
+      <article>
+        <h3>Documentation and maturity</h3>
+        <p><strong>v0.2.1 (active 0.x):</strong> Protocol 2 sessions in <code>./surface</code> also read protocol 1 events, and 0.1.0 entry points remain intact.</p>
+        <ul class="doc-links">
+          <li><a href="https://github.com/phil8-li/open-genui-protocol/blob/main/docs/PROTOCOL.md">Protocol</a></li>
+          <li><a href="https://github.com/phil8-li/open-genui-protocol/blob/main/docs/API.md">API reference</a></li>
+          <li><a href="https://github.com/phil8-li/open-genui-protocol/blob/main/docs/COMPATIBILITY.md">Compatibility</a></li>
+          <li><a href="https://github.com/phil8-li/open-genui-protocol/blob/main/docs/RENDERERS.md">Renderers</a></li>
+          <li><a href="https://github.com/phil8-li/open-genui-protocol/blob/main/docs/TROUBLESHOOTING.md">Troubleshooting</a></li>
+          <li><a href="https://github.com/phil8-li/open-genui-protocol/blob/main/docs/MIGRATION.md">Migration</a></li>
+          <li><a href="./inspector.html">Protocol inspector</a></li>
+        </ul>
+      </article>
+    </div>
+  </section>
   <section id="start" class="wrap section">
-    <div class="section-head"><h2>Run a checkout on your machine</h2><p>Start with Node.js 22 or later, npm and Git. The test suite builds the modules used in the browser.</p></div>
+    <div class="section-head"><h2>Run a checkout on your machine</h2><p>Install v0.2.1 from the pinned GitHub tarball or run the tests from source with Node.js 22 or later.</p></div>
     <div class="paths">
+      <article class="path-wide"><h3>Install the pinned package</h3><p>Not published to the npm registry. Add <code>@phil8-li/open-genui-protocol@0.2.1</code> to any ES module project:</p><div class="path-cmd"><code>npm install https://codeload.github.com/<wbr>phil8-li/<wbr>open-genui-protocol/<wbr>tar.gz/<wbr>71496826cf36f8ee8c5c6a973cb23ee138bfd7b1</code><button data-copy aria-label="Copy pinned tarball install command"><svg aria-hidden="true"><use href="#icon-copy"/></svg></button></div></article>
       <article><h3>Clone and install</h3><p>Fetch the MIT source and install the locked development tools.</p><div class="path-cmd"><code>git clone https://github.com/<wbr>phil8-li/<wbr>open-genui-protocol.git
 cd open-genui-protocol
 npm ci</code><button data-copy aria-label="Copy install commands"><svg aria-hidden="true"><use href="#icon-copy"/></svg></button></div></article>
@@ -213,9 +293,9 @@ node site/serve.mjs</code><button data-copy aria-label="Copy test commands"><svg
     <nav class="cols" aria-label="Footer">
       <div><strong>Use it</strong><a href="#demo">Studio</a><a href="./replay.html">Replay</a><a href="./compare/">Compare</a><a href="./setup.md">Setup guide</a><a href="./llms.txt">llms.txt</a><a href="./index.md">Markdown</a></div>
       <div><strong>Project</strong><a href="https://github.com/phil8-li/open-genui-protocol">GitHub</a><a href="https://github.com/phil8-li/open-genui-protocol/blob/main/CONTRIBUTING.md">Contributing</a><a href="https://github.com/phil8-li/open-genui-protocol/issues">Issues</a></div>
-      <div><strong>Help</strong><a href="https://github.com/phil8-li/open-genui-protocol/blob/main/docs/TESTING.md">Testing</a><a href="https://github.com/phil8-li/open-illustration">Open Illustration</a><a href="https://github.com/phil8-li/open-icon-library">Open Icon Library</a><a href="https://github.com/phil8-li/open-design-system">Open Design System</a><a href="https://github.com/phil8-li/open-note-editor">Open Note Editor</a></div>
+      <div><strong>Help</strong><a href="https://github.com/phil8-li/open-genui-protocol/blob/main/docs/TESTING.md">Testing</a><a href="https://phil8-li.github.io/open-illustration/">Open Illustration</a><a href="https://phil8-li.github.io/open-icon-library/">Open Icon Library</a><a href="https://phil8-li.github.io/open-design-system/">Open Design System</a><a href="https://phil8-li.github.io/open-note-editor/">Open Note Editor</a></div>
     </nav>
-    <details class="footer-notices"><summary>Licenses and credits</summary>Open GenUI Protocol and original shaders by Haoyang (Phil) Li · <a href="./LICENSE">MIT</a>. Instrument Sans and Inter · SIL OFL 1.1: <a href="./fonts/LICENSE-OFL.txt">Instrument Sans</a>, <a href="./fonts/LICENSE-Inter.txt">Inter</a>.</details>
+    <details class="footer-notices"><summary>Licenses and credits</summary>Open GenUI Protocol and original shaders by <a href="https://www.haoyangli.com">Phil Li (Haoyang Li)</a> · <a href="./LICENSE">MIT</a>. Instrument Sans and Inter · SIL OFL 1.1: <a href="./fonts/LICENSE-OFL.txt">Instrument Sans</a>, <a href="./fonts/LICENSE-Inter.txt">Inter</a>.</details>
   </div>
 </footer>
 </body>

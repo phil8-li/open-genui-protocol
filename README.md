@@ -1,6 +1,6 @@
 # Open GenUI Protocol
 
-Open GenUI Protocol is an MIT-licensed TypeScript library that turns a stream of JSON events into an interactive interface. A model, a tool or a server describes forms, tables, charts and buttons. Your application shows them, keeps what the user types while the stream goes on, and decides which actions run.
+Open GenUI Protocol (`v0.2.1`, active 0.x release) is an MIT-licensed TypeScript library by [Phil Li (Haoyang Li)](https://www.haoyangli.com) ([`@phil8-li`](https://github.com/phil8-li)) that turns a stream of JSON events into an interactive interface. A model, a tool or a server describes forms, tables, charts and buttons. Your application shows them, keeps what the user types while the stream goes on, and decides which actions run.
 
 [Interactive demo](https://phil8-li.github.io/open-genui-protocol/) · [Setup guide](https://phil8-li.github.io/open-genui-protocol/setup.md) · [Compare approaches](https://phil8-li.github.io/open-genui-protocol/compare/) · [Agent index](https://phil8-li.github.io/open-genui-protocol/llms.txt)
 

@@ -2,7 +2,7 @@
 
 > Open GenUI Protocol is a TypeScript library for streaming JSON into browser UI. It checks revisions and applies patches together without replacing unrelated fields.
 
-MIT license. TypeScript source, ESM exports and no runtime dependencies. Node.js 22 or newer for development. By default, an event of a flat surface can contain up to 512 KiB of JSON, an update can carry 1 to 256 patches, and the surface can hold up to 128 items. A nested surface can take events up to 4 MiB and hold up to 10,000 nodes.
+Version `v0.2.1` (active 0.x release) by [Phil Li (Haoyang Li)](https://www.haoyangli.com). MIT license. TypeScript source, 7 ESM exports, zero runtime dependencies, React >=18 optional peer for `./react`. Node.js 22 or newer for development. By default, an event of a flat surface can contain up to 512 KiB of JSON, an update can carry 1 to 256 patches, and the surface can hold up to 128 items. A nested surface can take events up to 4 MiB and hold up to 10,000 nodes.
 
 ## Guides
 
@@ -11,11 +11,23 @@ MIT license. TypeScript source, ESM exports and no runtime dependencies. Node.js
 - [Compare rendering approaches and read the FAQ](https://phil8-li.github.io/open-genui-protocol/compare/index.md): Keyed fields, redraws, components, text and nested trees.
 - [Complete single-file documentation](https://phil8-li.github.io/open-genui-protocol/llms-full.txt): Combined overview, setup runbook, comparison matrix and FAQ.
 - [Interactive checkout](https://phil8-li.github.io/open-genui-protocol/#demo): Change the price of Studio headphones while editing a promo code.
+- [Standalone replay](https://phil8-li.github.io/open-genui-protocol/replay.html): Step through checkout revisions and keyed-draft behavior.
+- [Protocol inspector](https://phil8-li.github.io/open-genui-protocol/inspector.html): Inspect protocol 2 interfaces or pasted recordings locally.
+
+## Install
+
+Pinned GitHub tarball (not on the npm registry):
+
+```sh
+npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/71496826cf36f8ee8c5c6a973cb23ee138bfd7b1
+```
 
 ## Source
 
 - [Repository](https://github.com/phil8-li/open-genui-protocol): What it does, the quick start and the entry points.
+- [Author website (Phil Li)](https://www.haoyangli.com): Profile and selected projects.
 - [Protocol](https://github.com/phil8-li/open-genui-protocol/blob/main/docs/PROTOCOL.md): Messages, components, order, user values and actions.
+- [Compatibility](https://github.com/phil8-li/open-genui-protocol/blob/main/docs/COMPATIBILITY.md): Verified runtimes, frameworks, and protocol versions.
 - [API reference](https://github.com/phil8-li/open-genui-protocol/blob/main/docs/API.md): Every public name, with examples that run.
 - [Troubleshooting](https://github.com/phil8-li/open-genui-protocol/blob/main/docs/TROUBLESHOOTING.md): Every error code and what to do.
 - [Guide for coding agents](https://github.com/phil8-li/open-genui-protocol/blob/main/AGENTS.md): Map of the files, invariants, commands and budgets.

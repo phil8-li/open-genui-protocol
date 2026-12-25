@@ -25,7 +25,7 @@ function check(ok, label) {
   }
 }
 
-// Only the quoted attributes and small HTML vocabulary of these two templates are needed.
+// Only the quoted attributes and small HTML vocabulary of these templates are needed.
 const attr = (tag, key) => tag.match(new RegExp(`\\s${key}=["']([^"']*)["']`, 'i'))?.[1]
 const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }
 const plain = html => html.replace(/<!--.*?-->|<(script|style|template|svg)\b[^>]*>.*?<\/\1>/gis, '')
@@ -46,14 +46,15 @@ function page(html, path, facts) {
     return items.length === 1 ? attr(items[0], 'content') : undefined
   }
   test(same([...head.matchAll(/<title>(.*?)<\/title>/gis)].map(m => plain(m[1])), [facts.title]), 'unique title')
-  test(meta('description')?.trim() && !tags.some(t => /\b(noindex|none|nosnippet)\b/i.test(attr(t, 'content'))), 'indexable description')
+  test(meta('description')?.trim() && meta('robots')?.includes('index,follow') && !tags.some(t => /\b(noindex|none|nosnippet)\b/i.test(attr(t, 'content'))), 'indexable description and robots')
   test(same(links.filter(t => attr(t, 'rel') === 'canonical').map(t => attr(t, 'href')), [canonical]), 'unique canonical')
   test(links.some(t => attr(t, 'rel') === 'alternate' && attr(t, 'type') === 'text/markdown' && attr(t, 'href') === './index.md'), 'Markdown alternate')
-  test(meta('og:url') === canonical && meta('og:type') === 'website' && meta('twitter:card') === 'summary_large_image', 'social card URL and type')
+  test(links.some(t => attr(t, 'rel') === 'alternate' && attr(t, 'type') === 'text/plain' && attr(t, 'href') === (path ? '../llms.txt' : './llms.txt')), 'llms.txt alternate')
+  test(meta('og:url') === canonical && meta('og:type') === 'website' && meta('og:site_name') === e.name && meta('twitter:card') === 'summary_large_image', 'social card URL, site_name and type')
   for (const key of ['og', 'twitter']) {
     test(meta(`${key}:title`) === facts.title && meta(`${key}:description`) && meta(`${key}:image`) === e.url + e.image, `${key} title, description and image`)
   }
-  test(meta('og:image:alt') && meta('og:image:width') === '1200' && meta('og:image:height') === '630', 'image metadata')
+  test(meta('og:image:alt') && meta('twitter:image:alt') && meta('og:image:width') === '1200' && meta('og:image:height') === '630', 'image metadata and alt')
   test(same([...body.matchAll(/<h1\b[^>]*>(.*?)<\/h1>/gis)].map(m => plain(m[1])), [facts.headline]), 'single headline')
   const visible = plain(body)
   test(visible.includes(e.name) && visible.includes(facts.headline), 'identity and headline without scripts')
@@ -65,34 +66,64 @@ function page(html, path, facts) {
   const graph = data?.['@graph']
   if (!Array.isArray(graph)) return test(false, 'JSON-LD graph')
   const find = type => graph.find(node => node['@type'] === type)
+  const person = find('Person')
   const product = find('SoftwareSourceCode')
+  const app = find('SoftwareApplication')
+  const webPage = find('WebPage')
   test(data['@context'] === 'https://schema.org' && new Set(graph.map(n => n['@id'])).size === graph.length, 'schema context and unique IDs')
-  test(find('Person')?.name === e.author.name && find('WebSite')?.url === e.url, 'author and site')
-  test(product?.codeRepository === e.repository && product?.name === e.name && product?.version === pkg.version, 'source code and version')
-  test(!/"(?:review|reviewCount|aggregateRating|ratingValue|downloadCount|offers)"\s*:/.test(blocks[0][1]), 'no unsupported ratings, counts or offers')
+  test(person?.name === e.author.name && person?.alternateName === e.author.alternateName && person?.url === e.author.url && same(person?.sameAs, e.author.sameAs), 'author identity and sameAs')
+  test(find('WebSite')?.url === e.url, 'WebSite URL')
+  test(product?.codeRepository === e.repository && product?.name === e.name && product?.version === pkg.version && !('softwareVersion' in (product ?? {})), 'source code and version')
+  test(app?.name === e.name && app?.softwareVersion === pkg.version && app?.offers?.price === '0', 'SoftwareApplication and free offer')
+  test(webPage?.url === canonical && webPage?.dateModified === e.modified[path], 'WebPage URL and dateModified')
+  test(!/"(?:review|reviewCount|aggregateRating|ratingValue|downloadCount)"\s*:/.test(blocks[0][1]), 'no unsupported ratings or download counts')
   if (!path) {
-    test(!find('FAQPage') && find('WebPage')?.url === canonical, 'home WebPage without hidden FAQ')
+    test(!find('FAQPage'), 'home WebPage without hidden FAQ')
     const terminals = [...body.matchAll(/<div class="path-cmd"><code>(.*?)<\/code>/gis)]
       .map(([, code]) => code.replace(/<wbr\s*\/?>/gi, '').trim().split('\n'))
-    test(same(terminals, [commands.slice(0, 3), [...commands.slice(3), 'node site/serve.mjs']]),
+    const expectedTarball = [`npm install https://codeload.github.com/${e.author.handle}/${pkg.name.split('/').at(-1)}/tar.gz/${e.pinnedCommit}`]
+    test(same(terminals, [expectedTarball, commands.slice(0, 3), [...commands.slice(3), 'node site/serve.mjs']]),
       'install and verification commands readable in order without JavaScript')
-    test([e.author.name, 'MIT', 'TypeScript', 'streaming JSON', 'atomic', 'replay'].every(t => visible.includes(t)), 'core public facts without JavaScript')
+    test([e.author.name, pkg.version, 'MIT', 'TypeScript', 'streaming JSON', 'atomic', 'replay'].every(t => visible.includes(t)), 'core public facts without JavaScript')
     const anchors = [...body.matchAll(/<a\b[^>]*href="([^"]*)"[^>]*>(.*?)<\/a>/gis)]
     test(['./setup.md', './index.md', './llms.txt', './compare/', e.repository].every(href => anchors.some(m => m[1] === href && plain(m[2]))), 'crawlable guide and source links')
     test(links.some(t => attr(t, 'rel') === 'help' && attr(t, 'href') === './setup.md') && links.some(t => attr(t, 'href') === './llms.txt'), 'guide discovery in head')
     return
   }
+  const breadcrumb = find('BreadcrumbList')
+  test(Boolean(breadcrumb && breadcrumb.itemListElement?.length === 2), 'compare BreadcrumbList')
   const faq = find('FAQPage')
   const pairs = [...body.matchAll(/<dt>(.*?)<\/dt>\s*<dd>(.*?)<\/dd>/gis)].map(([, q, a]) => [plain(q), plain(a)])
   const questions = pairs.map(([name, text]) => ({ '@type': 'Question', name, acceptedAnswer: { '@type': 'Answer', text } }))
-  test(faq?.url === canonical && pairs.length && same(pairs, e.faq) && same(faq?.mainEntity, questions), 'visible FAQ and schema match 1:1')
+  test(faq?.url === canonical && pairs.length >= 10 && same(pairs, e.faq) && same(faq?.mainEntity, questions), 'visible FAQ (>=10) and schema match 1:1')
   test(pairs.every(([q, a]) => text('compare/index.md').includes(`### ${q}\n\n${a}`)), 'Markdown FAQ parity')
   test(e.comparison.rows.every(row => row.every(cell => visible.includes(cell))) && /<th scope="row">/.test(body), 'comparison matrix readable without JavaScript')
+}
+
+function subpage(file) {
+  const html = text(file)
+  const head = html.match(/<head>(.*?)<\/head>/is)?.[1] ?? ''
+  const canonical = e.url + file
+  check(head.includes(`rel="canonical" href="${canonical}"`), `${file}: canonical`)
+  check(head.includes('rel="icon" href="./favicon.ico"') && head.includes('rel="icon" href="./favicon.svg"'), `${file}: favicons`)
+  check(head.includes('property="og:image"') && head.includes('name="twitter:image:alt"'), `${file}: OG and Twitter tags`)
+  const blocks = [...head.matchAll(/<script\s+type="application\/ld\+json">(.*?)<\/script>/gis)]
+  check(blocks.length === 1, `${file}: one JSON-LD block`)
+  if (blocks.length === 1) {
+    const graph = JSON.parse(blocks[0][1])['@graph']
+    const find = t => graph.find(n => n['@type'] === t)
+    const expectedDate = e.modified[file] ?? e.modified['']
+    const src = find('SoftwareSourceCode')
+    const app = find('SoftwareApplication')
+    check(find('Person')?.url === e.author.url && Boolean(find('BreadcrumbList')) && find('WebPage')?.dateModified === expectedDate && src?.version === pkg.version && !('softwareVersion' in (src ?? {})) && app?.softwareVersion === pkg.version, `${file}: JSON-LD Person, WebPage, BreadcrumbList, versions`)
+  }
 }
 
 for (const [file, content] of outputs()) check(text(file) === content, `${file}: stale, regenerate with node site/aeo-gen.mjs`)
 page(home, '', e)
 page(compare, 'compare/', e.comparison)
+subpage('replay.html')
+subpage('inspector.html')
 check(pkg.repository.url === `git+${e.repository}.git` && pkg.license === 'MIT' && !Object.keys(pkg.dependencies ?? {}).length, 'repository, license and runtime dependency count')
 check(pkg.engines.node === '>=22.0.0' && same(Object.keys(pkg.exports).sort(), ['.', './dom', './events', './inspect', './react', './surface', './tree']), 'engines and public entry points')
 check(plain(home).includes(`${Object.keys(pkg.exports).length} ES module entry points`), 'entry point count matches the package')
@@ -103,6 +134,10 @@ check(text('setup.md').includes(`${snapshots.length} ${final.status} ${final.rev
 for (const file of ['index.md', 'setup.md', 'llms.txt', 'README.md', 'CONTRIBUTING.md']) {
   const doc = files.has(file) ? text(file) : source(file)
   check(doc.includes(commands.join('\n')), `${file}: source checkout command parity`)
+}
+for (const file of ['index.md', 'setup.md', 'llms.txt', 'README.md']) {
+  const doc = files.has(file) ? text(file) : source(file)
+  check(doc.includes(pkg.version) && doc.includes(e.pinnedCommit), `${file}: version ${pkg.version} and pinned install commit`)
 }
 for (const path of ['setup.md', 'index.md', 'compare/index.md', 'llms-full.txt']) check(text('llms.txt').includes(`(${e.url}${path})`), `llms.txt: ${path}`)
 check(text('llms-full.txt').includes(`# ${e.name}`) && text('llms-full.txt').includes(`# Set up ${e.name}`) && text('llms-full.txt').includes(`# ${e.comparison.headline}`), 'llms-full.txt: combines overview, setup and comparison')

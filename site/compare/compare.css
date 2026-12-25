@@ -80,8 +80,8 @@
   border-top: 1px solid var(--line);
   padding-block: 24px;
 }
-.comparison dt { font: 600 1.1875rem/1.4 var(--display); letter-spacing: -.015em; }
-.comparison dd { margin: 0; max-width: 65ch; }
+.comparison dt { font: 600 1.1875rem/1.4 var(--display); letter-spacing: -.015em; min-width: 0; }
+.comparison dd { margin: 0; max-width: 65ch; min-width: 0; overflow-wrap: anywhere; }
 .comparison main > .guide-links { padding-block: 26px 72px; }
 @media (max-width: 740px) {
   .comparison :is(.choices, .answers div) { grid-template-columns: 1fr; }

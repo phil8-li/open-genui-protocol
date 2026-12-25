@@ -1,5 +1,7 @@
 # Open GenUI Protocol
 
+> Open GenUI Protocol v0.2.1 by Phil Li (Haoyang Li, phil8-li) — MIT license, active 0.x release.
+
 Open GenUI Protocol is a TypeScript library for streaming JSON into browser UI. It checks revisions and applies patches together without replacing unrelated fields.
 
 [Project](https://phil8-li.github.io/open-genui-protocol/) · [Setup](https://phil8-li.github.io/open-genui-protocol/setup.md) · [Comparison](https://phil8-li.github.io/open-genui-protocol/compare/) · [GitHub](https://github.com/phil8-li/open-genui-protocol)
@@ -35,11 +37,21 @@ For flat surfaces, as in the studio on this site:
 
 By default, an event of a flat surface can contain up to 512 KiB of JSON, an update can carry 1 to 256 patches, and the surface can hold up to 128 items. A nested surface can take events up to 4 MiB and hold up to 10,000 nodes. An update must advance the base revision by one. If any patch fails, the previous state remains intact.
 
-Limit frame bytes before parsing JSON. Validate custom node schemas, scope drafts to a session and surface, and authorize each action in the host application. A model cannot grant permission to act.
+## Compatibility and boundaries
+
+- **Version & maturity:** `v0.2.1` (active 0.x release; 0.1.0 consumers continue to compile, and protocol 1 events still work in `./surface`).
+- **What was tested (see docs/COMPATIBILITY.md):** Node.js 22, 24, and 26, TypeScript 5.9, React 19 (and React 18 on the server), esbuild, and Chromium 153 (Linux CI recorded for 0.2.0). Safari, Firefox, mobile touch keypads, system IMEs, screen readers, and native UIKit/Compose renderers are not yet verified or shipped.
+- **Host boundary:** Limit frame bytes before parsing JSON. Validate custom node schemas, scope drafts to a session and surface, and authorize each action in the host application. A model cannot grant permission to act.
 
 ## Get started
 
-Use Git, npm and Node.js 22 or newer. CI uses Node.js 22, 24 and 26. The MIT-licensed library has no runtime dependencies and 7 ES module entry points. The suite has 290+ Node tests.
+Install `@phil8-li/open-genui-protocol@0.2.1` from its pinned GitHub tarball (not published to the npm registry):
+
+```sh
+npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/71496826cf36f8ee8c5c6a973cb23ee138bfd7b1
+```
+
+Or clone and test from source with Git, npm and Node.js 22 or newer (CI uses Node.js 22, 24 and 26). The MIT-licensed library has no runtime dependencies and 7 ES module entry points. The suite has 290+ Node tests.
 
 ```sh
 git clone https://github.com/phil8-li/open-genui-protocol.git
@@ -55,4 +67,4 @@ Run `node example.mjs` for a forecast example, or `node site/serve.mjs` for the 
 
 [Report a bug](https://github.com/phil8-li/open-genui-protocol/issues), read the [contributing guide](https://github.com/phil8-li/open-genui-protocol/blob/main/CONTRIBUTING.md) or check the [test plan](https://github.com/phil8-li/open-genui-protocol/blob/main/docs/TESTING.md). Use synthetic examples rather than real orders.
 
-[Haoyang (Phil) Li](https://github.com/phil8-li) · [MIT license](https://github.com/phil8-li/open-genui-protocol/blob/main/LICENSE) · [Guide index](https://phil8-li.github.io/open-genui-protocol/llms.txt)
+[Phil Li (Haoyang Li)](https://www.haoyangli.com) · [GitHub](https://github.com/phil8-li) · [MIT license](https://github.com/phil8-li/open-genui-protocol/blob/main/LICENSE) · [Guide index](https://phil8-li.github.io/open-genui-protocol/llms.txt)
