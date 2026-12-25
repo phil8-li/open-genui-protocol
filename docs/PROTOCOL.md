@@ -147,7 +147,8 @@ Answer with a `surface.started` that has the present state, revision and epoch.
 
 | The surface | `surface.started` | Result |
 | --- | --- | --- |
-| does not exist | any | opens it |
+| closed, and this id has used a scope | without an epoch | `missing_epoch` |
+| otherwise not open | any except a retired epoch | opens it |
 | same epoch | revision above; or equal while a snapshot is wanted or after a failure | `applied`, a snapshot |
 | same epoch | otherwise | `stale_revision` |
 | any | with an epoch that ended, or in which the surface was closed | `retired_epoch` |
@@ -194,7 +195,7 @@ A surface id names a place on screen. The host's `scope` names the task in that 
 
 - Use `createSurfaceSession({ scope: "trip-1" })` for a single task. In a shared session, call `session.setScope(id, "trip-2")` before delivering the next task's events. No event field, including `meta.task`, can change the binding.
 - A switch closes just that surface. The mount stays, the old view refuses writes, held events and user values go, pending handlers receive an abort signal, and all action records for that id are removed. Late promises cannot settle the new request. Aborting does not undo a service call.
-- Start again with a fresh epoch. After closing a scoped surface, a start without one is stale (`missing_epoch`). Ended epochs stay retired across a switch or restore, except the specific run recovered by restore. The limits below apply.
+- Start again with a fresh epoch. When an id has ever had a scope, a start without an epoch after a close is stale (`missing_epoch`), even after returning to the unscoped default. The first start and ids that never had a scope need no epoch. Ended epochs stay retired across a switch or restore, except the specific run recovered by restore. The limits below apply.
 - Stop the old stream before switching. An unseen epoch has no known owner. A wire snapshot contains producer content, **not** proof of ownership: only deliver it on the right stream.
 
 `inputRetention` controls how long a user value lives **within** a task:

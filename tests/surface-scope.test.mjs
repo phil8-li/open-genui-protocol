@@ -384,3 +384,28 @@ test("protocol 1 has no password kind, so it must not get the password value", (
   assert.equal(flat("text").value, "crimson")
   assert.equal(Object.hasOwn(flat("password"), "value"), false)
 })
+
+test("a late epochless start stays stale after leaving a scope and closing another run", () => {
+  const late = stream().start(form)
+  for (const prior of [undefined, "first"]) for (const next of [undefined, "second"]) {
+    const session = createSurfaceSession()
+    session.setScope("s", prior)
+    applied(session, late)
+    if (prior === next) session.close("s")
+    session.setScope("s", next)
+    if (!prior && !next) {
+      applied(session, late)
+      continue
+    }
+    const refuseLate = () => {
+      const result = session.receive(late)
+      assert.deepEqual([result.outcome, result.code], ["stale", "missing_epoch"], `${prior} → ${next}`)
+      assert.equal(session.surface("s"), undefined)
+    }
+    refuseLate()
+    applied(session, b.start(form))
+    assert.equal(session.close("s"), true)
+    refuseLate()
+    applied(session, c.start(form))
+  }
+})

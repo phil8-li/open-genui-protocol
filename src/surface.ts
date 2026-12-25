@@ -128,7 +128,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Scope
   /** Surfaces that the host closed, with their epochs. Late events must not open them again. */
   const closed = new Map<string, readonly string[]>()
   /** Only the host can change these bindings. Capture the default once, too. */
-  const scopes = new Map<string, string>(), scopeOf = (id: string): string | undefined => scopes.get(id) ?? defaultScope
+  const scopes = new Map<string, string | undefined>(), scopeOf = (id: string): string | undefined => scopes.get(id) ?? defaultScope
   const checkScope = (scope: string | undefined): void => { if (scope !== undefined && !isTag(scope)) throw new RangeError("A scope needs 1 to 128 letters, digits or . _ : @ / + -") }
   checkScope(defaultScope)
   const { inputRetention = "scope" } = options, strict = inputRetention !== "scope"
@@ -731,7 +731,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Scope
     if (!s) {
       if (epoch !== null && closed.get(id)?.includes(epoch)) return stale("retired_epoch", `The surface was closed in the run "${epoch}". Start a new run with a new epoch.`)
       // The scope of a late start without an epoch is not known.
-      if (epoch === null && closed.has(id) && scopeOf(id) !== undefined) return stale("missing_epoch", "The surface was closed, and it has a scope. Send a new epoch with the start.")
+      if (epoch === null && closed.has(id) && (scopes.has(id) || defaultScope !== undefined)) return stale("missing_epoch", "This surface has used a scope. Send a new epoch when reopening it.")
       if (open >= limits.maxSurfaces) return at("max_surfaces", `${limits.maxSurfaces} surfaces are open. Close one first.`)
     } else if (epoch === null && s.epoch !== null) return stale("missing_epoch", `The start has no epoch, but the surface runs with epoch "${s.epoch}". Send the epoch with each event.`)
     else if (epoch !== null && s.retired.includes(epoch)) return stale("retired_epoch", `The run "${epoch}" ended. Send events of the current run.`)
@@ -838,8 +838,8 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Scope
     checkScope(scope)
     if (!isNodeId(id)) throw new RangeError("setScope needs the id of a surface")
     if (disposed || (scope ?? defaultScope) === scopeOf(id)) return false
-    if (scope === undefined) scopes.delete(id)
-    else scopes.set(id, scope)
+    // Even after returning to the default, a late start of an earlier task could have no epoch.
+    scopes.set(id, scope)
     close(id)
     return true
   }

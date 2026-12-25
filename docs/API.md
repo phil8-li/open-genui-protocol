@@ -56,7 +56,7 @@ The factory throws `RangeError` for an invalid scope, a limit or a timeout that 
 | `gapTimeoutMs`, `actionTimeoutMs` | 1,000, 60,000 | Time before a snapshot request, and before a pending action becomes `unknown`. |
 | `clock` | system time | A `SurfaceClock` with `now()` and `schedule(run, ms)`, for tests. |
 
-`session.setScope(surfaceId, scope?)` binds one id even before its first start. Omit `scope` to return to the session default. A change closes the surface and returns `true`; an unchanged scope or a disposed session returns `false`. An invalid id or scope throws `RangeError` before anything changes. The binding survives `close`. See [switching tasks](MIGRATION.md#switch-tasks-in-one-session).
+`session.setScope(surfaceId, scope?)` binds one id even before its first start. Omit `scope` to return to the session default. A change closes the surface and returns `true`; an unchanged scope or a disposed session returns `false`. An invalid id or scope throws `RangeError` before anything changes. The binding survives `close`. After a close, use a fresh epoch even when returning to the unscoped default. The session remembers each id whose binding the host changed until `dispose()`. See [switching tasks](MIGRATION.md#switch-tasks-in-one-session).
 
 | Member of `SurfaceSession` | Result |
 | --- | --- |

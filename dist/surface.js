@@ -697,8 +697,8 @@ export function createSurfaceSession(options = {}) {
         if (!s) {
             if (epoch !== null && closed.get(id)?.includes(epoch))
                 return stale("retired_epoch", `The surface was closed in the run "${epoch}". Start a new run with a new epoch.`);
-            if (epoch === null && closed.has(id) && scopeOf(id) !== undefined)
-                return stale("missing_epoch", "The surface was closed, and it has a scope. Send a new epoch with the start.");
+            if (epoch === null && closed.has(id) && (scopes.has(id) || defaultScope !== undefined))
+                return stale("missing_epoch", "This surface has used a scope. Send a new epoch when reopening it.");
             if (open >= limits.maxSurfaces)
                 return at("max_surfaces", `${limits.maxSurfaces} surfaces are open. Close one first.`);
         }
@@ -819,10 +819,7 @@ export function createSurfaceSession(options = {}) {
             throw new RangeError("setScope needs the id of a surface");
         if (disposed || (scope ?? defaultScope) === scopeOf(id))
             return false;
-        if (scope === undefined)
-            scopes.delete(id);
-        else
-            scopes.set(id, scope);
+        scopes.set(id, scope);
         close(id);
         return true;
     }

@@ -49,7 +49,7 @@ An event is applied whole or changes nothing. When the last column says "asks", 
 | `held` | `revision_gap` | It came early. It waits for the missing event or the start. | Nothing. After `gapTimeoutMs` the session asks. |
 | `stale` | `stale_revision` | Already known, or the action already has a result | Nothing |
 | `stale` | `retired_epoch` | An event of a run that ended | Nothing. For a new run, use a new epoch. |
-| `stale` | `missing_epoch` | The event lacks the current epoch, or a scoped surface reopened without one | Send the epoch with each event. |
+| `stale` | `missing_epoch` | The event lacks the current epoch, or a surface that has used a scope reopened without one | Send the epoch with each event. |
 | `stale` | `inactive_surface` | The host closed the surface | Send a start to open it again. |
 | `ignored` | `unsupported_event` | An unknown event type | Nothing. A producer sends changes as `surface.updated`. |
 | `ignored` | `unknown_action` | A result for an action that this session does not have | Check the action id. |
