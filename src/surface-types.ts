@@ -120,6 +120,8 @@ export type ActionRequest = Readonly<{
   /** Send this to the service as the idempotency key. It is the same after a retry, a reconnect and a reload. */
   id: string
   surfaceId: string
+  /** The host's scope of the surface. Absent without one. */
+  scope?: string
   epoch: string | null
   nodeId: string
   name: string
@@ -156,6 +158,8 @@ export type SurfaceStatus = "streaming" | "completed" | "failed"
 
 export type SurfaceInfo = Readonly<{
   id: string
+  /** What the host set with `scope` or `setScope`. Absent without one. No event can set it. */
+  scope?: string
   epoch: string | null
   revision: number
   status: SurfaceStatus
@@ -174,7 +178,7 @@ export type InputView = Readonly<{
   /** What the user sees now. null: nothing was chosen or typed. */
   value: InputValue | null
   source: "user" | "server" | "none"
-  /** The producer changed the value while the user's own value was in place. */
+  /** The producer changed the value while the user's own value was in place. Never render conflict.value when secret is set. */
   conflict?: Readonly<{ value: InputValue | null; revision: number }>
   problem?: InputProblem["code"]
   /** Never show the value as readable text: it is in a password field, or the user typed it into one before the producer changed the kind. */
@@ -247,6 +251,8 @@ export type SurfaceCheckpoint = Readonly<{
   version: 1
   surfaces: readonly Readonly<{
     id: string
+    /** Absent without a scope. A restore needs the same one. */
+    scope?: string
     epoch: string | null
     revision: number
     status: SurfaceStatus
@@ -266,7 +272,7 @@ export type SurfaceCheckpoint = Readonly<{
 
 export type RestoreResult =
   | Readonly<{ ok: true; surfaceIds: readonly string[] }>
-  | Readonly<{ ok: false; code: "invalid_checkpoint" | "unsupported_checkpoint" | "surface_exists"; message: string }>
+  | Readonly<{ ok: false; code: "invalid_checkpoint" | "unsupported_checkpoint" | "surface_exists" | "scope_mismatch"; message: string }>
 
 /** No property values, user input or arguments. */
 export type TraceEntry = Readonly<{
@@ -293,6 +299,11 @@ export type SurfaceSessionOptions = Readonly<{
   allowActions?: readonly string[]
   /** "never" (default): an unknown outcome needs `retryAction`. "same-id": the service removes duplicates, so a click may send again. */
   resend?: "never" | "same-id"
+  /** The task or object that every surface of this session belongs to, for example "trip-42". `setScope` can name another one for a surface. */
+  scope?: string
+  /** "scope" (default) retains values across steps. "visible" releases them when their controls disappear
+   * or become hidden, and prevents new presses from resolving those controls as arguments. */
+  inputRetention?: "scope" | "visible"
   onSnapshotNeeded?: (request: SnapshotRequest) => void
   onTrace?: (entry: TraceEntry) => void
   limits?: Partial<SurfaceLimits>
@@ -317,4 +328,11 @@ export type SurfaceSession = {
   /** Stops one surface: aborts its actions and forgets it. Other surfaces do not notice. */
   close(surfaceId: string): boolean
   dispose(): void
+}
+
+/** What `createSurfaceSession` returns. */
+export type ScopedSurfaceSession = SurfaceSession & {
+  /** Binds a surface, open or not, to a task or an object of the host. Omit `scope` to use the session default.
+   * A switch closes the surface and clears its values, actions and held events. Returns false for the same scope. */
+  setScope(surfaceId: string, scope?: string): boolean
 }

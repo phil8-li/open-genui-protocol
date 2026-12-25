@@ -129,7 +129,7 @@ ${e.limits} An update must advance the base revision by one. If any patch fails,
 ## Compatibility and boundaries
 
 - **Version & maturity:** \`v${version}\` (active 0.x release; 0.1.0 consumers continue to compile, and protocol 1 events still work in \`./surface\`).
-- **What was tested (see docs/COMPATIBILITY.md):** Node.js 22, 24, and 26, TypeScript 5.9, React 19 (and React 18 on the server), esbuild, and Chromium 153 (Linux CI recorded for 0.2.0). Safari, Firefox, mobile touch keypads, system IMEs, screen readers, and native UIKit/Compose renderers are not yet verified or shipped.
+- **What was tested (see docs/COMPATIBILITY.md):** Node.js 22 and 24 locally on Linux for 0.3.0 (plus 22, 24, and 26 in CI), TypeScript 5.9, React 19 (and React 18 on the server), esbuild, and Chromium 153 / Chrome 159. Safari, Firefox, mobile touch keypads, system IMEs, screen readers, and native UIKit/Compose renderers are not yet verified or shipped.
 - **Host boundary:** ${e.boundary}
 
 ## Get started

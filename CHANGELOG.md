@@ -2,6 +2,33 @@
 
 There are no tags and no npm releases. A version is a commit on `main`.
 
+## 0.3.0
+
+Host-controlled task scopes isolate user inputs, action ids, and checkpoints across tasks that reuse a surface id, while keeping multi-step workflows inside the same scope. Existing unscoped code runs without a change and produces identical action ids, traces, and checkpoints.
+
+**Compile-time note:** `RestoreResult` adds the `"scope_mismatch"` code. Exhaustive `switch` statements or `Record` maps over `RestoreResult` codes must handle `"scope_mismatch"` (existing unscoped hosts never see it at run time).
+
+### Added
+
+- `./surface`: host-controlled scopes via `createSurfaceSession({ scope })` and `session.setScope(surfaceId, scope?)` on `ScopedSurfaceSession`. Switching a surface's scope closes it (clearing live values, held events, and action records and aborting pending handlers) while keeping mounts attached for the next task. `scope` is recorded on `SurfaceInfo`, `ActionRequest`, `ActionRecord`, and `SurfaceCheckpoint` entries only when set, and enters the action id hash so separate tasks sharing an `action.key` never collide. No wire event or checkpoint can choose a scope. [Scope and retention](docs/PROTOCOL.md#scope-and-retention), [Switching tasks](docs/MIGRATION.md#switch-tasks-in-one-session)
+- `./surface`: `inputRetention: "scope" | "visible"` (`"scope"` default). `"visible"` drops user values once a committed event or restore leaves their control absent, degraded, hidden, or inside a hidden or replaced container, and refuses `setInput` and new `act` arguments for off-screen controls (`invalid_input`) while keeping explicit `retryAction(id)` tied to its original stored arguments.
+- `SurfaceCheckpoint`: optional `scope` on stored surfaces and actions (still `version: 1`) and `RestoreResult` code `"scope_mismatch"` when any stored surface or action does not match the host binding (including scoped vs unscoped in either direction). Rolling back to 0.2.x ignores the optional `scope` field.
+- `examples/palette-scopes.mjs`: runnable demo comparing multi-step same-scope retention, cross-scope isolation via `setScope`, `"visible"` vs `"scope"` retention, and password redaction across checkpoints, snapshots, recordings, and traces.
+
+### Changed
+
+- `./surface`: `createSurfaceSession` returns `ScopedSurfaceSession` (`SurfaceSession` with `setScope`). Existing `SurfaceSession` implementations remain compatible; hand-made sessions must return the same `SurfaceView` object while a surface stays open (until `close`) so `./react` keeps component state.
+- `./surface`: closing a surface id that has ever had a scope requires a fresh `epoch` on restart (`missing_epoch` if omitted), even after returning to the unscoped default.
+- `./inspect`: `redactEvent` and `createRecorder` retain `meta.source`, `meta.task`, and `meta.cause` only for valid protocol tags and redact all other metadata values.
+- `./surface` is 2.9% larger (+930 bytes, to 33,363 gzip), `./dom` 1.3% (+193 bytes, to 15,502), `./react` 3.7% (+69 bytes, to 1,937), and `./inspect` 1.5% (+48 bytes, to 3,191); `.`, `./events`, and `./tree` are unchanged. The budgets for `./surface`, `./dom`, and `./react` were raised for isolation, retention, password redaction, and renderer fixes. [Sizes](docs/PERFORMANCE.md#size)
+
+### Fixed
+
+- `./surface`: `restore` now preserves closed epochs for the surface id (except the restored run's epoch) so a late start of an ended run cannot revive after restoring an earlier checkpoint.
+- `./surface`: changing a field to `kind: "password"` now redacts earlier action records on that surface from future checkpoints (including restored records whose original input keys are unknown), preserves secrecy across retries without marking new ordinary arguments secret after `checkpoint({ inputs: false })`, and `toFlatState` omits producer password values on protocol 1 downgrade.
+- `./dom`: each mounted control now binds to the `SurfaceView` of its opening so late listeners or custom components from a closed surface cannot write into a reopened one; deferred removals, moves, and kind swaps flush when the composing control itself is removed; late cleanup of a removed node no longer clears queues of a replacement with the same id; hiding a focused control's container (including in the same patch that removes the child) moves focus to the next visible control instead of `body`; password conflicts show `"Updated."` (including mid-composition) instead of the producer's value; `data-surface-status` and `data-surface-waiting` clear on close; and stale compositions without focus are healed as a precaution for browsers that drop `compositionend`.
+- `./react`: `Surface` now keys its rendered fragment by the active `SurfaceView` object so closing and reopening a surface (or switching scope, surface, or session) in the same turn resets component and DOM state while preserving state across updates and new epochs of an open surface.
+
 ## 0.2.1
 
 A person always sees what happened to a request. Code for 0.2.0 compiles and runs without a change, and the messages are the same.

@@ -1,6 +1,6 @@
 # Open GenUI Protocol
 
-> Open GenUI Protocol v0.2.1 by Phil Li (Haoyang Li, phil8-li) — MIT license, active 0.x release.
+> Open GenUI Protocol v0.3.0 by Phil Li (Haoyang Li, phil8-li) — MIT license, active 0.x release.
 
 Open GenUI Protocol is a TypeScript library for streaming JSON into browser UI. It checks revisions and applies patches together without replacing unrelated fields.
 
@@ -39,19 +39,19 @@ By default, an event of a flat surface can contain up to 512 KiB of JSON, an upd
 
 ## Compatibility and boundaries
 
-- **Version & maturity:** `v0.2.1` (active 0.x release; 0.1.0 consumers continue to compile, and protocol 1 events still work in `./surface`).
-- **What was tested (see docs/COMPATIBILITY.md):** Node.js 22, 24, and 26, TypeScript 5.9, React 19 (and React 18 on the server), esbuild, and Chromium 153 (Linux CI recorded for 0.2.0). Safari, Firefox, mobile touch keypads, system IMEs, screen readers, and native UIKit/Compose renderers are not yet verified or shipped.
+- **Version & maturity:** `v0.3.0` (active 0.x release; 0.1.0 consumers continue to compile, and protocol 1 events still work in `./surface`).
+- **What was tested (see docs/COMPATIBILITY.md):** Node.js 22 and 24 locally on Linux for 0.3.0 (plus 22, 24, and 26 in CI), TypeScript 5.9, React 19 (and React 18 on the server), esbuild, and Chromium 153 / Chrome 159. Safari, Firefox, mobile touch keypads, system IMEs, screen readers, and native UIKit/Compose renderers are not yet verified or shipped.
 - **Host boundary:** Limit frame bytes before parsing JSON. Validate custom node schemas, scope drafts to a session and surface, and authorize each action in the host application. A model cannot grant permission to act.
 
 ## Get started
 
-Install `@phil8-li/open-genui-protocol@0.2.1` from its pinned GitHub tarball (not published to the npm registry):
+Install `@phil8-li/open-genui-protocol@0.3.0` from its pinned GitHub tarball (not published to the npm registry):
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/71496826cf36f8ee8c5c6a973cb23ee138bfd7b1
+npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/163b6ede6b1846b60569ec67088f7bcc6c41b313
 ```
 
-Or clone and test from source with Git, npm and Node.js 22 or newer (CI uses Node.js 22, 24 and 26). The MIT-licensed library has no runtime dependencies and 7 ES module entry points. The suite has 290+ Node tests.
+Or clone and test from source with Git, npm and Node.js 22 or newer (CI uses Node.js 22, 24 and 26). The MIT-licensed library has no runtime dependencies and 7 ES module entry points. The suite has 340+ Node tests.
 
 ```sh
 git clone https://github.com/phil8-li/open-genui-protocol.git

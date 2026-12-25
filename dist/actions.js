@@ -34,8 +34,8 @@ export function randomBits() {
 export const sameArguments = (a, b) => canonical(a) === canonical(b);
 const SECRET = "_s";
 export const isSecretId = (id) => id.endsWith(SECRET);
-export function actionId(surfaceId, epoch, nodeId, { name, key }, args, salt, secret = false) {
-    return `a_${digest(canonical([surfaceId, epoch ?? "", nodeId, name, key ?? args, ...(salt === undefined ? [] : [salt])]))}${secret ? SECRET : ""}`;
+export function actionId(surfaceId, epoch, nodeId, { name, key }, args, salt, secret = false, scope) {
+    return `a_${digest(canonical([surfaceId, epoch ?? "", nodeId, name, key ?? args, ...(salt === undefined ? [] : [salt]), ...(scope === undefined ? [] : [[scope]])]))}${secret ? SECRET : ""}`;
 }
 export function readOutcome(value) {
     if (!isRecord(value) || !isOutcomeStatus(value.status))
@@ -89,15 +89,16 @@ export class Ledger {
         else
             this.nodes.set(place, new Set([id]));
     }
-    delete(entry) {
+    delete(entry, abort = true) {
         const { id } = entry.record, place = placeOfRecord(entry.record), ids = this.nodes.get(place);
         entry.cancelTimer?.();
-        entry.controller?.abort();
         if (this.answers.get(place) === entry)
             this.answers.delete(place);
         this.entries.delete(id);
         if (ids?.delete(id) && !ids.size)
             this.nodes.delete(place);
+        if (abort)
+            entry.controller?.abort();
     }
 }
 export function resolveArguments(args, data, read) {

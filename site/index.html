@@ -77,7 +77,7 @@
       },
       "programmingLanguage": "TypeScript",
       "license": "https://opensource.org/licenses/MIT",
-      "version": "0.2.1",
+      "version": "0.3.0",
       "identifier": "@phil8-li/open-genui-protocol",
       "image": "https://phil8-li.github.io/open-genui-protocol/og.jpg"
     },
@@ -92,7 +92,7 @@
       },
       "applicationCategory": "DeveloperApplication",
       "operatingSystem": "Browser (ES2022 DOM), Node.js 22+",
-      "softwareVersion": "0.2.1",
+      "softwareVersion": "0.3.0",
       "license": "https://opensource.org/licenses/MIT",
       "isAccessibleForFree": true,
       "offers": {
@@ -161,7 +161,7 @@
     <div data-act class="intro">
       <div class="brand"><svg aria-hidden="true"><use href="#mark"/></svg>Open GenUI Protocol</div>
       <h1 id="title" tabindex="-1">Stream prices without losing focus.</h1>
-      <p class="visually-hidden">Open GenUI Protocol v0.2.1 by Phil Li (Haoyang Li, phil8-li) is an open-source MIT-licensed TypeScript library for streaming JSON into keyed browser UI.</p>
+      <p class="visually-hidden">Open GenUI Protocol v0.3.0 by Phil Li (Haoyang Li, phil8-li) is an open-source MIT-licensed TypeScript library for streaming JSON into keyed browser UI.</p>
       <p>Turn streaming JSON into interactive UI that keeps your draft and cursor in place as the price changes.</p>
       <div class="actions"><a class="btn primary" href="#demo">Try the studio <svg aria-hidden="true"><use href="#arrow"/></svg></a><a class="btn secondary" href="https://github.com/phil8-li/open-genui-protocol"><svg aria-hidden="true"><use href="#icon-github"/></svg>GitHub</a></div>
     </div>
@@ -204,17 +204,17 @@
   </section>
   <section id="facts" class="wrap section" aria-labelledby="facts-title">
     <h2 id="facts-title" class="visually-hidden">Protocol facts</h2>
-    <dl class="facts"><div><dt>7</dt><dd>ES module entry points</dd></div><div><dt>0</dt><dd>Runtime dependencies</dd></div><div><dt>290+</dt><dd>Node tests</dd></div><div><dt>256</dt><dd>Patches per event, max</dd></div></dl>
+    <dl class="facts"><div><dt>7</dt><dd>ES module entry points</dd></div><div><dt>0</dt><dd>Runtime dependencies</dd></div><div><dt>340+</dt><dd>Node tests</dd></div><div><dt>256</dt><dd>Patches per event, max</dd></div></dl>
   </section>
   <section id="compatibility" class="wrap section" aria-labelledby="compat-heading">
     <div class="section-head"><h2 id="compat-heading">Compatibility and honest limits</h2>
-      <p>Test results from <a href="https://github.com/phil8-li/open-genui-protocol/blob/main/docs/COMPATIBILITY.md">docs/COMPATIBILITY.md</a> for v0.2.1 (CI row recorded for v0.2.0; active 0.x release; 0.1.0 consumers continue to compile without changes). Page updated 2026-12-25.</p></div>
+      <p>Test results from <a href="https://github.com/phil8-li/open-genui-protocol/blob/main/docs/COMPATIBILITY.md">docs/COMPATIBILITY.md</a> for v0.3.0 (active 0.x release; 0.1.0 consumers continue to compile without changes). Page updated 2026-12-25.</p></div>
     <div class="compat-wrap" tabindex="0" role="region" aria-labelledby="compat-heading">
       <table class="compat-table">
         <thead><tr><th scope="col">Environment</th><th scope="col">Status</th><th scope="col">What was tested</th></tr></thead>
         <tbody>
-          <tr><th scope="row">Node.js 22, 24, 26</th><td>Tested</td><td>Clean install, build, typecheck, 290+ Node tests, packed consumer with and without React</td></tr>
-          <tr><th scope="row">Chromium 153</th><td>Tested</td><td>93 control/event combinations, IME composition via CDP, 5,000 random events, keyboard focus order</td></tr>
+          <tr><th scope="row">Node.js 22, 24, 26</th><td>Tested</td><td>Clean install, build, typecheck, 340+ Node tests, packed consumer with and without React (22 &amp; 24 locally on Linux for 0.3.0; 22, 24, 26 in CI)</td></tr>
+          <tr><th scope="row">Chromium 153 &amp; Chrome 159</th><td>Tested</td><td>93 control/event combinations, CDP IME composition, scope switching &amp; focus recovery (Chrome 159), 5,000 random events, keyboard focus order</td></tr>
           <tr><th scope="row">TypeScript 5.9 &amp; React 19</th><td>Tested</td><td>Strict NodeNext &amp; bundler types; React 19 in browser/server, React 18 on server only</td></tr>
           <tr><th scope="row">Safari, Firefox &amp; mobile</th><td>Not verified</td><td>Not yet tested in Safari/Firefox apps, mobile touch keypads, system IMEs, or screen readers</td></tr>
           <tr><th scope="row">Native iOS / Android</th><td>No renderer</td><td>Mapping guide in docs only; no SwiftUI, UIKit, or Compose renderer ships in this package</td></tr>
@@ -233,7 +233,7 @@
       </article>
       <article>
         <h3>Documentation and maturity</h3>
-        <p><strong>v0.2.1 (active 0.x):</strong> Protocol 2 sessions in <code>./surface</code> also read protocol 1 events, and 0.1.0 entry points remain intact.</p>
+        <p><strong>v0.3.0 (active 0.x):</strong> Protocol 2 sessions in <code>./surface</code> also read protocol 1 events, and 0.1.0 entry points remain intact.</p>
         <ul class="doc-links">
           <li><a href="https://github.com/phil8-li/open-genui-protocol/blob/main/docs/PROTOCOL.md">Protocol</a></li>
           <li><a href="https://github.com/phil8-li/open-genui-protocol/blob/main/docs/API.md">API reference</a></li>
@@ -247,9 +247,9 @@
     </div>
   </section>
   <section id="start" class="wrap section">
-    <div class="section-head"><h2>Run a checkout on your machine</h2><p>Install v0.2.1 from the pinned GitHub tarball or run the tests from source with Node.js 22 or later.</p></div>
+    <div class="section-head"><h2>Run a checkout on your machine</h2><p>Install v0.3.0 from the pinned GitHub tarball or run the tests from source with Node.js 22 or later.</p></div>
     <div class="paths">
-      <article class="path-wide"><h3>Install the pinned package</h3><p>Not published to the npm registry. Add <code>@phil8-li/open-genui-protocol@0.2.1</code> to any ES module project:</p><div class="path-cmd"><code>npm install https://codeload.github.com/<wbr>phil8-li/<wbr>open-genui-protocol/<wbr>tar.gz/<wbr>71496826cf36f8ee8c5c6a973cb23ee138bfd7b1</code><button data-copy aria-label="Copy pinned tarball install command"><svg aria-hidden="true"><use href="#icon-copy"/></svg></button></div></article>
+      <article class="path-wide"><h3>Install the pinned package</h3><p>Not published to the npm registry. Add <code>@phil8-li/open-genui-protocol@0.3.0</code> to any ES module project:</p><div class="path-cmd"><code>npm install https://codeload.github.com/<wbr>phil8-li/<wbr>open-genui-protocol/<wbr>tar.gz/<wbr>163b6ede6b1846b60569ec67088f7bcc6c41b313</code><button data-copy aria-label="Copy pinned tarball install command"><svg aria-hidden="true"><use href="#icon-copy"/></svg></button></div></article>
       <article><h3>Clone and install</h3><p>Fetch the MIT source and install the locked development tools.</p><div class="path-cmd"><code>git clone https://github.com/<wbr>phil8-li/<wbr>open-genui-protocol.git
 cd open-genui-protocol
 npm ci</code><button data-copy aria-label="Copy install commands"><svg aria-hidden="true"><use href="#icon-copy"/></svg></button></div></article>

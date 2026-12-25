@@ -62,7 +62,7 @@ const samples = {
     [`${SESSION}; const socket = {}`, `socket.onmessage({ data: start }); console.log(recorder.recording().events.length, session.surfaceIds())`, /^1 \[ 'checkout' \]/],
     [`${SESSION}; const recording = { format: "open-genui-recording", version: 1, dropped: 0, events: [{ at: 0, event: JSON.parse(start) }] }`, `console.log(results[0].outcome)`, /^applied/],
     [`${SESSION.replace("const session = api.createSurfaceSession()", "const { createSurfaceSession } = api")}`, `session.receive(start); console.log(inspector.counts())`, /'event:applied': 1/],
-    [`${SESSION}; session.receive(start)`, "", /^field #name "Name"/],
+    [`${SESSION}; session.receive(start)`, "console.log(preview)", /^field #name "Name"/],
   ],
   "docs/MIGRATION.md": [
     [`${FLAT}; renderKeyed(root, state, { drafts }); state = flat.apply(state, update); renderKeyed(root, state, { drafts })`.replace("const { renderKeyed, replay } = flat", "const { renderKeyed } = flat").replaceAll("const plan =", "const planOf =").replaceAll("plan(", "planOf("), `console.log(JSON.stringify(fields))`, /"value":"basic","source":"default","held":"pro"/],
@@ -77,6 +77,7 @@ const samples = {
     [`${FLAT}; const surfaceId = "job", actionKeys = new Set([JSON.stringify(["job", "go"])]), send = async () => { throw Error("offline") }, options = { drafts, actionKeys }`, `await onSelect("go"); console.log(actionKeys.size)`, /^0/],
     [`import { createTreeSession } from "@phil8-li/open-genui-protocol/tree"; const group = { id: "items", type: "group", children: [{ id: "a", type: "text", text: "1" }] }, snapshotFromServer = { id: "r", children: [group] }, session = createTreeSession(snapshotFromServer), a = session.getNode("a")`,
       `console.log(session.getNode("a") === a, session.getNode("items").title)`, /^true undefined/],
+    ["", "", /^scope_mismatch\nKyoto\n$/],
     [`${DOM} ${SESSION}; import { renderKeyed } from "@phil8-li/open-genui-protocol"; const { toFlatState } = api, root = dom.root; session.receive(start); const view = session.surface("checkout"); view.setInput("name", "Ada")`,
       `console.log(omitted, drafts, root.children.length)`, /^\[\] Map\(1\) \{ 'name' => 'Ada' \} 1/],
   ],
@@ -182,7 +183,7 @@ test("TROUBLESHOOTING.md has every code", () => {
   const codes = [["dist/surface-types.d.ts", "SurfaceCode"], ["dist/surface-types.d.ts", "ActCode"], ["dist/index.d.ts", "SurfaceErrorCode"], ["dist/tree.d.ts", "TreeRejectionCategory"]]
     .flatMap(([file, name]) => union(file, name))
   assert.ok(codes.length > 50)
-  assert.deepEqual([...codes, "invalid_checkpoint", "unsupported_checkpoint", "surface_exists"].filter((code) => !page.includes(`\`${code}\``)), [])
+  assert.deepEqual([...codes, "invalid_checkpoint", "unsupported_checkpoint", "surface_exists", "scope_mismatch"].filter((code) => !page.includes(`\`${code}\``)), [])
 })
 
 test("every link inside the repository has a target", () => {

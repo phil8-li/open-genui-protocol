@@ -147,7 +147,8 @@ Answer with a `surface.started` that has the present state, revision and epoch.
 
 | The surface | `surface.started` | Result |
 | --- | --- | --- |
-| does not exist | any | opens it |
+| closed, and this id has used a scope | without an epoch | `missing_epoch` |
+| otherwise not open | any except a retired epoch | opens it |
 | same epoch | revision above; or equal while a snapshot is wanted or after a failure | `applied`, a snapshot |
 | same epoch | otherwise | `stale_revision` |
 | any | with an epoch that ended, or in which the surface was closed | `retired_epoch` |
@@ -177,14 +178,38 @@ A component can own one property, for example `value` of a field, `checked`, `op
 For a delivered value, a `set`, an `append`, or a `data` operation at the bound path or above it counts as a write even when the value is the same. So `set` with an empty value clears a form after it was sent.
 A `replace`, an `insert` and a snapshot carry every property of a node, also the ones that nobody meant to change. So they count only when they bring another value. To clear a form whose value was already empty, send `set`.
 
-While a node is degraded, its value is kept but hidden, and `setInput`, `clearInput` and `resolveConflict` return `false`.
+By default, while a node is degraded, its value is kept but hidden, and `setInput`, `clearInput` and `resolveConflict` return `false`.
 
-Removal, replacement, another component, a snapshot and a new epoch keep the user's value. It returns when a component that owns the same property returns under the same id. An action can send
+By default, removal, replacement, another component, a snapshot and a new epoch keep the user's value. It returns when a component that owns the same property returns under the same id. An action can send
 it while the control is away, so earlier steps of a workflow stay part of the request. A value that was typed into a password field never enters a checkpoint, the trace or a stored action.
-Its `input` has `secret: true`, also after the producer changed the `kind`. Never draw such a value as readable text.
+Its `input` has `secret: true`, also after the producer changed the `kind`. Never draw such a value or its `conflict.value` as readable text. Changing a field to password also hides earlier requests that sent its input from future checkpoints. A restored record lacks input references. On this change the next checkpoint omits arguments from **all restored requests on that surface**, even unrelated ones. In-memory retries still work. After another restore, re-enter values or, for a keyed action, check the result with the service before using a new key.
+
+Do not put secrets in producer content, ids, tags or service messages. Snapshots preserve the producer's own content, not user edits. Treat live views, action records and requests as sensitive; use `checkpoint()` for persistence, not `actions()` or `inputs()`.
 
 `input.problem` is one of `required`, `too_long`, `bad_number`, `too_small`, `too_large`, `bad_format`, `not_an_option`. The last one means that the value is no option of the field, no row of the table, or no point of the chart, for example because the chosen row is gone. A row counts when it is a child of the table and is shown as a `row` that is not degraded. The table is reported as changed when its chosen row stops to count, or counts again.
 An action whose arguments name a control with a problem is refused with `invalid_input`. These checks help the user. The service must check again.
+
+## Scope and retention
+
+A surface id names a place on screen. The host's `scope` names the task in that place. The producer's `epoch` names one run within the task. Changing the run alone does **not** clear the form.
+
+- Use `createSurfaceSession({ scope: "trip-1" })` for a single task. In a shared session, call `session.setScope(id, "trip-2")` before delivering the next task's events. No event field, including `meta.task`, can change the binding.
+- A switch closes just that surface. The mount stays, the old view refuses writes, held events and user values go, pending handlers receive an abort signal, and all action records for that id are removed. Late promises cannot settle the new request. Aborting does not undo a service call.
+- Start again with a fresh epoch. When an id has ever had a scope, a start without an epoch after a close is stale (`missing_epoch`), even after returning to the unscoped default. The first start and ids that never had a scope need no epoch. Ended epochs stay retired across a switch or restore, except the specific run recovered by restore. The limits below apply.
+- Stop the old stream before switching. An unseen epoch has no known owner. A wire snapshot contains producer content, **not** proof of ownership: only deliver it on the right stream.
+
+`inputRetention` controls how long a user value lives **within** a task:
+
+| Policy | When the user value goes away |
+| --- | --- |
+| `"scope"` (default) | When the surface closes, its scope changes, or the rules in [User input](#user-input) release it. |
+| `"visible"` | Also when a committed event or a restore leaves the control absent, degraded, unable to own that value, hidden, or inside a hidden or replaced container. This includes an unmet root requirement. |
+
+Visibility follows the protocol, not CSS or the viewport. A closed disclosure still counts. A move, a remove and insert in one update, or a new run that keeps the control visible retains the input. A refused update never releases it.
+
+In `"visible"` mode `setInput` refuses off-screen controls. A new `act` cannot read them via `$input`, not even a hidden producer value. If the request could otherwise run it returns `invalid_input`; a pending or completed keyed action still reports its existing state. Use a literal or `$bind` for fixed producer data. An empty optional control on screen can still supply `null`.
+
+This policy does not erase past requests. `retryAction(id)` is an explicit host request to resend its **original** stored arguments, even after the field disappears. Use `checkpoint({ inputs: false })` to omit stored arguments and values. In JavaScript a supplied policy other than `"scope"` uses the stricter rules; omitting it or passing `undefined` keeps the default.
 
 ## Actions
 
@@ -208,7 +233,7 @@ not an event, not a restore, not a new subscriber.
   `message` of its own, but `last` still says why. The node is in `updated` when `last` changes. `last` ends when the node sends a new request, when a new epoch starts, and when the node is removed (not when one event removes it and inserts it again).
   An answer that arrives while the node is away waits for its return. An answer that arrives after a newer press is shown too, because it is news: compare `last.id` with the ids in `session.actions()`.
 - `retryAction(id)` sends a failed, rejected or unknown action again with its first arguments. The `signal` of the earlier attempt aborts then, and also on `close` and `dispose`.
-- The id is made from the surface, epoch, node, name and arguments, or from `action.key` instead of the arguments. The same intent has the same id after a double click, a reconnect, a reload and even a lost ledger.
+- The id is made from the surface, epoch, node, name and arguments, or from `action.key` instead of the arguments. When present, the host scope is also part of the id, even with a key and no epoch. Without a scope the id is unchanged. The same intent has the same id after a double click, a reconnect, a reload and even a lost ledger.
   Another argument is another intent. A key with other arguments gives `key_conflict`.
 - `repeat: true` lets a button send the same intent more than once. A control that sends its `action` on change repeats by default. Each press is a new request with a new id, also while an earlier one is `pending` or `unknown`.
   There is one exception: when the last request `failed`, the same arguments go out again under its id with `attempt + 1`, because the service can have done it and its answer got lost. Other arguments, and a press after `rejected`, get a new id.
@@ -238,6 +263,7 @@ Each action has `last`, which says whether its node still shows that answer. A c
 A restore can also bring actions of a surface that is open already. It is told in a change with the cause `action`, and an answer from the file never replaces what the session knows about the node. Version 0.2.0 reads the checkpoints of later 0.2 versions and skips `last`.
 Held events are not part of it: after a reconnect the producer sends them again, or a snapshot. `checkpoint({ inputs: false })` leaves out all user values and arguments.
 
+- Version 1 stores an optional `scope` per surface and per action. After validating the file, `restore` compares each with the host binding for that surface id, including the absence of a scope. A single difference returns `scope_mismatch`, even for an open surface. No file can select its own scope. This check cannot detect a forged file: protect storage and verify ownership.
 - Save the checkpoint inside `onAction` before you send. The record is already `pending`, so a crash cannot make a second request with a new id.
 - A checkpoint with a larger `version` gives `unsupported_checkpoint` and changes nothing. Keep the stored bytes.
 

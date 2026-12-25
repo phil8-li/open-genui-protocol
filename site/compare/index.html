@@ -67,7 +67,7 @@
       },
       "programmingLanguage": "TypeScript",
       "license": "https://opensource.org/licenses/MIT",
-      "version": "0.2.1",
+      "version": "0.3.0",
       "identifier": "@phil8-li/open-genui-protocol",
       "image": "https://phil8-li.github.io/open-genui-protocol/og.jpg"
     },
@@ -82,7 +82,7 @@
       },
       "applicationCategory": "DeveloperApplication",
       "operatingSystem": "Browser (ES2022 DOM), Node.js 22+",
-      "softwareVersion": "0.2.1",
+      "softwareVersion": "0.3.0",
       "license": "https://opensource.org/licenses/MIT",
       "isAccessibleForFree": true,
       "offers": {
@@ -212,10 +212,10 @@
         },
         {
           "@type": "Question",
-          "name": "How do I install Open GenUI Protocol v0.2.1?",
+          "name": "How do I install Open GenUI Protocol v0.3.0?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Open GenUI Protocol is not published on the npm registry. Install v0.2.1 directly from its pinned GitHub tarball URL with npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/71496826cf36f8ee8c5c6a973cb23ee138bfd7b1. It requires Node.js 22+ for tooling and ships ES2022 modules with zero runtime dependencies."
+            "text": "Open GenUI Protocol is not published on the npm registry. Install v0.3.0 directly from its pinned GitHub tarball URL with npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/163b6ede6b1846b60569ec67088f7bcc6c41b313. It requires Node.js 22+ for tooling and ships ES2022 modules with zero runtime dependencies."
           }
         },
         {
@@ -223,7 +223,7 @@
           "name": "Which browsers, frameworks, and protocol versions are compatible?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Node.js 22, 24, and 26, TypeScript 5.9, React 19 (and React 18 on the server), and Chromium 153 are tested. Protocol 2 sessions in ./surface also read protocol 1 events, and 0.1.0 consumers continue to compile without changes. Safari, Firefox, mobile touch keypads, system IMEs, screen readers, and native UIKit/Compose renderers are not yet verified or shipped."
+            "text": "Node.js 22, 24, and 26, TypeScript 5.9, React 19 (and React 18 on the server), and Chromium 153 / Chrome 159 are tested. Protocol 2 sessions in ./surface also read protocol 1 events, and 0.1.0 consumers continue to compile without changes. Safari, Firefox, mobile touch keypads, system IMEs, screen readers, and native UIKit/Compose renderers are not yet verified or shipped."
           }
         }
       ]
@@ -274,8 +274,8 @@
         <div><dt>Can a completed stream place an order?</dt><dd>No. Completion enables the button. The host must validate the selected action and authorize the order separately. A failed stream keeps actions disabled.</dd></div>
         <div><dt>Can I render without a browser?</dt><dd>Yes. The renderText function produces a plain-text view from a surface state. Use it for a transcript or a fallback where controls are unavailable.</dd></div>
         <div><dt>What does the library depend on?</dt><dd>The MIT-licensed package has no runtime dependencies. React is an optional peer for the React adapter only. Use Node.js 22 or newer to build and test it. The DOM renderers need a DOM.</dd></div>
-        <div><dt>How do I install Open GenUI Protocol v0.2.1?</dt><dd>Open GenUI Protocol is not published on the npm registry. Install v0.2.1 directly from its pinned GitHub tarball URL with npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/71496826cf36f8ee8c5c6a973cb23ee138bfd7b1. It requires Node.js 22+ for tooling and ships ES2022 modules with zero runtime dependencies.</dd></div>
-        <div><dt>Which browsers, frameworks, and protocol versions are compatible?</dt><dd>Node.js 22, 24, and 26, TypeScript 5.9, React 19 (and React 18 on the server), and Chromium 153 are tested. Protocol 2 sessions in ./surface also read protocol 1 events, and 0.1.0 consumers continue to compile without changes. Safari, Firefox, mobile touch keypads, system IMEs, screen readers, and native UIKit/Compose renderers are not yet verified or shipped.</dd></div>
+        <div><dt>How do I install Open GenUI Protocol v0.3.0?</dt><dd>Open GenUI Protocol is not published on the npm registry. Install v0.3.0 directly from its pinned GitHub tarball URL with npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/163b6ede6b1846b60569ec67088f7bcc6c41b313. It requires Node.js 22+ for tooling and ships ES2022 modules with zero runtime dependencies.</dd></div>
+        <div><dt>Which browsers, frameworks, and protocol versions are compatible?</dt><dd>Node.js 22, 24, and 26, TypeScript 5.9, React 19 (and React 18 on the server), and Chromium 153 / Chrome 159 are tested. Protocol 2 sessions in ./surface also read protocol 1 events, and 0.1.0 consumers continue to compile without changes. Safari, Firefox, mobile touch keypads, system IMEs, screen readers, and native UIKit/Compose renderers are not yet verified or shipped.</dd></div>
       </dl>
     </section>
     <nav class="guide-links" aria-label="Source and tests">

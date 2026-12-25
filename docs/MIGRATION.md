@@ -221,18 +221,46 @@ Move one surface at a time. Both entries can run in one page.
 
 The elements differ: `./dom` has its own markup and its own `data-` attributes, so check your styles and tests.
 
+## Switch tasks in one session
+
+No change is needed for a single unscoped task. Keep `inputRetention: "scope"` (the default) for a wizard whose last step submits earlier fields. For a form that must read only controls still shown, use `createSurfaceSession({ inputRetention: "visible" })`; this works with or without a scope, but does not separate tasks that share visible controls. Separate sessions isolate live values and actions, but cannot on their own distinguish identical action ids or reject another task's checkpoint. Give each its own `scope`. To reuse a mount, switch one surface instead:
+
+```js
+import { createSurfaceSession } from "@phil8-li/open-genui-protocol/surface"
+
+const session = createSurfaceSession()
+const start = (epoch) => session.receive({ v: 2, type: "surface.started", data: {
+  surfaceId: "trip", epoch, revision: 0, root: { children: [{ id: "city", type: "field", label: "City" }] }
+} })
+session.setScope("trip", "trip-1")
+start("a")
+session.surface("trip").setInput("city", "Kyoto")
+const first = session.checkpoint()
+
+// Stop the first stream before accepting events from the second.
+session.setScope("trip", "trip-2")
+start("b")
+console.log(session.restore(first).code) // scope_mismatch
+session.setScope("trip", "trip-1")
+if (session.restore(first).ok) console.log(session.surface("trip").getNode("city").input.value) // Kyoto
+```
+
+`checkpoint()` includes all surfaces. To resume only one, keep its entry in `surfaces` and its records in `actions` (by `surfaceId`). `close(id)` clears live state but keeps the binding. Use a fresh epoch on reopening. An old `SurfaceSession` type annotation still works; use the inferred return type or `ScopedSurfaceSession` to call `setScope`. Handle `scope_mismatch` in exhaustive `RestoreResult` checks.
+
+Old unscoped files restore into unscoped sessions. To migrate, first verify the owner outside the file. Set `scope` on **both** the stored surfaces and their actions in trusted storage. Old ids remain unscoped, so settle outstanding requests with the service before accepting new presses. **Rollback to 0.2.x loses scope checks**: it reads version 1 but ignores the optional scope. Keep files separated by owner, or do not load them there.
+
 ## Go back
 
 Pin the commit that you had before. The package writes nothing by itself, so there is no data to convert. Check these first:
 
 - **A producer that sends `epoch` or protocol 2.** Stop that first. Version 0.1.0 refuses such events.
 - **Stored `State` and `ReplayCheckpoint`.** They stay usable. A state can have `epoch` and a checkpoint can have `retiredEpochs`. Version 0.1.0 ignores both fields when you pass them to `replay`, but it drops `epoch` from the next state.
-- **Surfaces in a session.** `toFlatState(view)` gives a state for the old entry, and `view.inputs()` gives the user's values. `omitted` names every node that the old entry cannot show. A control that offers nothing, for example a degraded one, comes as text. Actions with arguments have no form there.
+- **Surfaces in a session.** `toFlatState(view)` gives a state for the old entry, and `view.inputs()` gives the user's values. `omitted` names every node that the old entry cannot show. A control that offers nothing, for example a degraded one, comes as text. Actions with arguments have no form there. Protocol 1 cannot mask passwords. `toFlatState` omits the value of a password field; never attach a secret draft to it.
 - **Stored session checkpoints.** Version 0.1.0 cannot read them. Keep the files. They work again after the next upgrade.
 
 ```js
 const { state, omitted } = toFlatState(view)
-const drafts = new Map(view.inputs().filter(({ source }) => source === "user").map(({ nodeId, value }) => [nodeId, String(value)]))
+const drafts = new Map(view.inputs().filter(({ source, secret }) => source === "user" && !secret).map(({ nodeId, value }) => [nodeId, String(value)]))
 if (omitted.length === 0) renderKeyed(root, state, { drafts })
 ```
 

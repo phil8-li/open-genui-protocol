@@ -10,7 +10,9 @@ export type LedgerEntry = {
   record: ActionRecord
   /** The user's values that this action delivered, by input key. Unknown after a restore. */
   sent?: ReadonlyMap<string, InputValue | null>
-  /** An argument came from a password field, so the arguments never leave this session. */
+  /** A checkpoint does not identify the original inputs, even if a retry reconstructs some of them. */
+  restored?: true
+  /** Arguments may contain a password. Omit them from every checkpoint. */
   secret: boolean
   /** The arguments are gone: the checkpoint did not hold them. */
   opaque: boolean
@@ -60,8 +62,8 @@ const SECRET = "_s"
 export const isSecretId = (id: string): boolean => id.endsWith(SECRET)
 
 /** The same intent has the same id in every session. `salt` makes an id that nobody can predict or guess back. */
-export function actionId(surfaceId: string, epoch: string | null, nodeId: string, { name, key }: Intent, args: JsonObject, salt?: string, secret = false): string {
-  return `a_${digest(canonical([surfaceId, epoch ?? "", nodeId, name, key ?? args, ...(salt === undefined ? [] : [salt])]))}${secret ? SECRET : ""}`
+export function actionId(surfaceId: string, epoch: string | null, nodeId: string, { name, key }: Intent, args: JsonObject, salt?: string, secret = false, scope?: string): string {
+  return `a_${digest(canonical([surfaceId, epoch ?? "", nodeId, name, key ?? args, ...(salt === undefined ? [] : [salt]), ...(scope === undefined ? [] : [[scope]])]))}${secret ? SECRET : ""}`
 }
 
 export function readOutcome(value: unknown): ActionOutcome | undefined {
@@ -124,13 +126,13 @@ export class Ledger {
   }
 
   /** Stops the timer, tells the handler to stop, and forgets the entry. */
-  delete(entry: LedgerEntry): void {
+  delete(entry: LedgerEntry, abort = true): void {
     const { id } = entry.record, place = placeOfRecord(entry.record), ids = this.nodes.get(place)
     entry.cancelTimer?.()
-    entry.controller?.abort()
     if (this.answers.get(place) === entry) this.answers.delete(place)
     this.entries.delete(id)
     if (ids?.delete(id) && !ids.size) this.nodes.delete(place)
+    if (abort) entry.controller?.abort()
   }
 }
 

@@ -16,6 +16,15 @@ import type {
   ViewNode,
 } from "./surface-types.ts"
 
+/** A key for each view. A surface that opens again has a new view, so its components start again and keep no state of the one before. */
+const viewKeys = new WeakMap<SurfaceView, number>()
+let viewSeq = 0
+function keyOf(view: SurfaceView): number {
+  let key = viewKeys.get(view)
+  if (!key) viewKeys.set(view, (key = ++viewSeq))
+  return key
+}
+
 const EMPTY_IDS: readonly string[] = Object.freeze([])
 
 type Listener = () => void
@@ -268,13 +277,14 @@ export function Surface(props: {
   const { session, surfaceId, components, fallback, renderAlert } = props
   const info = useSurface(session, surfaceId)
   const childIds = useSurfaceChildren(session, surfaceId, surfaceId)
-  if (!info) return null
+  const view = session.surface(surfaceId)
+  if (!info || !view) return null
   if (info.missing.length > 0) {
     return createElement("p", { "data-surface-fallback": "true" }, info.fallback || "Unsupported surface requirements.")
   }
   return createElement(
     Fragment,
-    null,
+    { key: keyOf(view) },
     childIds.map((cid) =>
       createElement(SurfaceNodeView, {
         key: cid,

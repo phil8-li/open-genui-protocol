@@ -1,6 +1,6 @@
 # Open GenUI Protocol
 
-Open GenUI Protocol (`v0.2.1`, active 0.x release) is an MIT-licensed TypeScript library by [Phil Li (Haoyang Li)](https://www.haoyangli.com) ([`@phil8-li`](https://github.com/phil8-li)) that turns a stream of JSON events into an interactive interface. A model, a tool or a server describes forms, tables, charts and buttons. Your application shows them, keeps what the user types while the stream goes on, and decides which actions run.
+Open GenUI Protocol (`v0.3.0`, active 0.x release) is an MIT-licensed TypeScript library by [Phil Li (Haoyang Li)](https://www.haoyangli.com) ([`@phil8-li`](https://github.com/phil8-li)) that turns a stream of JSON events into an interactive interface. A model, a tool or a server describes forms, tables, charts and buttons. Your application shows them, keeps what the user types while the stream goes on, and decides which actions run.
 
 [Interactive demo](https://phil8-li.github.io/open-genui-protocol/) · [Setup guide](https://phil8-li.github.io/open-genui-protocol/setup.md) · [Compare approaches](https://phil8-li.github.io/open-genui-protocol/compare/) · [Agent index](https://phil8-li.github.io/open-genui-protocol/llms.txt)
 
@@ -28,7 +28,7 @@ The package is not on the npm registry. Install one commit from GitHub:
 mkdir genui-quickstart
 cd genui-quickstart
 npm init -y
-npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/71496826cf36f8ee8c5c6a973cb23ee138bfd7b1
+npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/163b6ede6b1846b60569ec67088f7bcc6c41b313
 ```
 
 You need Node.js 22 or newer for the tools. The code is ES modules only.

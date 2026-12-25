@@ -2,7 +2,7 @@
 
 > Open GenUI Protocol is a TypeScript library for streaming JSON into browser UI. It checks revisions and applies patches together without replacing unrelated fields.
 
-Version `v0.2.1` (active 0.x release) by [Phil Li (Haoyang Li)](https://www.haoyangli.com). MIT license. TypeScript source, 7 ESM exports, zero runtime dependencies, React >=18 optional peer for `./react`. Node.js 22 or newer for development. By default, an event of a flat surface can contain up to 512 KiB of JSON, an update can carry 1 to 256 patches, and the surface can hold up to 128 items. A nested surface can take events up to 4 MiB and hold up to 10,000 nodes.
+Version `v0.3.0` (active 0.x release) by [Phil Li (Haoyang Li)](https://www.haoyangli.com). MIT license. TypeScript source, 7 ESM exports, zero runtime dependencies, React >=18 optional peer for `./react`. Node.js 22 or newer for development. By default, an event of a flat surface can contain up to 512 KiB of JSON, an update can carry 1 to 256 patches, and the surface can hold up to 128 items. A nested surface can take events up to 4 MiB and hold up to 10,000 nodes.
 
 ## Guides
 
@@ -19,7 +19,7 @@ Version `v0.2.1` (active 0.x release) by [Phil Li (Haoyang Li)](https://www.haoy
 Pinned GitHub tarball (not on the npm registry):
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/71496826cf36f8ee8c5c6a973cb23ee138bfd7b1
+npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/163b6ede6b1846b60569ec67088f7bcc6c41b313
 ```
 
 ## Source
