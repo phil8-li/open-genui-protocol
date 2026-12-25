@@ -181,7 +181,9 @@ By default, while a node is degraded, its value is kept but hidden, and `setInpu
 
 By default, removal, replacement, another component, a snapshot and a new epoch keep the user's value. It returns when a component that owns the same property returns under the same id. An action can send
 it while the control is away, so earlier steps of a workflow stay part of the request. A value that was typed into a password field never enters a checkpoint, the trace or a stored action.
-Its `input` has `secret: true`, also after the producer changed the `kind`. Never draw such a value as readable text.
+Its `input` has `secret: true`, also after the producer changed the `kind`. Never draw such a value or its `conflict.value` as readable text. Changing a field to password also hides earlier requests that sent its input from future checkpoints. A restored record lacks input references. On this change the next checkpoint omits arguments from **all restored requests on that surface**, even unrelated ones. In-memory retries still work. After another restore, re-enter values or, for a keyed action, check the result with the service before using a new key.
+
+Do not put secrets in producer content, ids, tags or service messages. Snapshots preserve the producer's own content, not user edits. Treat live views, action records and requests as sensitive; use `checkpoint()` for persistence, not `actions()` or `inputs()`.
 
 `input.problem` is one of `required`, `too_long`, `bad_number`, `too_small`, `too_large`, `bad_format`, `not_an_option`. The last one means that the value is no option of the field, no row of the table, or no point of the chart, for example because the chosen row is gone. A row counts when it is a child of the table and is shown as a `row` that is not degraded. The table is reported as changed when its chosen row stops to count, or counts again.
 An action whose arguments name a control with a problem is refused with `invalid_input`. These checks help the user. The service must check again.

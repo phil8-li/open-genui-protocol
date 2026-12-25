@@ -62,7 +62,7 @@ const samples = {
     [`${SESSION}; const socket = {}`, `socket.onmessage({ data: start }); console.log(recorder.recording().events.length, session.surfaceIds())`, /^1 \[ 'checkout' \]/],
     [`${SESSION}; const recording = { format: "open-genui-recording", version: 1, dropped: 0, events: [{ at: 0, event: JSON.parse(start) }] }`, `console.log(results[0].outcome)`, /^applied/],
     [`${SESSION.replace("const session = api.createSurfaceSession()", "const { createSurfaceSession } = api")}`, `session.receive(start); console.log(inspector.counts())`, /'event:applied': 1/],
-    [`${SESSION}; session.receive(start)`, "", /^field #name "Name"/],
+    [`${SESSION}; session.receive(start)`, "console.log(preview)", /^field #name "Name"/],
   ],
   "docs/MIGRATION.md": [
     [`${FLAT}; renderKeyed(root, state, { drafts }); state = flat.apply(state, update); renderKeyed(root, state, { drafts })`.replace("const { renderKeyed, replay } = flat", "const { renderKeyed } = flat").replaceAll("const plan =", "const planOf =").replaceAll("plan(", "planOf("), `console.log(JSON.stringify(fields))`, /"value":"basic","source":"default","held":"pro"/],

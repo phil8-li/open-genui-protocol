@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { createSurfaceSession } from "../dist/surface.js"
+import { createSurfaceSession, toFlatState } from "../dist/surface.js"
+import { createRecorder, outline, redactEvent } from "../dist/inspect.js"
 import { group, open, stream } from "./surface-fixtures.mjs"
 
 const field = { id: "color", type: "field", label: "Color" }
@@ -288,4 +289,98 @@ test("visible: hiding an input does not let a keyed press override a receipt or 
       assert.deepEqual(calls[1].args, { color: "red" })
     }
   }
+})
+
+const password = set("color", { kind: "password" })
+const fail = () => ({ status: "failed" })
+
+test("switching a field to password redacts arguments sent before the switch", () => {
+  const { view, session, send, traces } = open(form, { onAction: fail })
+  type(view, "crimson")
+  const id = view.act("ok").action.id
+  assert.deepEqual(session.checkpoint().actions[0].args, { color: "crimson" })
+  assert.equal(send(password).outcome, "applied")
+  assert.equal(session.checkpoint().actions[0].args, null)
+  assert.equal(session.retryAction(id).ok, true)
+  assert.equal(session.checkpoint().actions[0].args, null)
+  assert.equal(send(set("color", { kind: "text" })).outcome, "applied")
+  assert.equal(view.getNode("color").input.secret, true)
+  assert.doesNotMatch(outline(view), /crimson/)
+  assert.doesNotMatch(JSON.stringify([session.checkpoint(), view.snapshot(), traces]), /crimson/)
+})
+
+test("the password change covers every earlier receipt here, but not other surfaces", () => {
+  const { session, view, send } = open([field, button], { onAction: fail })
+  applied(session, stream("other").start([field, button]))
+  const other = session.surface("other")
+  for (const [target, value] of [[view, "coral"], [view, "crimson"], [other, "crimson"]]) {
+    type(target, value)
+    assert.equal(target.act("ok").ok, true)
+  }
+  assert.equal(send(password).outcome, "applied")
+  assert.deepEqual(session.checkpoint().actions.map(({ args }) => args), [null, null, { color: "crimson" }])
+})
+
+test("restored arguments stay protected even after edits, retries or removing the button", () => {
+  for (const edited of [false, true]) for (const removed of [false, true]) for (const retried of [false, true]) {
+    const { view, session, send } = open(form, { onAction: fail })
+    type(view, "crimson")
+    const first = view.act("ok")
+    assert.equal(first.ok, true)
+    if (removed) assert.equal(send({ op: "remove", nodeId: "ok" }).outcome, "applied")
+    const later = open(undefined, { onAction: fail })
+    assert.equal(later.session.restore(session.checkpoint()).ok, true)
+    if (edited) type(later.view, "coral")
+    if (retried) assert.equal(later.session.retryAction(first.action.id).ok, true)
+    assert.deepEqual(later.session.checkpoint().actions[0].args, { color: "crimson" })
+    assert.equal(later.send(password).outcome, "applied")
+    assert.equal(later.session.checkpoint().actions[0].args, null, JSON.stringify({ edited, removed, retried }))
+    assert.equal(later.session.retryAction(first.action.id).ok, true)
+    assert.deepEqual(later.calls.at(-1).args, { color: "crimson" })
+    assert.equal(later.session.checkpoint().actions[0].args, null)
+  }
+})
+
+test("another press with the same key can make earlier plain arguments secret", () => {
+  const { view, session, send } = open(form, { onAction: fail })
+  type(view, "crimson")
+  const id = view.act("ok").action.id
+  assert.equal(view.clearInput("color"), true)
+  assert.equal(send(password).outcome, "applied")
+  type(view, "crimson")
+  assert.equal(view.act("ok").action.id, id)
+  assert.equal(session.checkpoint().actions[0].args, null)
+  assert.equal(view.clearInput("color"), true)
+  assert.equal(send(set("color", { kind: "text" })).outcome, "applied")
+  type(view, "crimson")
+  assert.equal(view.act("ok").action.id, id)
+  assert.equal(session.checkpoint().actions[0].args, null)
+})
+
+test("a file saved without inputs does not hide ordinary arguments sent again", () => {
+  const { view, session } = open([field, button], { onAction: fail })
+  type(view)
+  const id = view.act("ok").action.id
+  const saved = session.checkpoint({ inputs: false })
+  assert.equal(saved.actions[0].args, null)
+  const later = open(undefined, { onAction: fail })
+  assert.equal(later.session.restore(saved).ok, true)
+  type(later.view)
+  assert.equal(later.view.act("ok").action.id, id)
+  assert.deepEqual(later.session.checkpoint().actions[0].args, { color: "red" })
+})
+
+test("recording keeps only protocol tags in meta", () => {
+  const meta = { source: "renderer@2", task: "task/1", cause: "next", note: "crimson" }
+  assert.deepEqual(redactEvent({ meta }).meta, { ...meta, note: "xxxxxxx" })
+  for (const source of ["two words", "a".repeat(129)]) assert.equal(redactEvent({ meta: { source } }).meta.source, "x".repeat(source.length))
+  const recorder = createRecorder()
+  recorder.record({ ...a.start(form), meta })
+  assert.doesNotMatch(JSON.stringify(recorder.recording()), /crimson/)
+})
+
+test("protocol 1 has no password kind, so it must not get the password value", () => {
+  const flat = (kind) => toFlatState(open([{ ...field, kind, value: "crimson" }]).view).state.items[0]
+  assert.equal(flat("text").value, "crimson")
+  assert.equal(Object.hasOwn(flat("password"), "value"), false)
 })

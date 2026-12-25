@@ -10,7 +10,9 @@ export type LedgerEntry = {
   record: ActionRecord
   /** The user's values that this action delivered, by input key. Unknown after a restore. */
   sent?: ReadonlyMap<string, InputValue | null>
-  /** An argument came from a password field, so the arguments never leave this session. */
+  /** A checkpoint does not identify the original inputs, even if a retry reconstructs some of them. */
+  restored?: true
+  /** Arguments may contain a password. Omit them from every checkpoint. */
   secret: boolean
   /** The arguments are gone: the checkpoint did not hold them. */
   opaque: boolean

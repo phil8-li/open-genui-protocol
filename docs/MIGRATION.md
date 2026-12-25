@@ -255,12 +255,12 @@ Pin the commit that you had before. The package writes nothing by itself, so the
 
 - **A producer that sends `epoch` or protocol 2.** Stop that first. Version 0.1.0 refuses such events.
 - **Stored `State` and `ReplayCheckpoint`.** They stay usable. A state can have `epoch` and a checkpoint can have `retiredEpochs`. Version 0.1.0 ignores both fields when you pass them to `replay`, but it drops `epoch` from the next state.
-- **Surfaces in a session.** `toFlatState(view)` gives a state for the old entry, and `view.inputs()` gives the user's values. `omitted` names every node that the old entry cannot show. A control that offers nothing, for example a degraded one, comes as text. Actions with arguments have no form there.
+- **Surfaces in a session.** `toFlatState(view)` gives a state for the old entry, and `view.inputs()` gives the user's values. `omitted` names every node that the old entry cannot show. A control that offers nothing, for example a degraded one, comes as text. Actions with arguments have no form there. Protocol 1 cannot mask passwords. `toFlatState` omits the value of a password field; never attach a secret draft to it.
 - **Stored session checkpoints.** Version 0.1.0 cannot read them. Keep the files. They work again after the next upgrade.
 
 ```js
 const { state, omitted } = toFlatState(view)
-const drafts = new Map(view.inputs().filter(({ source }) => source === "user").map(({ nodeId, value }) => [nodeId, String(value)]))
+const drafts = new Map(view.inputs().filter(({ source, secret }) => source === "user" && !secret).map(({ nodeId, value }) => [nodeId, String(value)]))
 if (omitted.length === 0) renderKeyed(root, state, { drafts })
 ```
 

@@ -21,7 +21,7 @@ export function redactEvent(event) {
         if (typeof v === "number")
             return has(" v.v d.revision d.baseRevision d.nextRevision o.index ", ck) ? v : 0;
         if (isStr(v)) {
-            return ctx === "m" || has(KEPT, ck) || (k === "$bind" && v[0] === "/" && ("abigh".includes(ctx) || ctx + up === "nfallback")) ||
+            return (/^m\.(source|task|cause)$/.test(ck) && /^[\w.:@/+-]{1,128}$/.test(v)) || has(KEPT, ck) || (k === "$bind" && v[0] === "/" && ("abigh".includes(ctx) || ctx + up === "nfallback")) ||
                 (Object.hasOwn(ENUMS, k) && has(ENUMS[k], v) && ("np".includes(ctx) || has(" d.status o.transition c.align ", ck))) ? v : "x".repeat(v.length);
         }
         if (!v || v === true)

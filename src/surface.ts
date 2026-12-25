@@ -305,7 +305,14 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Scope
     const component = components.get(entry.type), owned = userValue(s, entry.id, component)
     if (!component || !owned) return
     const { props } = resolve(entry.props, s.tree.data, component.rules), server = ownedValue(component, props)
-    owned.secret ||= props.kind === "password"
+    if (!owned.secret && props.kind === "password") {
+      owned.secret = true
+      const key = inputKey(owned.owns, owned.nodeId)
+      // A restored request can predate edits or a change of button. Its input keys are unknown.
+      for (const item of ledger.all()) {
+        if (item.record.surfaceId === s.id && (item.restored || item.sent?.has(key))) item.secret = true
+      }
+    }
     owned.number = props.kind === "number"
     if (server === owned.server) return
     if (owned.accepted) return release(s, owned)
@@ -464,10 +471,12 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Scope
   }
 
   /** Sends one attempt. The record is `pending` and everybody knows it before the handler runs. */
-  function run(item: LedgerEntry, { args, sent }: Pick<Prepared, "args" | "sent">): ActResult {
+  function run(item: LedgerEntry, { args, sent, secret }: Pick<Prepared, "args" | "sent" | "secret">): ActResult {
     const { message: _message, ...record } = item.record, attempt = record.attempt + 1
     item.record = Object.freeze({ ...record, args, attempt, status: "pending" })
     item.sent = sent
+    // Omitted arguments say nothing about the replacement. Otherwise, never downgrade an existing secret.
+    item.secret = secret || (item.secret && !item.opaque)
     item.opaque = false
     ledger.show(placeOfRecord(item.record))
     const earlier = item.controller, controller = item.controller = new AbortController(), { id } = record
@@ -537,7 +546,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Scope
     if (record.status === "pending") return refuse(s, id, "pending", `"${record.name}" is running. Wait for its result.`)
     if (record.status === "succeeded") return refuse(s, id, "already_done", `"${record.name}" is done.`)
     if (!onAction || (allowed && !allowed.has(record.name))) return refuse(s, id, "not_allowed", `"${record.name}" may not run here. Pass onAction, and add the name to allowActions.`)
-    if (record.args) return run(item, { args: record.args, sent: item.sent ?? new Map(s ? sentValues(s, record) : []) })
+    if (record.args) return run(item, { args: record.args, secret: item.secret, sent: item.sent ?? new Map(s ? sentValues(s, record) : []) })
     // The checkpoint did not hold the arguments. They can come from the form again when the user typed them again and the id proves that
     // they are the same. An id from a password proves only the intent, so the password must be there. An id from a key proves nothing.
     const entry = s?.tree.get(record.nodeId), wanted = entry && intent(entry, shown(s!, entry))
@@ -546,7 +555,6 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Scope
       (isSecretId(id) ? !prepared.secret || prepared.blank || wanted!.repeat : prepared.id !== id)) {
       return refuse(s, id, "invalid_input", "The arguments of this action were not stored. Fill in the form again, then retry.", prepared?.problems)
     }
-    item.secret = prepared.secret
     return run(item, prepared)
   }
 
@@ -1035,7 +1043,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): Scope
     const { id, surfaceId, epoch, nodeId, name, args, revision, attempt, status, message, createdAt, scope } = saved as unknown as ActionRecord
     // Nobody waits for the answer any more, so nobody knows how it ended.
     return { record: Object.freeze({ id, surfaceId, ...(scope === undefined ? {} : { scope }), epoch, nodeId, name, args, revision, attempt, status: status === "pending" ? "unknown" : status, ...(message ? { message } : {}), createdAt }),
-      secret: args === null, opaque: args === null,
+      secret: args === null, opaque: args === null, restored: true,
       // Version 0.2.0 did not write which answer a node shows. Then its newest request decides. What this session knows about the node is newer than the file.
       last: saved.last !== false && !ledger.has(placeOf(surfaceId, epoch, nodeId)) }
   }
@@ -1137,7 +1145,7 @@ function fieldText({ label = "", value, kind, options }: ViewNode["props"]): str
 }
 
 function flatField({ id, props }: ViewNode, short: (value: unknown) => value is string): State["items"][number] | undefined {
-  const { label = "", placeholder, options } = props, value = typeof props.value === "number" ? String(props.value) : props.value ?? undefined
+  const { label = "", placeholder, options } = props, value = props.kind === "password" ? undefined : typeof props.value === "number" ? String(props.value) : props.value ?? undefined
   if (!short(label) || (value !== undefined && !short(value)) || (placeholder !== undefined && !short(placeholder))) return undefined
   const choices = Array.isArray(options) ? options.filter(isRecord) : undefined
   if (choices && (choices.length > FLAT_ITEMS || new Set(choices.map((choice) => choice.value)).size < choices.length || !choices.every((choice) => short(choice.value) && short(choice.label)))) return undefined

@@ -36,7 +36,7 @@ What redaction changes:
 - Booleans and `null` stay unchanged.
 
 What redaction keeps so traces stay debuggable (only at their protocol positions; custom properties and nested objects are redacted):
-- Object keys, ids (`surfaceId`, `id`, `nodeId`, `parentId`, `actionId`), `epoch`, `meta` (`source`, `task`, `cause`), `type`, operation names (`op`), `prop`, `unset`, `path`, `requires`, `$bind` / `$input` references where the protocol reads them (a property, a value directly inside one, a whole `fallback`, an argument of an action; never in data, in a list, or as a key of the node itself), `v`, `revision`, `baseRevision`, `nextRevision`, `index`, `action.name`, `action.key`, table column `key`, error `code`, and enum values defined in the core catalog.
+- Object keys, ids (`surfaceId`, `id`, `nodeId`, `parentId`, `actionId`), `epoch`, `meta` (`source`, `task`, `cause` only for valid tags of 1–128 ASCII letters, digits or `. _ : @ / + -`), `type`, operation names (`op`), `prop`, `unset`, `path`, `requires`, `$bind` / `$input` references where the protocol reads them (a property, a value directly inside one, a whole `fallback`, an argument of an action; never in data, in a list, or as a key of the node itself), `v`, `revision`, `baseRevision`, `nextRevision`, `index`, `action.name`, `action.key`, table column `key`, error `code`, and enum values defined in the core catalog.
 
 WARNING: Setting `redact: false` stores raw event text and numbers in the recording, which can include private user content, names, or secrets. Use `redact: false` only in local development or on synthetic fixtures.
 
@@ -75,12 +75,14 @@ console.log(inspector.counts())
 
 ## Plain-Text Surface Outlines
 
+**Keep outlines local.** They contain ordinary user values and producer text. Do not send them to logs or telemetry. For reports, use `onTrace` with non-sensitive identifiers and metadata.
+
 `outline(view)` prints one line per node with indentation, component type, `#id`, main text, current input value, and action state. A password prints as `[redacted]`, also after the producer changed the field to another kind. If root `requires` are not met, `outline(view)` prints the fallback line.
 
 ```js
 import { outline } from "@phil8-li/open-genui-protocol/inspect"
 
-console.log(outline(session.surface("checkout")))
+const preview = outline(session.surface("checkout"))
 ```
 
 ## Local Browser Inspector

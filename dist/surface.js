@@ -224,7 +224,14 @@ export function createSurfaceSession(options = {}) {
         if (!component || !owned)
             return;
         const { props } = resolve(entry.props, s.tree.data, component.rules), server = ownedValue(component, props);
-        owned.secret ||= props.kind === "password";
+        if (!owned.secret && props.kind === "password") {
+            owned.secret = true;
+            const key = inputKey(owned.owns, owned.nodeId);
+            for (const item of ledger.all()) {
+                if (item.record.surfaceId === s.id && (item.restored || item.sent?.has(key)))
+                    item.secret = true;
+            }
+        }
         owned.number = props.kind === "number";
         if (server === owned.server)
             return;
@@ -403,10 +410,11 @@ export function createSurfaceSession(options = {}) {
         });
         return Object.freeze({ ok: true, action: item.record });
     }
-    function run(item, { args, sent }) {
+    function run(item, { args, sent, secret }) {
         const { message: _message, ...record } = item.record, attempt = record.attempt + 1;
         item.record = Object.freeze({ ...record, args, attempt, status: "pending" });
         item.sent = sent;
+        item.secret = secret || (item.secret && !item.opaque);
         item.opaque = false;
         ledger.show(placeOfRecord(item.record));
         const earlier = item.controller, controller = item.controller = new AbortController(), { id } = record;
@@ -490,14 +498,13 @@ export function createSurfaceSession(options = {}) {
         if (!onAction || (allowed && !allowed.has(record.name)))
             return refuse(s, id, "not_allowed", `"${record.name}" may not run here. Pass onAction, and add the name to allowActions.`);
         if (record.args)
-            return run(item, { args: record.args, sent: item.sent ?? new Map(s ? sentValues(s, record) : []) });
+            return run(item, { args: record.args, secret: item.secret, sent: item.sent ?? new Map(s ? sentValues(s, record) : []) });
         const entry = s?.tree.get(record.nodeId), wanted = entry && intent(entry, shown(s, entry));
         const prepared = wanted && record.epoch === s.epoch && wanted.name === record.name ? prepare(s, entry, wanted) : undefined;
         if (!prepared || prepared.problems.length || prepared.missing !== undefined || wanted.key !== undefined ||
             (isSecretId(id) ? !prepared.secret || prepared.blank || wanted.repeat : prepared.id !== id)) {
             return refuse(s, id, "invalid_input", "The arguments of this action were not stored. Fill in the form again, then retry.", prepared?.problems);
         }
-        item.secret = prepared.secret;
         return run(item, prepared);
     }
     const at = (code, message) => ({ outcome: "rejected", code, message });
@@ -1049,7 +1056,7 @@ export function createSurfaceSession(options = {}) {
             return fail("invalid_event", "The checkpoint has a bad action.");
         const { id, surfaceId, epoch, nodeId, name, args, revision, attempt, status, message, createdAt, scope } = saved;
         return { record: Object.freeze({ id, surfaceId, ...(scope === undefined ? {} : { scope }), epoch, nodeId, name, args, revision, attempt, status: status === "pending" ? "unknown" : status, ...(message ? { message } : {}), createdAt }),
-            secret: args === null, opaque: args === null,
+            secret: args === null, opaque: args === null, restored: true,
             last: saved.last !== false && !ledger.has(placeOf(surfaceId, epoch, nodeId)) };
     }
     return {
@@ -1148,7 +1155,7 @@ function fieldText({ label = "", value, kind, options }) {
     return words === "" ? String(label) : `${label}: ${words}`;
 }
 function flatField({ id, props }, short) {
-    const { label = "", placeholder, options } = props, value = typeof props.value === "number" ? String(props.value) : props.value ?? undefined;
+    const { label = "", placeholder, options } = props, value = props.kind === "password" ? undefined : typeof props.value === "number" ? String(props.value) : props.value ?? undefined;
     if (!short(label) || (value !== undefined && !short(value)) || (placeholder !== undefined && !short(placeholder)))
         return undefined;
     const choices = Array.isArray(options) ? options.filter(isRecord) : undefined;
