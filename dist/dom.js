@@ -88,8 +88,17 @@ function getActive(root, doc) {
     const r = typeof root.getRootNode === "function" ? root.getRootNode() : null;
     return ((r && "activeElement" in r && r.activeElement) || doc.activeElement || null);
 }
+const isHidden = (el) => el.hidden || el.getAttribute("hidden") !== null;
+function hiddenAround(root, el) {
+    let found = null;
+    for (let cur = el; cur && cur !== root; cur = cur.parentNode)
+        if (isHidden(cur))
+            found = cur;
+    return found;
+}
+const isShown = (root, el) => !hiddenAround(root, el);
 function isFocusable(el) {
-    if (el.hidden || el.getAttribute("hidden") !== null)
+    if (isHidden(el))
         return false;
     const tag = el.tagName;
     if (/^(BUTTON|INPUT|SELECT|TEXTAREA)$/.test(tag))
@@ -103,7 +112,7 @@ function isFocusable(el) {
 }
 function findNextFocusable(root, from, view) {
     const walk = (el) => {
-        if (el.hidden || el.getAttribute("hidden") !== null)
+        if (isHidden(el))
             return null;
         const nid = el.getAttribute("data-node-id");
         if (nid && !view.getNode(nid))
@@ -117,7 +126,7 @@ function findNextFocusable(root, from, view) {
         }
         return null;
     };
-    for (let cur = from; cur && cur !== root; cur = cur.parentNode) {
+    for (let cur = hiddenAround(root, from) ?? from; cur && cur !== root; cur = cur.parentNode) {
         for (let sib = cur.nextSibling; sib; sib = sib.nextSibling) {
             if (typeof sib.getAttribute === "function") {
                 const hit = walk(sib);
@@ -157,7 +166,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
     const instances = new Map();
     const scrolled = new Set();
     const scrollable = new Set();
-    const composing = new Set();
+    const composing = new Map();
     const elSets = [scrolled, scrollable, composing];
     const defParents = new Set();
     const defUpdates = new Set();
@@ -172,12 +181,13 @@ export function mountSurface(root, session, surfaceId, options = {}) {
         options.onError?.(err, nodeId);
     }
     catch { } };
-    const actNode = (nodeId) => {
-        instances.get(nodeId)?.inst.press?.();
-        const result = curView()?.act(nodeId) ?? { ok: false, code: "disposed", message: "Surface closed." };
+    const drawnFrom = (view, nodeId) => (curView() === view ? instances.get(nodeId)?.inst : undefined);
+    const actNode = (nodeId, view) => {
+        drawnFrom(view, nodeId)?.press?.();
+        const result = view.act(nodeId);
         if (!result.ok)
             for (const p of result.problems ?? [])
-                instances.get(p.nodeId)?.inst.reveal?.();
+                drawnFrom(view, p.nodeId)?.reveal?.();
         return result;
     };
     function h(tag, attrs, text) {
@@ -279,7 +289,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
         }
     };
     function hasComposing(el, view) {
-        for (const c of composing) {
+        for (const c of composing.keys()) {
             if (!el.contains(c))
                 continue;
             if (!view)
@@ -381,10 +391,8 @@ export function mountSurface(root, session, surfaceId, options = {}) {
         for (const dm of [...defRemovals]) {
             if (disposed)
                 return;
-            if (!hasComposing(dm.inst.element, view)) {
-                defRemovals.delete(dm);
+            if (!hasComposing(dm.inst.element, view))
                 disposeManaged(dm, true, view);
-            }
         }
     }
     function applyCommon(m, node, btnPending = false) {
@@ -420,7 +428,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
         append(element, textEl, slot);
         return { element, slot, update };
     }
-    function makeDescribed(container, id, nodeId) {
+    function makeDescribed(container, id, nodeId, view) {
         let descEl = null, errEl = null, confWrap = null, confMsg = null;
         const confListen = [];
         let revealed = false, last;
@@ -446,12 +454,12 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                         confWrap.appendChild(confMsg);
                         for (const [k, label] of [["mine", "Keep mine"], ["theirs", "Use updated"]]) {
                             const b = h("button", { type: "button", "data-conflict-action": k }, label);
-                            addListen(confListen, b, "click", () => curView()?.resolveConflict(nodeId, k));
+                            addListen(confListen, b, "click", () => view.resolveConflict(nodeId, k));
                             confWrap.appendChild(b);
                         }
                         container.insertBefore(confWrap, answer.el);
                     }
-                    setText(confMsg, `Updated: ${fmt(conflict.value)}`);
+                    setText(confMsg, node.input.secret ? "Updated." : `Updated: ${fmt(conflict.value)}`);
                     ids.push(id("conflict"));
                 }
                 else if (confWrap) {
@@ -471,17 +479,14 @@ export function mountSurface(root, session, surfaceId, options = {}) {
         };
         return inst;
     }
-    function createBuiltIn(node, bucket, id) {
+    function createBuiltIn(node, bucket, id, view) {
         const listen = (t, type, fn) => addListen(bucket, t, type, fn);
         const setInput = (value) => {
-            const v = curView();
-            if (!v)
-                return false;
-            const ok = v.setInput(node.id, value);
+            const ok = view.setInput(node.id, value);
             if (!ok) {
-                const latest = v.getNode(node.id);
+                const latest = view.getNode(node.id);
                 if (latest)
-                    instances.get(node.id)?.inst.update(latest);
+                    drawnFrom(view, node.id)?.update(latest);
             }
             return ok;
         };
@@ -560,7 +565,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                     setAttrs(btn, { "aria-disabled": state === "pending" || (off && focused) ? "true" : null, "aria-busy": state === "pending" ? "true" : null });
                 };
                 listen(btn, "click", () => { if (state !== "pending" && !hardOff())
-                    actNode(node.id); });
+                    actNode(node.id, view); });
                 listen(btn, "blur", () => { if (state !== "pending")
                     applyDisable(false); });
                 const update = (n) => {
@@ -581,8 +586,8 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                 wrap.appendChild(labelEl);
                 let ctrl = null, mode = "";
                 const ctrlListen = [];
-                let isComp = false, isBad = false, isNumber = false, pendingNode = null, curNode = node;
-                const desc = makeDescribed(wrap, id, node.id);
+                let isBad = false, isNumber = false, pendingNode = null, curNode = node;
+                const desc = makeDescribed(wrap, id, node.id, view);
                 const bind = (nextMode) => {
                     const hadFocus = ctrl !== null && getActive(root, doc) === ctrl, prevSel = hadFocus && ctrl ? saveSel(ctrl) : null;
                     if (ctrl) {
@@ -605,26 +610,29 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                         scrollable.add(next);
                     if (nextMode === "select") {
                         on("change", () => { if (setInput(next.value) && curNode.action)
-                            actNode(node.id); });
+                            actNode(node.id, view); });
                     }
                     else {
-                        on("compositionstart", () => { isComp = true; composing.add(next); });
-                        on("compositionend", () => {
-                            isComp = false;
+                        const end = () => {
                             composing.delete(next);
                             read();
                             const p = pendingNode;
                             pendingNode = null;
                             if (p)
-                                update(curView()?.getNode(node.id) ?? p);
+                                update(view.getNode(node.id) ?? p);
+                        };
+                        on("compositionstart", () => composing.set(next, end));
+                        on("compositionend", () => { end(); flushDeferred(); });
+                        on("input", (ev) => { if (!composing.has(next))
+                            read();
+                        else if (ev.isComposing === false) {
+                            end();
                             flushDeferred();
-                        });
-                        on("input", () => { if (!isComp)
-                            read(); });
+                        } });
                         on("keyup", check);
                         on("blur", check);
-                        on("change", () => { check(); if (!isComp && curNode.action)
-                            actNode(node.id); });
+                        on("change", () => { check(); if (!composing.has(next) && curNode.action)
+                            actNode(node.id, view); });
                     }
                     if (hadFocus)
                         noBlur = true;
@@ -654,7 +662,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                     setText(labelEl, str(p.label));
                     setAttr(wrap, "data-required", req ? "true" : null);
                     const want = opts !== null ? "select" : kind === "multiline" ? "textarea" : "input";
-                    if (isComp && (want !== mode || (want === "input" && ctrl.type !== type))) {
+                    if (composing.has(ctrl) && (want !== mode || (want === "input" && ctrl.type !== type))) {
                         pendingNode = n;
                         return;
                     }
@@ -707,7 +715,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                         const maxLen = num(p.maxLength);
                         setAttr(inp, "maxlength", maxLen !== undefined ? String(maxLen) : null);
                         const desired = fmt(rawVal);
-                        if (!isComp && !(type === "date" && desired === UNREADABLE)) {
+                        if (!composing.has(inp) && !(type === "date" && desired === UNREADABLE)) {
                             const focused = getActive(root, doc) === inp;
                             if (inp.value !== desired || isBad) {
                                 isBad = false;
@@ -731,9 +739,9 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                 append(row, inp, labelEl);
                 wrap.appendChild(row);
                 let curNode = node;
-                const desc = makeDescribed(wrap, id, node.id);
+                const desc = makeDescribed(wrap, id, node.id, view);
                 listen(inp, "change", () => { if (setInput(Boolean(inp.checked)) && curNode.action)
-                    actNode(node.id); });
+                    actNode(node.id, view); });
                 const update = (n) => {
                     curNode = n;
                     const p = n.props;
@@ -795,8 +803,8 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                 let lastHKey = "", lastSel = "", wasOver = false, errEl = null;
                 const answer = makeAnswer(caption, id("msg"));
                 const update = (n) => {
-                    const p = n.props, label = str(p.label), cols = readPairs(p.columns, "key", "label"), v = curView();
-                    const over = overTable(cols.length, v ? v.getChildIds(node.id).length : 0);
+                    const p = n.props, label = str(p.label), cols = readPairs(p.columns, "key", "label"), rows = view.getChildIds(node.id);
+                    const over = overTable(cols.length, rows.length);
                     errEl = syncError(table, caption, errEl, n, id("err"), answer);
                     setAttr(table, "data-limit-exceeded", over ? "true" : null);
                     setBool(thead, "hidden", over);
@@ -807,9 +815,8 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                         if (!wasOver) {
                             trimEl(headRow);
                             lastHKey = "";
-                            if (v)
-                                for (const cid of v.getChildIds(node.id))
-                                    instances.get(cid)?.inst.syncRow?.();
+                            for (const cid of rows)
+                                instances.get(cid)?.inst.syncRow?.();
                         }
                         wasOver = true;
                         return;
@@ -830,9 +837,9 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                         trimEl(headRow, hi);
                         lastHKey = hKey;
                     }
-                    if ((hChanged || sel !== lastSel) && v) {
+                    if (hChanged || sel !== lastSel) {
                         lastSel = sel;
-                        for (const cid of v.getChildIds(node.id))
+                        for (const cid of rows)
                             instances.get(cid)?.inst.syncRow?.();
                     }
                 };
@@ -843,9 +850,9 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                 const tr = h("tr"), radioListen = [];
                 let radioTd = null, radio = null, curNode = node;
                 const sync = () => {
-                    const v = curView(), pid = v?.getParentId(node.id), tNode = pid ? v?.getNode(pid) : undefined;
+                    const pid = view.getParentId(node.id), tNode = pid ? view.getNode(pid) : undefined;
                     const isTbl = tNode?.type === "table", cols = isTbl ? readPairs(tNode.props.columns, "key", "label") : null;
-                    if (isTbl && cols && pid && v && overTable(cols.length, v.getChildIds(pid).length)) {
+                    if (isTbl && cols && pid && overTable(cols.length, view.getChildIds(pid).length)) {
                         if (!overTables.has(pid))
                             instances.get(pid)?.inst.update(tNode);
                         if (radioTd) {
@@ -869,14 +876,14 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                             addListen(radioListen, radio, "change", () => {
                                 if (!radio?.checked)
                                     return;
-                                const sv = curView(), parentId = sv?.getParentId(node.id);
-                                if (sv && parentId) {
-                                    if (!sv.setInput(parentId, node.id))
-                                        for (const cid of sv.getChildIds(parentId))
-                                            instances.get(cid)?.inst.syncRow?.();
-                                    else if (sv.getNode(parentId)?.action)
-                                        actNode(parentId);
-                                }
+                                const parentId = view.getParentId(node.id);
+                                if (!parentId)
+                                    return;
+                                if (!view.setInput(parentId, node.id))
+                                    for (const cid of view.getChildIds(parentId))
+                                        drawnFrom(view, cid)?.syncRow?.();
+                                else if (view.getNode(parentId)?.action)
+                                    actNode(parentId, view);
                             });
                             radioTd.appendChild(radio);
                             tr.insertBefore(radioTd, tr.children[0] ?? null);
@@ -936,11 +943,11 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                 };
                 const selectPt = (pt) => {
                     if (!setInput(pt)) {
-                        syncSel(fmt(valOf(curView()?.getNode(node.id) ?? curNode, "selected")));
+                        syncSel(fmt(valOf(view.getNode(node.id) ?? curNode, "selected")));
                         return;
                     }
                     if (curNode.action)
-                        actNode(node.id);
+                        actNode(node.id, view);
                 };
                 listen(svg, "click", (ev) => {
                     for (let cur = ev.target; cur && cur !== svg; cur = cur.parentNode) {
@@ -1110,11 +1117,11 @@ export function mountSurface(root, session, surfaceId, options = {}) {
             inst = custom
                 ? custom(Object.freeze({
                     document: doc, view, node, id,
-                    setInput: (value) => { curView()?.setInput(node.id, value); },
-                    act: () => actNode(node.id),
+                    setInput: (value) => { view.setInput(node.id, value); },
+                    act: () => actNode(node.id, view),
                     resolveAsset: (asset) => resolveAsset(asset, node.id),
                 }))
-                : createBuiltIn(node, bucket, id) ?? makeFallback(node);
+                : createBuiltIn(node, bucket, id, view) ?? makeFallback(node);
             if (!inst?.element)
                 throw new TypeError(`Missing element: "${node.type}".`);
             ok = true;
@@ -1131,26 +1138,29 @@ export function mountSurface(root, session, surfaceId, options = {}) {
             disposeManaged(m, true);
         return m;
     }
+    function forget(id, m) {
+        if (instances.get(id) !== m)
+            return;
+        instances.delete(id);
+        defUpdates.delete(id);
+        defParents.delete(id);
+        overTables.delete(id);
+    }
     function disposeManaged(m, detachEl, view) {
         if (m.gone)
             return;
         m.gone = true;
-        if (instances.get(m.id) === m)
-            instances.delete(m.id);
-        defUpdates.delete(m.id);
-        defParents.delete(m.id);
-        overTables.delete(m.id);
+        if (!defRemovals.delete(m))
+            forget(m.id, m);
         if (m.inst.slot) {
             const stack = [m.inst.slot];
             while (stack.length > 0) {
                 const cur = stack.pop();
                 for (let i = cur.children.length - 1; i >= 0; i--) {
                     const ch = cur.children[i], cid = ch.getAttribute("data-node-id");
-                    if (cid && cid !== m.id && (!view || !view.getNode(cid))) {
-                        const cm = instances.get(cid);
-                        if (cm)
-                            disposeManaged(cm, false, view);
-                    }
+                    const cm = cid && cid !== m.id && (!view || !view.getNode(cid)) ? instances.get(cid) : undefined;
+                    if (cm?.inst.element === ch)
+                        disposeManaged(cm, false, view);
                     else if (ch.children.length > 0)
                         stack.push(ch);
                 }
@@ -1168,7 +1178,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
         clearListen(m.listeners);
         for (const set of elSets) {
             if (set.size > 0)
-                for (const s of [...set])
+                for (const s of [...set.keys()])
                     if (s === rootEl || rootEl.contains(s))
                         set.delete(s);
         }
@@ -1312,6 +1322,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
         if (change.cause === "closed" || !view) {
             mounted = false;
             clearContent();
+            setAttrs(root, { "data-surface-status": null, "data-surface-waiting": null });
             return;
         }
         if (!mounted || change.cause === "opened") {
@@ -1329,6 +1340,11 @@ export function mountSurface(root, session, surfaceId, options = {}) {
             }
         }
         else if (view.info().missing.length > 0)
+            return;
+        for (const [el, end] of composing)
+            if (el !== getActive(root, doc))
+                end();
+        if (disposed)
             return;
         let active = null, activeOwnerId = null, preNext = null;
         const curActive = getActive(root, doc);
@@ -1378,18 +1394,19 @@ export function mountSurface(root, session, surfaceId, options = {}) {
             if (!m)
                 continue;
             if (hasComposing(m.inst.element, view)) {
-                instances.delete(id);
+                forget(id, m);
                 defRemovals.add(m);
             }
             else
                 disposeManaged(m, true, view);
         }
+        flushDeferred();
         if (disposed)
             return;
         if (overTables.size > 0) {
             for (const tid of [...overTables]) {
                 const tNode = view.getNode(tid), tm = instances.get(tid);
-                if (!tNode || !tm)
+                if (tNode?.type !== "table" || !tm)
                     overTables.delete(tid);
                 else if (!overTable(readPairs(tNode.props.columns, "key", "label").length, view.getChildIds(tid).length))
                     tm.inst.update(tNode);
@@ -1397,9 +1414,9 @@ export function mountSurface(root, session, surfaceId, options = {}) {
         }
         if (active) {
             const nowActive = getActive(root, doc);
-            if (!nowActive || nowActive === doc.body || !root.contains(nowActive)) {
+            if (!nowActive || nowActive === doc.body || !root.contains(nowActive) || !isShown(root, nowActive)) {
                 const ownerEl = activeOwnerId ? instances.get(activeOwnerId)?.inst.element : undefined;
-                const target = (preNext && root.contains(preNext) && isFocusable(preNext) ? preNext : null) ??
+                const target = (preNext && root.contains(preNext) && isFocusable(preNext) && isShown(root, preNext) ? preNext : null) ??
                     (ownerEl && root.contains(ownerEl) ? findNextFocusable(root, ownerEl, view) : null);
                 if (target)
                     target.focus(NO_SCROLL);

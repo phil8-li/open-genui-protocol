@@ -1284,9 +1284,128 @@ try {
     const compose = (text) => cdp.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length })
     const commit = (text) => cdp.send("Input.insertText", { text })
     const run = (fn, arg) => page.evaluate(fn, arg)
-    const city = { id: "city", type: "field", label: "City" }, note = { id: "note", type: "field", label: "Note" }
+    const city = { id: "city", type: "field", label: "City" }, note = { id: "note", type: "field", label: "Note" }, end = { id: "end", type: "text", text: "End" }
     const go = { id: "go", type: "button", text: "Go", liveAction: true, action: { name: "book", args: { city: { $input: "city" } } } }
     const formOf = [city, note, go]
+
+    for (const moveBefore of [true, false]) {
+      const dom = (name, run) => check(`dom, moveBefore ${moveBefore}: ${name}`, run)
+      await dom("a Chinese composition goes on while its fields change places", async () => {
+        await setup(formOf, { moveBefore })
+        await run(() => { window.ends = 0; box("city").addEventListener("compositionend", () => { ends += 1 }); box("city").focus() })
+        await compose("ni")
+        assert.equal(await run(() => send({ op: "move", nodeId: "city", parentId: "trip", index: 2 }, { op: "move", nodeId: "go", parentId: "trip", index: 0 })), "applied")
+        await compose("nihao")
+        assert.equal(await run(() => ends), 0, "The composition was broken off")
+        await commit("你好")
+        assert.deepEqual(await run(() => [value("city"), order(), at()]), [["你好", "你好"], "go,note,city", "city"])
+        await page.getByRole("button", { name: "Go" }).click()
+        assert.deepEqual(await run(() => calls.map((c) => c.args)), [{ city: "你好" }])
+      })
+      await dom("a removed control that comes back has the last text that was finished", async () => {
+        await setup(formOf, { moveBefore })
+        await run(() => box("city").focus())
+        await compose("shanghai"); await commit("上海")
+        await compose("bei")
+        await run((city) => { send({ op: "remove", nodeId: "city" }); send({ op: "insert", parentId: "trip", index: 1, node: city }) }, city)
+        assert.deepEqual(await run(() => [value("note"), order(), at()]), [["", null], "note,city,go", "note"], "The next control has the focus, and not the broken text")
+        const [shown, kept] = await run(() => value("city"))
+        assert.equal(shown, kept)
+        assert.ok(kept.startsWith("上海"), kept)
+        await run(() => { box("city").focus(); box("city").select() })
+        await compose("bei"); await commit("北京")
+        assert.deepEqual(await run(() => value("city")), ["北京", "北京"])
+      })
+      await dom("a surface that opens again during a composition starts empty", async () => {
+        for (const how of ["host", "listener"]) {
+          await setup(formOf, { moveBefore })
+          await run(() => box("city").focus())
+          await compose("shanghai"); await commit("上海")
+          await compose("jingdu")
+          await run(async ({ how, formOf }) => {
+            const again = () => { session.close("trip"); return trip(formOf) }
+            if (how === "host") return again()
+            // The renderer hears of the end of the first trip when the second one is there already.
+            const stop = session.subscribe((change) => { if (change.cause === "event") { stop(); again() } })
+            send({ op: "set", nodeId: "note", props: { label: "Remark" } })
+          }, { how, formOf })
+          await commit("京都")
+          await run(() => frame())
+          assert.deepEqual(await run(() => [value("city"), value("note"), view().info().epoch, at()]), [["", null], ["", null], "run-2", "body"], how)
+          assert.doesNotMatch(await run(() => places()), /上海|京都|jingdu/, how)
+          await run(() => box("city").focus())
+          await compose("dongjing"); await commit("东京")
+          await page.getByRole("button", { name: "Go" }).click()
+          assert.deepEqual(await run(() => calls.map(({ epoch, args }) => [epoch, args])), [["run-2", { city: "东京" }]], `${how}: valid input of the second trip`)
+        }
+      })
+      await dom("D2: a removed group leaves the page when its composing control is removed too", async () => {
+        await setup([{ id: "group", type: "group", title: "Kyoto", children: [city] }, note, end], { moveBefore })
+        await run(() => { window.kept = el("group"); box("city").focus() })
+        await compose("jing")
+        await run(() => send({ op: "move", nodeId: "city", parentId: "trip", index: 1 }, { op: "remove", nodeId: "group" }))
+        // Without `moveBefore` the group has to wait. If this fails, the check below shows nothing.
+        assert.equal(await run(() => kept.isConnected), !moveBefore)
+        await run(() => send({ op: "remove", nodeId: "city" }))
+        assert.deepEqual(await run(() => [kept.isConnected, order(), at()]), [false, "note,end", "note"])
+      })
+      await dom("D4: a close during a composition leaves no content on the page", async () => {
+        await setup([{ id: "outer", type: "group", children: [{ id: "inner", type: "group", children: [city] }] }], { moveBefore })
+        await run(() => box("city").focus())
+        await compose("jing")
+        await run(() => {
+          send({ op: "move", nodeId: "city", parentId: "trip", index: 0 }, { op: "remove", nodeId: "outer" })
+          send({ op: "insert", parentId: "trip", index: 1, node: { id: "inner", type: "group", children: [{ id: "t", type: "text", text: "Kyoto" }] } })
+          session.close("trip")
+        })
+        assert.deepEqual(await run(() => { const root = document.querySelector("#root"); return [root.innerHTML, root.getAttribute("data-surface-status"), mounted.stats().nodes] }), ["", null, 0])
+      })
+    }
+
+    await check("dom, D1: a click whose value makes the host open the surface again presses nothing in the next one", async () => {
+      const agree = { id: "agree", type: "checkbox", label: "Agree", liveAction: true, action: { name: "agree" } }
+      await setup([agree])
+      await run((agree) => { const stop = session.subscribe((change) => { if (change.cause === "input") { stop(); session.close("trip"); trip([agree]) } }) }, agree)
+      await page.getByRole("checkbox").click()
+      assert.deepEqual(await run(() => [view().info().epoch, box("agree").checked, calls.length]), ["run-2", false, 0])
+      await page.getByRole("checkbox").click()
+      assert.deepEqual(await run(() => [box("agree").checked, calls.map(({ epoch }) => epoch)]), [true, ["run-2"]])
+    })
+    await check("dom, D5: the focus leaves a group that is hidden", async () => {
+      await setup([{ id: "group", type: "group", children: [{ id: "in", type: "group", children: [city, note] }] }, { id: "off", type: "group", hidden: true, children: [{ id: "no", type: "field", label: "No" }] }, go])
+      await run(() => { box("city").focus(); send({ op: "set", nodeId: "group", props: { hidden: true } }); return frame() })
+      assert.equal(await run(() => at()), "go")
+      await setup([{ id: "group", type: "group", children: [city] }, end])
+      await run(() => { box("city").focus(); send({ op: "set", nodeId: "group", props: { hidden: true } }); return frame() })
+      assert.equal(await run(() => at()), "root", "Nothing after the group takes the focus")
+      // Also in the middle of a composition: its text counts, the control was there when the user typed.
+      await setup([{ id: "group", type: "group", children: [city] }, note])
+      await run(() => box("city").focus())
+      await compose("京都")
+      await run(() => { send({ op: "set", nodeId: "group", props: { hidden: true } }); return frame() })
+      assert.deepEqual(await run(() => [at(), view().getNode("city").input.value, value("note")]), ["note", "京都", ["", null]])
+      await page.keyboard.type("x")
+      assert.deepEqual(await run(() => value("note")), ["x", "x"])
+    })
+    await check("dom, S5: a password that changed is not on the page", async () => {
+      await setup([{ ...city, kind: "password" }, note])
+      for (const id of ["city", "note"]) { await run((id) => box(id).focus(), id); await page.keyboard.type("mine") }
+      await run(() => send({ op: "set", nodeId: "note", props: { value: "theirs" } }, { op: "set", nodeId: "city", props: { value: "hunter2" } }))
+      const texts = await run(() => ["note", "city"].map((id) => el(id).querySelector('[data-part="conflict"]').innerText.replace(/\s+/g, " ")))
+      assert.deepEqual(texts, ["Updated: theirs Keep mine Use updated", "Updated. Keep mine Use updated"])
+      assert.doesNotMatch(await page.content(), /hunter2/)
+      const { nodes } = await cdp.send("Accessibility.getFullAXTree")
+      assert.doesNotMatch(JSON.stringify(nodes), /hunter2/)
+      await page.locator('[data-node-id="city"]').getByRole("button", { name: "Use updated" }).click()
+      assert.deepEqual(await run(() => [value("city"), box("city").type]), [["hunter2", "hunter2"], "password"])
+    })
+    await check("dom: a double click sends one request, and two when the action may repeat", async () => {
+      for (const repeat of [false, true]) {
+        await setup([{ ...go, action: { name: "book", ...(repeat ? { repeat } : {}) } }])
+        await page.getByRole("button", { name: "Go" }).dblclick()
+        assert.equal(await run(() => calls.length), repeat ? 2 : 1)
+      }
+    })
 
     // React keeps a component whose key and type stay. So the first trip has to end for React too.
     const fill = async () => {
@@ -1357,7 +1476,7 @@ try {
     })
 
     assert.deepEqual(failures, [], `${failures.length} of ${failures.length + done.length} isolation checks failed`)
-    console.log(`Isolation passed: ${done.length} checks of ./react with a Chinese composition (through the debugging protocol, no system input method) and reopened surfaces`)
+    console.log(`Isolation passed: ${done.length} checks of ./dom and ./react with a Chinese composition (through the debugging protocol, no system input method), reopened surfaces, hidden groups, passwords and double clicks`)
   }
 
   // ------------------------------------------------------------------ 6. inspector.html: every interface at every step, no other host
