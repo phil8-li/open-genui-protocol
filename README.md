@@ -28,7 +28,7 @@ The package is not on the npm registry. Install one commit from GitHub:
 mkdir genui-quickstart
 cd genui-quickstart
 npm init -y
-npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/71496826cf36f8ee8c5c6a973cb23ee138bfd7b1
+npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/163b6ede6b1846b60569ec67088f7bcc6c41b313
 ```
 
 You need Node.js 22 or newer for the tools. The code is ES modules only.
