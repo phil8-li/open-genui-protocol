@@ -39,7 +39,7 @@ Limit frame bytes before parsing JSON. Validate custom node schemas, scope draft
 
 ## Get started
 
-Use Git, npm and Node.js 22 or newer. CI uses Node.js 22, 24 and 26. The MIT-licensed library has no runtime dependencies and 7 ES module entry points. The suite has 290+ Node tests.
+Use Git, npm and Node.js 22 or newer. CI uses Node.js 22, 24 and 26. The MIT-licensed library has no runtime dependencies and 7 ES module entry points. The suite has 340+ Node tests.
 
 ```sh
 git clone https://github.com/phil8-li/open-genui-protocol.git

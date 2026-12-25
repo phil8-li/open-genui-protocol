@@ -4,7 +4,7 @@ For the next maintainer. How to work on the code is in [AGENTS.md](../AGENTS.md)
 
 ## State
 
-Version 0.2.1 has two generations in one package:
+Version 0.3.0 has two generations in one package:
 
 - **Protocol 1**: `.`, `./events` and `./tree`, from 0.1.0. They get corrections and no new features. Do not remove them. Consumers pin commits, so nobody can count them.
 - **Protocol 2**: `./surface`, `./dom`, `./react` and `./inspect`. New work goes here.
@@ -22,11 +22,19 @@ Version 0.2.1 has two generations in one package:
 - Checkpoints from 0.2.0 to this version and back, with the real files of both.
 - The answer at each control in Chromium: one text change in one `role="status"` element, and the description of the control.
 
+## Checked for 0.3.0
+
+- Host-controlled scopes (`scope`, `setScope`), scoped action ids, `scope_mismatch` restore checks, `missing_epoch` after closing a previously scoped surface, retired-epoch retention across restore, and `inputRetention: "visible"`.
+- Password redaction across reclassified text-to-password fields (including restored ledger items), metadata tag allowlisting in `redactEvent` / `createRecorder`, and password omission in `toFlatState`.
+- `./dom` opening-bound controls, deferred composition flush on control removal, composition healing precaution, deferred-removal queue cleanup, hidden-container focus recovery, closed-surface root attribute cleanup, and password conflict masking (`"Updated."`, including mid-composition).
+- `./react` view-keyed remounting on close/reopen and scope switch in the same task, verified in Node and Chrome 159.
+- Seeded adversarial multi-scope isolation tests, Chrome 159 integration tests (including CDP IME composition), packed consumer compatibility checks, and `node examples/palette-scopes.mjs`.
+
 ## Not checked, or not good enough
 
-- Everything that [COMPATIBILITY.md](COMPATIBILITY.md) marks as not tested. First of all: Safari, Firefox, a system input method and a screen reader.
+- Everything that [COMPATIBILITY.md](COMPATIBILITY.md) marks as not tested. First of all: Safari, Firefox, a system input method, a screen reader, React 18 in a browser, and Node.js 26 locally (covered in CI).
 - `npm audit` did not run. Run it once.
-- Three size targets and one memory target are missed. [The values](PERFORMANCE.md#size)
+- Four size targets and one memory target are missed; 0.3.0 raised the `./surface`, `./dom`, and `./react` size budgets for scope isolation, retention, secret redaction, and renderer fixes. [The values](PERFORMANCE.md#size)
 - The wall-clock values were measured on a busy machine.
 
 ## Limits that come from the protocol
@@ -34,7 +42,7 @@ Version 0.2.1 has two generations in one package:
 These are not defects in the code, and a correction needs a new version of the protocol.
 
 - Without an `epoch`, a late copy of the first event cannot be told from a restart while a snapshot is wanted.
-- Epochs have no order. The starts of two runs must arrive in order.
+- Epochs have no order. The starts of two runs must arrive in order, and an unseen epoch has no known owner on the wire: the host must stop or unsubscribe the old producer before calling `setScope`.
 - A lost last event leaves no gap. The producer has to send the end again after a reconnect.
 - After a restore, an action with a `key` and without stored arguments needs its result or a new `key`.
 

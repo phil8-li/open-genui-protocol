@@ -10,7 +10,9 @@ export type LedgerEntry = {
     record: ActionRecord;
     /** The user's values that this action delivered, by input key. Unknown after a restore. */
     sent?: ReadonlyMap<string, InputValue | null>;
-    /** An argument came from a password field, so the arguments never leave this session. */
+    /** A checkpoint does not identify the original inputs, even if a retry reconstructs some of them. */
+    restored?: true;
+    /** Arguments may contain a password. Omit them from every checkpoint. */
     secret: boolean;
     /** The arguments are gone: the checkpoint did not hold them. */
     opaque: boolean;
@@ -23,7 +25,7 @@ export declare const sameArguments: (a: JsonObject, b: JsonObject) => boolean;
 /** The id was made from a password, so another session cannot make it again. */
 export declare const isSecretId: (id: string) => boolean;
 /** The same intent has the same id in every session. `salt` makes an id that nobody can predict or guess back. */
-export declare function actionId(surfaceId: string, epoch: string | null, nodeId: string, { name, key }: Intent, args: JsonObject, salt?: string, secret?: boolean): string;
+export declare function actionId(surfaceId: string, epoch: string | null, nodeId: string, { name, key }: Intent, args: JsonObject, salt?: string, secret?: boolean, scope?: string): string;
 export declare function readOutcome(value: unknown): ActionOutcome | undefined;
 /** Every result corrects a request without one. */
 export declare const corrects: (outcome: ActionOutcome, { status }: Pick<ActionRecord, "status">) => boolean;
@@ -50,7 +52,7 @@ export declare class Ledger {
     makeRoom(): LedgerEntry | boolean;
     add(entry: LedgerEntry): void;
     /** Stops the timer, tells the handler to stop, and forgets the entry. */
-    delete(entry: LedgerEntry): void;
+    delete(entry: LedgerEntry, abort?: boolean): void;
 }
 /** Arguments with every reference resolved. `missing` names the first one without data or without an input: it must not run. */
 export declare function resolveArguments(args: JsonObject, data: Json | undefined, read: (nodeId: string) => Json | undefined): {

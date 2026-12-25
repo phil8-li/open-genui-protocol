@@ -5,7 +5,7 @@ These are development machine numbers. They are not from a phone, a slow laptop 
 | | |
 | --- | --- |
 | Before | 0.1.0, commit `5c7de43` |
-| After | Speed and memory: commit `88a4514`, before 0.2.0 was released. The released version checks more before an action is sent: the two in turn gave median ratios of 0.98 to 1.16 for one `set` and 0.99 to 1.02 for the batch of 256 inserts, and one version against itself 0.98 to 1.07. Size: 0.2.1. |
+| After | Speed and memory: commit `88a4514`, before 0.2.0 was released. The released version checks more before an action is sent: the two in turn gave median ratios of 0.98 to 1.16 for one `set` and 0.99 to 1.02 for the batch of 256 inserts, and one version against itself 0.98 to 1.07. Shipped gzip sizes: 0.3.0 (minified bundles last measured with esbuild 0.28.1 at 0.2.1). |
 | Machine | Apple M5 Pro, 15 cores, 48 GB, macOS 27.2.1 |
 | Runtime | Node.js 24.24.0 (V8 13.6), headless Chromium 153 |
 | Load | Other jobs ran at the same time, with a load average of 85 to 210. "CPU" is the time of the main thread, without other processes. Wall time (no mark) includes them, so its p95 can be too high. |
@@ -66,17 +66,17 @@ The first two rows compare the old operation with the new one. The last row comp
 
 ## Size
 
-Bytes after gzip. "Shipped" is the entry with every file that it imports. "Minified" is bundled with esbuild 0.28.1. React is not included.
+Bytes after gzip. "Shipped" is the entry with every file that it imports, measured directly from `dist/` (0.3.0). "Minified" is bundled with esbuild 0.28.1 (last measured at 0.2.1). React is not included.
 
-| Entry | Shipped, before | Shipped, after | Minified, after |
-| --- | ---: | ---: | ---: |
-| `./surface` | – | 32,433 | 23,572 |
-| `./dom` | – | 15,309 | 10,844 |
-| `./react` | – | 1,868 | 1,402 |
-| `./inspect` | – | 3,143 | 2,600 |
-| `.` | 27,338 | 33,992 | 23,921 |
-| `./events` | 4,413 | 3,905 | 2,979 |
-| `./tree` | 10,837 | 14,734 | 8,497 |
+| Entry | Shipped, 0.1.0 | Shipped, 0.2.1 | Shipped, 0.3.0 | Minified, 0.2.1 |
+| --- | ---: | ---: | ---: | ---: |
+| `./surface` | – | 32,433 | 33,363 | 23,572 |
+| `./dom` | – | 15,309 | 15,502 | 10,844 |
+| `./react` | – | 1,868 | 1,937 | 1,402 |
+| `./inspect` | – | 3,143 | 3,191 | 2,600 |
+| `.` | 27,338 | 33,992 | 33,992 | 23,921 |
+| `./events` | 4,413 | 3,905 | 3,905 | 2,979 |
+| `./tree` | 10,837 | 14,734 | 14,734 | 8,497 |
 
 | A page that imports only | Minified, before | Minified, after |
 | --- | ---: | ---: |
@@ -86,7 +86,7 @@ Bytes after gzip. "Shipped" is the entry with every file that it imports. "Minif
 | `createTreeSession` | 3,524 | 8,080 |
 
 We wanted `./surface` at 18,432 bytes, `./dom` at 14,336 bytes, `./inspect` at 3,072 bytes and the file `tree.js` at 9,216 bytes (it has 11,115). All four targets are missed: checkpoints, the action list, recovery, the checks of what the user sees, the redaction by position and the new tree operations need the code.
-`tests/size.test.mjs` fails when an entry grows by more than 3%. Version 0.2.1 added 285 bytes to `./surface`, 353 to `./dom` and 16 to `./react` and kept the limits of 0.2.0: `./surface` has 22 bytes left and `./dom` 70. So the next feature has to remove something first, or say here why the limit must rise.
+`tests/size.test.mjs` fails when an entry grows by more than 3%. Version 0.2.1 added 285 bytes to `./surface`, 353 to `./dom` and 16 to `./react` and kept the limits of 0.2.0 (`./surface` had 22 bytes left and `./dom` 70). Version 0.3.0 added 930 bytes (+2.9%) to `./surface` (budget raised to 34,364), 193 bytes (+1.3%) to `./dom` (budget raised to 15,967), 69 bytes (+3.7%) to `./react` (budget raised to 1,995), and 48 bytes (+1.5%) to `./inspect` (budget kept at 3,237); `.`, `./events`, and `./tree` are unchanged. The limits rose because host-controlled scope isolation (`scope`, `setScope`, scoped action ids, checkpoint scope checks, and `missing_epoch`), `inputRetention: "visible"`, password and metadata redaction, and the `./dom` and `./react` focus, IME composition, and view-keyed remount fixes operate on internal session and renderer state and cannot be built safely outside the library.
 
 ## What to expect at scale
 

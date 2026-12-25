@@ -22,6 +22,8 @@ The time is one run on a busy development machine (Apple M5 Pro), with the build
 | `npm run test:stress` | 51 s | 30 seconds of events in real time with loss, repeats, late events and a busy user |
 | `npm run test:soak` | 10 min | The same for 600 seconds with a reload each minute. The heap must not grow by more than 2 MB. |
 
+Run `node examples/palette-scopes.mjs` for a side-by-side demonstration of same-scope multi-step retention, cross-scope isolation via `setScope`, `inputRetention: "visible"` vs `"scope"`, and password redaction across checkpoints, snapshots, recordings, and traces.
+
 The browser scripts look for `/usr/bin/google-chrome`. Give another path like this:
 
 ```sh
@@ -48,7 +50,10 @@ Two long random tests have a switch for quick local work: `SURFACE_RANDOM_OPS` (
 | `tests/surface-inputs.test.mjs` | User values, conflicts, passwords (5, 8) |
 | `tests/surface-actions.test.mjs` | Action list, retry, timeouts, abort (6, 7) |
 | `tests/surface-compat.test.mjs` | Newer messages, hostile input, checkpoints, trace, downgrade (8, 9, 11) |
+| `tests/surface-scope.test.mjs` | Host scopes, `setScope`, `inputRetention: "visible"`, password redaction, `missing_epoch` (5, 6, 7, 11, 13) |
+| `tests/surface-adversarial.test.mjs` | Seeded multi-scope traces across fixed and shuffled orders, five-surface isolation checks, and independent controls (5, 6, 7, 11, 13) |
 | `tests/dom-surface.test.mjs`, `tests/surface-browser.mjs` | `./dom` and `./react`, on a simulated DOM and in Chromium |
+| `tests/dom-scope-ime.test.mjs` | `./dom` opening-bound controls, deferred composition cleanup, focus recovery, password conflict masking, and `./react` view-keyed remounting (8, 13) |
 | `tests/flat-recovery.test.mjs`, `tests/flat-input.test.mjs` | New options of the main entry |
 | `tests/tree-operations.test.mjs` | New operations of `./tree` against a simple reference tree |
 | `tests/inspect.test.mjs`, `tests/interfaces.test.mjs` | Recorder, redaction and inspector, and nine complete interfaces |
