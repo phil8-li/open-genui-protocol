@@ -32,7 +32,7 @@ Before you say that a change is done, also run `npm run test:compatibility`, and
 
 ## What must not change
 
-- The [12 invariants](docs/ARCHITECTURE.md#invariants).
+- The [13 invariants](docs/ARCHITECTURE.md#invariants).
 - Exports, options, error codes and results of 0.1.0, and `fixtures/consumer.mts` as it is.
 - The strictness of protocol 1. A tolerant rule belongs in `./surface`.
 - Stored and sent formats: protocol 1 events, compact frame version 1, `SurfaceCheckpoint` version 1, `Recording` version 1. A new field is optional. Anything else needs a new version number.
