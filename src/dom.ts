@@ -167,8 +167,17 @@ function getActive(root: HTMLElement, doc: Document): HTMLElement | null {
   return ((r && "activeElement" in r && r.activeElement) || doc.activeElement || null) as HTMLElement | null
 }
 
+const isHidden = (el: HTMLElement): boolean => el.hidden || el.getAttribute("hidden") !== null
+/** The outermost hidden element around `el`, or `el` itself. */
+function hiddenAround(root: HTMLElement, el: HTMLElement): HTMLElement | null {
+  let found: HTMLElement | null = null
+  for (let cur: HTMLElement | null = el; cur && cur !== root; cur = cur.parentNode as HTMLElement | null) if (isHidden(cur)) found = cur
+  return found
+}
+const isShown = (root: HTMLElement, el: HTMLElement): boolean => !hiddenAround(root, el)
+
 function isFocusable(el: HTMLElement): boolean {
-  if (el.hidden || el.getAttribute("hidden") !== null) return false
+  if (isHidden(el)) return false
   const tag = el.tagName
   if (/^(BUTTON|INPUT|SELECT|TEXTAREA)$/.test(tag)) return !(el as HTMLButtonElement).disabled
   if (tag === "A") return el.getAttribute("href") !== null
@@ -179,14 +188,15 @@ function isFocusable(el: HTMLElement): boolean {
 
 function findNextFocusable(root: HTMLElement, from: HTMLElement, view: SurfaceView): HTMLElement | null {
   const walk = (el: HTMLElement): HTMLElement | null => {
-    if (el.hidden || el.getAttribute("hidden") !== null) return null
+    if (isHidden(el)) return null
     const nid = el.getAttribute("data-node-id")
     if (nid && !view.getNode(nid)) return null
     if (isFocusable(el)) return el
     for (const ch of el.children as Iterable<HTMLElement>) { const hit = walk(ch); if (hit) return hit }
     return null
   }
-  for (let cur: HTMLElement | null = from; cur && cur !== root; cur = cur.parentNode as HTMLElement | null) {
+  // Nothing in a hidden container can take the focus.
+  for (let cur: HTMLElement | null = hiddenAround(root, from) ?? from; cur && cur !== root; cur = cur.parentNode as HTMLElement | null) {
     for (let sib = cur.nextSibling as HTMLElement | null; sib; sib = sib.nextSibling as HTMLElement | null) {
       if (typeof sib.getAttribute === "function") { const hit = walk(sib); if (hit) return hit }
     }
@@ -224,7 +234,8 @@ export function mountSurface(
   const instances = new Map<string, ManagedNode>()
   const scrolled = new Set<HTMLElement>()
   const scrollable = new Set<HTMLElement>()
-  const composing = new Set<HTMLElement>()
+  /** Controls with a running composition, and what ends it when the browser does not say that it is over. */
+  const composing = new Map<HTMLElement, () => void>()
   const elSets = [scrolled, scrollable, composing]
   const defParents = new Set<string>()
   const defUpdates = new Set<string>()
@@ -238,10 +249,13 @@ export function mountSurface(
 
   const curView = () => session.surface(surfaceId)
   const reportError = (err: unknown, nodeId: string) => { try { options.onError?.(err, nodeId) } catch { /* ignore */ } }
-  const actNode = (nodeId: string): ActResult => {
-    instances.get(nodeId)?.inst.press?.()
-    const result = curView()?.act(nodeId) ?? { ok: false, code: "disposed", message: "Surface closed." }
-    if (!result.ok) for (const p of result.problems ?? []) instances.get(p.nodeId)?.inst.reveal?.()
+  /** A control acts only on the view that it was drawn from, and on the nodes of that view. A surface that opens again under the same id has
+   * another view with the same node ids, and a listener of the host can open it while an event of an old control is still running. */
+  const drawnFrom = (view: SurfaceView, nodeId: string): BuiltInInstance | undefined => (curView() === view ? instances.get(nodeId)?.inst : undefined)
+  const actNode = (nodeId: string, view: SurfaceView): ActResult => {
+    drawnFrom(view, nodeId)?.press?.()
+    const result = view.act(nodeId)
+    if (!result.ok) for (const p of result.problems ?? []) drawnFrom(view, p.nodeId)?.reveal?.()
     return result
   }
 
@@ -333,7 +347,7 @@ export function mountSurface(
   }
 
   function hasComposing(el: HTMLElement, view?: SurfaceView): boolean {
-    for (const c of composing) {
+    for (const c of composing.keys()) {
       if (!el.contains(c)) continue
       if (!view) return true
       for (let cur: Element | null = c; cur && cur !== root; cur = cur.parentNode as Element | null) {
@@ -400,7 +414,7 @@ export function mountSurface(
     }
     for (const dm of [...defRemovals]) {
       if (disposed) return
-      if (!hasComposing(dm.inst.element, view)) { defRemovals.delete(dm); disposeManaged(dm, true, view) }
+      if (!hasComposing(dm.inst.element, view)) disposeManaged(dm, true, view)
     }
   }
 
@@ -430,7 +444,7 @@ export function mountSurface(
     return { element, slot, update }
   }
 
-  function makeDescribed(container: HTMLElement, id: (p: string) => string, nodeId: string) {
+  function makeDescribed(container: HTMLElement, id: (p: string) => string, nodeId: string, view: SurfaceView) {
     let descEl: HTMLElement | null = null, errEl: HTMLElement | null = null, confWrap: HTMLElement | null = null, confMsg: HTMLElement | null = null
     const confListen: ListenerEntry[] = []
     let revealed = false, last: [HTMLElement, ViewNode, boolean] | undefined
@@ -453,12 +467,13 @@ export function mountSurface(
             confWrap.appendChild(confMsg)
             for (const [k, label] of [["mine", "Keep mine"], ["theirs", "Use updated"]] as const) {
               const b = h("button", { type: "button", "data-conflict-action": k }, label)
-              addListen(confListen, b, "click", () => curView()?.resolveConflict(nodeId, k))
+              addListen(confListen, b, "click", () => view.resolveConflict(nodeId, k))
               confWrap.appendChild(b)
             }
             container.insertBefore(confWrap, answer.el)
           }
-          setText(confMsg!, `Updated: ${fmt(conflict.value)}`)
+          // The producer's value of a password is a password too.
+          setText(confMsg!, node.input!.secret ? "Updated." : `Updated: ${fmt(conflict.value)}`)
           ids.push(id("conflict"))
         } else if (confWrap) { clearListen(confListen); detach(confWrap); confWrap = confMsg = null }
         const said = answer.sync(node)
@@ -472,13 +487,11 @@ export function mountSurface(
     return inst
   }
 
-  function createBuiltIn(node: ViewNode, bucket: ListenerEntry[], id: (part: string) => string): BuiltInInstance | null {
+  function createBuiltIn(node: ViewNode, bucket: ListenerEntry[], id: (part: string) => string, view: SurfaceView): BuiltInInstance | null {
     const listen = (t: EventTarget, type: string, fn: EventListener) => addListen(bucket, t, type, fn)
     const setInput = (value: InputValue): boolean => {
-      const v = curView()
-      if (!v) return false
-      const ok = v.setInput(node.id, value)
-      if (!ok) { const latest = v.getNode(node.id); if (latest) instances.get(node.id)?.inst.update(latest) }
+      const ok = view.setInput(node.id, value)
+      if (!ok) { const latest = view.getNode(node.id); if (latest) drawnFrom(view, node.id)?.update(latest) }
       return ok
     }
 
@@ -551,7 +564,7 @@ export function mountSurface(
           btn.disabled = state !== "pending" && off && !focused
           setAttrs(btn, { "aria-disabled": state === "pending" || (off && focused) ? "true" : null, "aria-busy": state === "pending" ? "true" : null })
         }
-        listen(btn, "click", () => { if (state !== "pending" && !hardOff()) actNode(node.id) })
+        listen(btn, "click", () => { if (state !== "pending" && !hardOff()) actNode(node.id, view) })
         listen(btn, "blur", () => { if (state !== "pending") applyDisable(false) })
         const update = (n: ViewNode) => {
           const p = n.props, av = n.action, tone = str(p.tone) || null
@@ -570,8 +583,8 @@ export function mountSurface(
         wrap.appendChild(labelEl)
         let ctrl: HTMLElement | null = null, mode: "select" | "textarea" | "input" | "" = ""
         const ctrlListen: ListenerEntry[] = []
-        let isComp = false, isBad = false, isNumber = false, pendingNode: ViewNode | null = null, curNode = node
-        const desc = makeDescribed(wrap, id, node.id)
+        let isBad = false, isNumber = false, pendingNode: ViewNode | null = null, curNode = node
+        const desc = makeDescribed(wrap, id, node.id, view)
 
         const bind = (nextMode: "select" | "textarea" | "input"): SelRange | null => {
           const hadFocus = ctrl !== null && getActive(root, doc) === ctrl, prevSel = hadFocus && ctrl ? saveSel(ctrl) : null
@@ -589,19 +602,20 @@ export function mountSurface(
           isBad = false
           if (nextMode === "textarea") scrollable.add(next)
           if (nextMode === "select") {
-            on("change", () => { if (setInput((next as HTMLSelectElement).value) && curNode.action) actNode(node.id) })
+            on("change", () => { if (setInput((next as HTMLSelectElement).value) && curNode.action) actNode(node.id, view) })
           } else {
-            on("compositionstart", () => { isComp = true; composing.add(next) })
-            on("compositionend", () => {
-              isComp = false; composing.delete(next); read()
+            const end = () => {
+              composing.delete(next); read()
               const p = pendingNode; pendingNode = null
-              if (p) update(curView()?.getNode(node.id) ?? p)
-              flushDeferred()
-            })
-            on("input", () => { if (!isComp) read() })
+              if (p) update(view.getNode(node.id) ?? p)
+            }
+            on("compositionstart", () => composing.set(next, end))
+            on("compositionend", () => { end(); flushDeferred() })
+            // Chrome 159 always sends the end. This is a precaution for browsers that nobody tested: the end can get lost when the control goes away.
+            on("input", (ev) => { if (!composing.has(next)) read(); else if ((ev as InputEvent).isComposing === false) { end(); flushDeferred() } })
             on("keyup", check)
             on("blur", check)
-            on("change", () => { check(); if (!isComp && curNode.action) actNode(node.id) })
+            on("change", () => { check(); if (!composing.has(next) && curNode.action) actNode(node.id, view) })
           }
           if (hadFocus) noBlur = true
           try {
@@ -621,7 +635,11 @@ export function mountSurface(
           isNumber = kind === "number" // not `p.kind`: a former password goes out as it was typed
           setText(labelEl, str(p.label)); setAttr(wrap, "data-required", req ? "true" : null)
           const want: "select" | "textarea" | "input" = opts !== null ? "select" : kind === "multiline" ? "textarea" : "input"
-          if (isComp && (want !== mode || (want === "input" && (ctrl as HTMLInputElement).type !== type))) { pendingNode = n; return }
+          if (composing.has(ctrl!) && (want !== mode || (want === "input" && (ctrl as HTMLInputElement).type !== type))) {
+            pendingNode = n
+            desc.sync(ctrl!, n, false)
+            return
+          }
           const pendingSel = want !== mode || !ctrl ? bind(want) : null
           const el = ctrl!, rawVal = valOf(n, "value"), ph = str(p.placeholder)
           setAttr(el, "required", req ? "" : null); setBool(el, "disabled", isOff(n))
@@ -657,7 +675,7 @@ export function mountSurface(
             setAttr(inp, "maxlength", maxLen !== undefined ? String(maxLen) : null)
             const desired = fmt(rawVal)
             // The part of a date that the user typed stays until the value is another one.
-            if (!isComp && !(type === "date" && desired === UNREADABLE)) {
+            if (!composing.has(inp) && !(type === "date" && desired === UNREADABLE)) {
               const focused = getActive(root, doc) === inp
               if (inp.value !== desired || isBad) {
                 isBad = false
@@ -678,8 +696,8 @@ export function mountSurface(
         const inp = h("input", { type: "checkbox", id: cid }) as HTMLInputElement, labelEl = h("label", { for: cid })
         append(row, inp, labelEl); wrap.appendChild(row)
         let curNode = node
-        const desc = makeDescribed(wrap, id, node.id)
-        listen(inp, "change", () => { if (setInput(Boolean(inp.checked)) && curNode.action) actNode(node.id) })
+        const desc = makeDescribed(wrap, id, node.id, view)
+        listen(inp, "change", () => { if (setInput(Boolean(inp.checked)) && curNode.action) actNode(node.id, view) })
         const update = (n: ViewNode) => {
           curNode = n; const p = n.props
           setText(labelEl, str(p.label)); setAttr(inp, "required", p.required === true ? "" : null); setBool(inp, "disabled", isOff(n))
@@ -733,14 +751,14 @@ export function mountSurface(
         let lastHKey = "", lastSel = "", wasOver = false, errEl: HTMLElement | null = null
         const answer = makeAnswer(caption, id("msg"))
         const update = (n: ViewNode) => {
-          const p = n.props, label = str(p.label), cols = readPairs<TableCol>(p.columns, "key", "label"), v = curView()
-          const over = overTable(cols.length, v ? v.getChildIds(node.id).length : 0)
+          const p = n.props, label = str(p.label), cols = readPairs<TableCol>(p.columns, "key", "label"), rows = view.getChildIds(node.id)
+          const over = overTable(cols.length, rows.length)
           errEl = syncError(table, caption, errEl, n, id("err"), answer)
           setAttr(table, "data-limit-exceeded", over ? "true" : null); setBool(thead, "hidden", over); setBool(tbody, "hidden", over)
           if (over) {
             overTables.add(node.id)
             setText(capText, `${label ? `${label} — ` : ""}Exceeds limit (256 cols, 50000 cells).`)
-            if (!wasOver) { trimEl(headRow); lastHKey = ""; if (v) for (const cid of v.getChildIds(node.id)) instances.get(cid)?.inst.syncRow?.() }
+            if (!wasOver) { trimEl(headRow); lastHKey = ""; for (const cid of rows) instances.get(cid)?.inst.syncRow?.() }
             wasOver = true; return
           }
           overTables.delete(node.id); setText(capText, label)
@@ -755,7 +773,7 @@ export function mountSurface(
             for (const c of cols) putTh(c.label, c.align)
             trimEl(headRow, hi); lastHKey = hKey
           }
-          if ((hChanged || sel !== lastSel) && v) { lastSel = sel; for (const cid of v.getChildIds(node.id)) instances.get(cid)?.inst.syncRow?.() }
+          if (hChanged || sel !== lastSel) { lastSel = sel; for (const cid of rows) instances.get(cid)?.inst.syncRow?.() }
         }
         update(node)
         return { element: table, slot: tbody, update, press: answer.press }
@@ -765,9 +783,9 @@ export function mountSurface(
         const tr = h("tr"), radioListen: ListenerEntry[] = []
         let radioTd: HTMLElement | null = null, radio: HTMLInputElement | null = null, curNode = node
         const sync = () => {
-          const v = curView(), pid = v?.getParentId(node.id), tNode = pid ? v?.getNode(pid) : undefined
+          const pid = view.getParentId(node.id), tNode = pid ? view.getNode(pid) : undefined
           const isTbl = tNode?.type === "table", cols = isTbl ? readPairs<TableCol>(tNode.props.columns, "key", "label") : null
-          if (isTbl && cols && pid && v && overTable(cols.length, v.getChildIds(pid).length)) {
+          if (isTbl && cols && pid && overTable(cols.length, view.getChildIds(pid).length)) {
             if (!overTables.has(pid)) instances.get(pid)?.inst.update(tNode!)
             if (radioTd) { clearListen(radioListen); radioTd = radio = null }
             trimEl(tr); setAttr(tr, "data-selected", null); return
@@ -782,11 +800,10 @@ export function mountSurface(
               radioTd = h("td", { "data-part": "select" }); radio = h("input", { type: "radio", value: node.id }) as HTMLInputElement
               addListen(radioListen, radio, "change", () => {
                 if (!radio?.checked) return
-                const sv = curView(), parentId = sv?.getParentId(node.id)
-                if (sv && parentId) {
-                  if (!sv.setInput(parentId, node.id)) for (const cid of sv.getChildIds(parentId)) instances.get(cid)?.inst.syncRow?.()
-                  else if (sv.getNode(parentId)?.action) actNode(parentId)
-                }
+                const parentId = view.getParentId(node.id)
+                if (!parentId) return
+                if (!view.setInput(parentId, node.id)) for (const cid of view.getChildIds(parentId)) drawnFrom(view, cid)?.syncRow?.()
+                else if (view.getNode(parentId)?.action) actNode(parentId, view)
               })
               radioTd.appendChild(radio); tr.insertBefore(radioTd, tr.children[0] ?? null)
             }
@@ -835,8 +852,8 @@ export function mountSurface(
           }
         }
         const selectPt = (pt: string) => {
-          if (!setInput(pt)) { syncSel(fmt(valOf(curView()?.getNode(node.id) ?? curNode, "selected"))); return }
-          if (curNode.action) actNode(node.id)
+          if (!setInput(pt)) { syncSel(fmt(valOf(view.getNode(node.id) ?? curNode, "selected"))); return }
+          if (curNode.action) actNode(node.id, view)
         }
         listen(svg, "click", (ev) => {
           for (let cur = ev.target as Element | null; cur && cur !== svg; cur = cur.parentNode as Element | null) {
@@ -967,11 +984,11 @@ export function mountSurface(
       inst = custom
         ? custom(Object.freeze({
             document: doc, view, node, id,
-            setInput: (value: InputValue) => { curView()?.setInput(node.id, value) },
-            act: () => actNode(node.id),
+            setInput: (value: InputValue) => { view.setInput(node.id, value) },
+            act: () => actNode(node.id, view),
             resolveAsset: (asset: AssetRef) => resolveAsset(asset, node.id),
           }))
-        : createBuiltIn(node, bucket, id) ?? makeFallback(node)
+        : createBuiltIn(node, bucket, id, view) ?? makeFallback(node)
       if (!inst?.element) throw new TypeError(`Missing element: "${node.type}".`)
       ok = true
     } catch (err) {
@@ -983,18 +1000,26 @@ export function mountSurface(
     return m
   }
 
+  /** Drops what is known under the id of a node. It says nothing about a newer node with the same id. */
+  function forget(id: string, m: ManagedNode): void {
+    if (instances.get(id) !== m) return
+    instances.delete(id); defUpdates.delete(id); defParents.delete(id); overTables.delete(id)
+  }
+
   function disposeManaged(m: ManagedNode, detachEl: boolean, view?: SurfaceView): void {
     if (m.gone) return
     m.gone = true // `dispose` of a component is host code: it can end the mount, which comes back here
-    if (instances.get(m.id) === m) instances.delete(m.id)
-    defUpdates.delete(m.id); defParents.delete(m.id); overTables.delete(m.id)
+    // A node that waited for the end of a composition was forgotten when the wait began.
+    if (!defRemovals.delete(m)) forget(m.id, m)
     if (m.inst.slot) {
       const stack: HTMLElement[] = [m.inst.slot]
       while (stack.length > 0) {
         const cur = stack.pop()!
         for (let i = cur.children.length - 1; i >= 0; i--) {
           const ch = cur.children[i] as HTMLElement, cid = ch.getAttribute("data-node-id")
-          if (cid && cid !== m.id && (!view || !view.getNode(cid))) { const cm = instances.get(cid); if (cm) disposeManaged(cm, false, view) }
+          const cm = cid && cid !== m.id && (!view || !view.getNode(cid)) ? instances.get(cid) : undefined
+          // The id can name a newer node in another place.
+          if (cm?.inst.element === ch) disposeManaged(cm, false, view)
           else if (ch.children.length > 0) stack.push(ch)
         }
       }
@@ -1004,7 +1029,7 @@ export function mountSurface(
     try { m.inst.dispose?.() } catch (err) { reportError(err, m.id) }
     clearListen(m.listeners)
     for (const set of elSets) {
-      if (set.size > 0) for (const s of [...set]) if (s === rootEl || rootEl.contains(s)) set.delete(s)
+      if (set.size > 0) for (const s of [...set.keys()]) if (s === rootEl || rootEl.contains(s)) set.delete(s)
     }
     removed += 1
   }
@@ -1118,7 +1143,11 @@ export function mountSurface(
   function applyChange(change: SurfaceChange): void {
     if (disposed || change.surfaceId !== surfaceId) return
     const view = curView()
-    if (change.cause === "closed" || !view) { mounted = false; clearContent(); return }
+    if (change.cause === "closed" || !view) {
+      mounted = false; clearContent()
+      setAttrs(root, { "data-surface-status": null, "data-surface-waiting": null })
+      return
+    }
     if (!mounted || change.cause === "opened") { clearContent(); mountFull(view); return }
     const wasFallback = fallbackEl !== null
     if (change.info || wasFallback) {
@@ -1126,6 +1155,9 @@ export function mountSurface(
       if (wasFallback) { mountFull(view); return }
     } else if (view.info().missing.length > 0) return
 
+    // A composition is in the focused control or it is over. Chrome 159 says so with `compositionend`, other browsers were not tested.
+    for (const [el, end] of composing) if (el !== getActive(root, doc)) end()
+    if (disposed) return
     let active: HTMLElement | null = null, activeOwnerId: string | null = null, preNext: HTMLElement | null = null
     const curActive = getActive(root, doc)
     if (curActive && curActive !== root && root.contains(curActive)) {
@@ -1154,26 +1186,29 @@ export function mountSurface(
       if (view.getNode(id)) continue
       const m = instances.get(id)
       if (!m) continue
-      if (hasComposing(m.inst.element, view)) { instances.delete(id); defRemovals.add(m) }
+      if (hasComposing(m.inst.element, view)) { forget(id, m); defRemovals.add(m) }
       else disposeManaged(m, true, view)
     }
+    flushDeferred()
     if (disposed) return
 
     if (overTables.size > 0) {
       for (const tid of [...overTables]) {
         const tNode = view.getNode(tid), tm = instances.get(tid)
-        if (!tNode || !tm) overTables.delete(tid)
+        if (tNode?.type !== "table" || !tm) overTables.delete(tid)
         else if (!overTable(readPairs<TableCol>(tNode.props.columns, "key", "label").length, view.getChildIds(tid).length)) tm.inst.update(tNode)
       }
     }
 
     if (active) {
       const nowActive = getActive(root, doc)
-      if (!nowActive || nowActive === doc.body || !root.contains(nowActive)) {
+      if (!nowActive || nowActive === doc.body || !root.contains(nowActive) || !isShown(root, nowActive)) {
         const ownerEl = activeOwnerId ? instances.get(activeOwnerId)?.inst.element : undefined
+        const preIn = preNext && root.contains(preNext) ? preNext : null
         const target =
-          (preNext && root.contains(preNext) && isFocusable(preNext) ? preNext : null) ??
-          (ownerEl && root.contains(ownerEl) ? findNextFocusable(root, ownerEl, view) : null)
+          (preIn && isFocusable(preIn) && isShown(root, preIn) ? preIn : null) ??
+          (ownerEl && root.contains(ownerEl) ? findNextFocusable(root, ownerEl, view) : null) ??
+          (preIn ? findNextFocusable(root, preIn, view) : null)
         if (target) target.focus(NO_SCROLL)
         else { setAttr(root, "tabindex", "-1"); root.focus(NO_SCROLL) }
       }

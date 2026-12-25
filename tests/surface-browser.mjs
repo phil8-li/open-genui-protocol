@@ -47,7 +47,7 @@ ${code}
 })(exports, () => { throw new Error("unexpected require"); }, module, process);
 const R = module.exports;
 export default R;
-export const { Fragment, createElement, memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } = R;
+export const { Fragment, StrictMode, createElement, memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } = R;
 `
   }
   if (name === "react-dom-client.js") {
@@ -1225,6 +1225,269 @@ try {
       await cdp.detach()
     }
     console.log("Answers passed: ./dom and ./react show a refusal next to its button before and after the new offer, ./dom also at each other control, and a live region gets it one time (no screen reader was used)")
+  }
+
+  // ------------------------------------------------------------------ 5c. Two trips with the same ids: nothing of one opening gets into the next one
+  if (sessionMode === "real") {
+    const failures = [], done = []
+    const check = async (name, run) => { try { await run(); done.push(name) } catch (error) { failures.push(`${name}: ${error.message}`) } }
+    const setup = async (children, { moveBefore = true, adapter = "dom", strictMode = false } = {}) => {
+      await page.goto(`${baseUrl}/__test__`)
+      await page.evaluate(async ({ children, moveBefore, adapter, strictMode, sessionModUrl }) => {
+        if (!moveBefore) delete Element.prototype.moveBefore
+        const { createSurfaceSession } = await import(sessionModUrl), root = document.querySelector("#root")
+        const runs = new WeakMap()
+        window.calls = []
+        window.makeSession = () => {
+          const session = createSurfaceSession({ onAction: (request) => { calls.push(request); return new Promise(() => {}) } })
+          runs.set(session, 0)
+          return session
+        }
+        // Each start is a new run. `trip` says how a producer would start it, `close` comes from the host.
+        window.trip = (children, { on = session, id = "trip" } = {}) => { runs.set(on, runs.get(on) + 1); return on.receive({ v: 2, type: "surface.started", data: { surfaceId: id, epoch: `run-${runs.get(on)}`, revision: 0, root: { children } } }).outcome }
+        window.send = (...patch) => { const { epoch, revision } = view().info(); return session.receive({ v: 2, type: "surface.updated", data: { surfaceId: "trip", epoch, baseRevision: revision, nextRevision: revision + 1, patch } }).outcome }
+        window.view = () => session.surface("trip")
+        window.session = makeSession()
+        trip(children)
+        window.el = (id) => root.querySelector(`[data-node-id="${id}"]`)
+        window.box = (id) => el(id).querySelector("input,textarea,select")
+        window.value = (id) => [box(id).value, view().getNode(id).input.value]
+        window.order = () => [...root.children].map((e) => e.getAttribute("data-node-id")).join()
+        // All places where a value of the first trip could turn up.
+        window.places = () => [root.textContent, ...[...root.querySelectorAll("input,textarea")].map((e) => e.value), JSON.stringify(view().snapshot()), JSON.stringify(session.checkpoint()), JSON.stringify(calls.at(-1)?.args ?? null)].join("\n")
+        window.at = () => { const a = document.activeElement; return a === document.body ? "body" : a === root ? "root" : a.closest("[data-node-id]")?.getAttribute("data-node-id") }
+        window.frame = () => new Promise((ok) => requestAnimationFrame(() => setTimeout(ok, 0)))
+        window.until = async (pred, ms = 2000) => {
+          const end = Date.now() + ms
+          while (!pred()) {
+            if (Date.now() > end) return false
+            await frame()
+          }
+          return true
+        }
+        if (adapter === "dom") window.mounted = (await import("/dist/dom.js")).mountSurface(root, session, "trip")
+        else {
+          const { createElement: h, useState, useEffect, StrictMode } = await import("react"), { createRoot } = await import("react-dom/client"), { Surface } = await import("/dist/react.js")
+          window.mounts = 0
+          const components = {
+            group: ({ node, children }) => h("section", { "data-node-id": node.id }, children),
+            text: ({ node }) => h("p", { "data-node-id": node.id }, String(node.props.text)),
+            // A draft and an error that only the component knows, a controlled and an uncontrolled control.
+            field: ({ node, view }) => {
+              const [error, setError] = useState("")
+              useEffect(() => { mounts += 1 }, [])
+              return h("div", { "data-node-id": node.id, "data-label": String(node.props.label) },
+                h("input", { value: String(node.input?.value ?? ""), onChange: (e) => { view.setInput(node.id, e.target.value); setError(`${e.target.value} is sold out`) } }),
+                h("textarea", {}), h("em", null, error))
+            },
+            button: ({ node, view }) => h("div", { "data-node-id": node.id }, h("button", { onClick: () => view.act(node.id) }, String(node.props.text))),
+          }
+          const drawn = createRoot(root)
+          window.draw = (props) => { const surface = h(Surface, { session, surfaceId: "trip", components, ...props }); drawn.render(strictMode ? h(StrictMode, null, surface) : surface) }
+          draw({})
+          await until(() => mounts > 0 && el("city"))
+        }
+      }, { children, moveBefore, adapter, strictMode, sessionModUrl })
+    }
+    const compose = (text) => cdp.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length })
+    const commit = (text) => cdp.send("Input.insertText", { text })
+    const run = (fn, arg) => page.evaluate(fn, arg)
+    const city = { id: "city", type: "field", label: "City" }, note = { id: "note", type: "field", label: "Note" }, end = { id: "end", type: "text", text: "End" }
+    const go = { id: "go", type: "button", text: "Go", liveAction: true, action: { name: "book", args: { city: { $input: "city" } } } }
+    const formOf = [city, note, go]
+
+    for (const moveBefore of [true, false]) {
+      const dom = (name, run) => check(`dom, moveBefore ${moveBefore}: ${name}`, run)
+      await dom("a Chinese composition goes on while its fields change places", async () => {
+        await setup(formOf, { moveBefore })
+        await run(() => { window.ends = 0; box("city").addEventListener("compositionend", () => { ends += 1 }); box("city").focus() })
+        await compose("ni")
+        assert.equal(await run(() => send({ op: "move", nodeId: "city", parentId: "trip", index: 2 }, { op: "move", nodeId: "go", parentId: "trip", index: 0 })), "applied")
+        await compose("nihao")
+        assert.equal(await run(() => ends), 0, "The composition was broken off")
+        await commit("你好")
+        assert.deepEqual(await run(() => [value("city"), order(), at()]), [["你好", "你好"], "go,note,city", "city"])
+        await page.getByRole("button", { name: "Go" }).click()
+        assert.deepEqual(await run(() => calls.map((c) => c.args)), [{ city: "你好" }])
+      })
+      await dom("a removed control that comes back has the last text that was finished", async () => {
+        await setup(formOf, { moveBefore })
+        await run(() => box("city").focus())
+        await compose("shanghai"); await commit("上海")
+        await compose("bei")
+        await run((city) => { send({ op: "remove", nodeId: "city" }); send({ op: "insert", parentId: "trip", index: 1, node: city }) }, city)
+        assert.deepEqual(await run(() => [value("note"), order(), at()]), [["", null], "note,city,go", "note"], "The next control has the focus, and not the broken text")
+        const [shown, kept] = await run(() => value("city"))
+        assert.equal(shown, kept)
+        assert.ok(kept.startsWith("上海"), kept)
+        await run(() => { box("city").focus(); box("city").select() })
+        await compose("bei"); await commit("北京")
+        assert.deepEqual(await run(() => value("city")), ["北京", "北京"])
+      })
+      await dom("a surface that opens again during a composition starts empty", async () => {
+        for (const how of ["host", "listener"]) {
+          await setup(formOf, { moveBefore })
+          await run(() => box("city").focus())
+          await compose("shanghai"); await commit("上海")
+          await compose("jingdu")
+          await run(async ({ how, formOf }) => {
+            const again = () => { session.close("trip"); return trip(formOf) }
+            if (how === "host") return again()
+            // The renderer hears of the end of the first trip when the second one is there already.
+            const stop = session.subscribe((change) => { if (change.cause === "event") { stop(); again() } })
+            send({ op: "set", nodeId: "note", props: { label: "Remark" } })
+          }, { how, formOf })
+          await commit("京都")
+          await run(() => frame())
+          assert.deepEqual(await run(() => [value("city"), value("note"), view().info().epoch, at()]), [["", null], ["", null], "run-2", "body"], how)
+          assert.doesNotMatch(await run(() => places()), /上海|京都|jingdu/, how)
+          await run(() => box("city").focus())
+          await compose("dongjing"); await commit("东京")
+          await page.getByRole("button", { name: "Go" }).click()
+          assert.deepEqual(await run(() => calls.map(({ epoch, args }) => [epoch, args])), [["run-2", { city: "东京" }]], `${how}: valid input of the second trip`)
+        }
+      })
+      await dom("D2: a removed group leaves the page when its composing control is removed too", async () => {
+        await setup([{ id: "group", type: "group", title: "Kyoto", children: [city] }, note, end], { moveBefore })
+        await run(() => { window.kept = el("group"); box("city").focus() })
+        await compose("jing")
+        await run(() => send({ op: "move", nodeId: "city", parentId: "trip", index: 1 }, { op: "remove", nodeId: "group" }))
+        // Without `moveBefore` the group has to wait. If this fails, the check below shows nothing.
+        assert.equal(await run(() => kept.isConnected), !moveBefore)
+        await run(() => send({ op: "remove", nodeId: "city" }))
+        assert.deepEqual(await run(() => [kept.isConnected, order(), at()]), [false, "note,end", "note"])
+      })
+      await dom("D4: a close during a composition leaves no content on the page", async () => {
+        await setup([{ id: "outer", type: "group", children: [{ id: "inner", type: "group", children: [city] }] }], { moveBefore })
+        await run(() => box("city").focus())
+        await compose("jing")
+        await run(() => {
+          send({ op: "move", nodeId: "city", parentId: "trip", index: 0 }, { op: "remove", nodeId: "outer" })
+          send({ op: "insert", parentId: "trip", index: 1, node: { id: "inner", type: "group", children: [{ id: "t", type: "text", text: "Kyoto" }] } })
+          session.close("trip")
+        })
+        assert.deepEqual(await run(() => { const root = document.querySelector("#root"); return [root.innerHTML, root.getAttribute("data-surface-status"), mounted.stats().nodes] }), ["", null, 0])
+      })
+    }
+
+    await check("dom, D1: a click whose value makes the host open the surface again presses nothing in the next one", async () => {
+      const agree = { id: "agree", type: "checkbox", label: "Agree", liveAction: true, action: { name: "agree" } }
+      await setup([agree])
+      await run((agree) => { const stop = session.subscribe((change) => { if (change.cause === "input") { stop(); session.close("trip"); trip([agree]) } }) }, agree)
+      await page.getByRole("checkbox").click()
+      assert.deepEqual(await run(() => [view().info().epoch, box("agree").checked, calls.length]), ["run-2", false, 0])
+      await page.getByRole("checkbox").click()
+      assert.deepEqual(await run(() => [box("agree").checked, calls.map(({ epoch }) => epoch)]), [true, ["run-2"]])
+    })
+    await check("dom, D5: the focus leaves a group that is hidden", async () => {
+      await setup([{ id: "group", type: "group", children: [{ id: "in", type: "group", children: [city, note] }] }, { id: "off", type: "group", hidden: true, children: [{ id: "no", type: "field", label: "No" }] }, go])
+      await run(() => { box("city").focus(); send({ op: "set", nodeId: "group", props: { hidden: true } }); return until(() => at() === "go") })
+      assert.equal(await run(() => at()), "go")
+      await setup([{ id: "group", type: "group", children: [city, note] }, go])
+      await run(() => { box("city").focus(); send({ op: "set", nodeId: "group", props: { hidden: true } }, { op: "remove", nodeId: "city" }); return until(() => at() === "go") })
+      assert.equal(await run(() => at()), "go", "Hiding the group while removing the focused control still lands on the next visible sibling")
+      await setup([{ id: "group", type: "group", children: [city] }, end])
+      await run(() => { box("city").focus(); send({ op: "set", nodeId: "group", props: { hidden: true } }); return until(() => at() === "root") })
+      assert.equal(await run(() => at()), "root", "Nothing after the group takes the focus")
+      // Also in the middle of a composition: its text counts, the control was there when the user typed.
+      await setup([{ id: "group", type: "group", children: [city] }, note])
+      await run(() => box("city").focus())
+      await compose("京都")
+      await run(() => { send({ op: "set", nodeId: "group", props: { hidden: true } }); return until(() => at() === "note") })
+      assert.deepEqual(await run(() => [at(), view().getNode("city").input.value, value("note")]), ["note", "京都", ["", null]])
+      await page.keyboard.type("x")
+      assert.deepEqual(await run(() => value("note")), ["x", "x"])
+    })
+    await check("dom, S5: a password that changed is not on the page", async () => {
+      await setup([{ ...city, kind: "password" }, note])
+      for (const id of ["city", "note"]) { await run((id) => box(id).focus(), id); await page.keyboard.type("mine") }
+      await run(() => send({ op: "set", nodeId: "note", props: { value: "theirs" } }, { op: "set", nodeId: "city", props: { value: "hunter2" } }))
+      const texts = await run(() => ["note", "city"].map((id) => el(id).querySelector('[data-part="conflict"]').innerText.replace(/\s+/g, " ")))
+      assert.deepEqual(texts, ["Updated: theirs Keep mine Use updated", "Updated. Keep mine Use updated"])
+      assert.doesNotMatch(await page.content(), /hunter2/)
+      const { nodes } = await cdp.send("Accessibility.getFullAXTree")
+      assert.doesNotMatch(JSON.stringify(nodes), /hunter2/)
+      await page.locator('[data-node-id="city"]').getByRole("button", { name: "Use updated" }).click()
+      assert.deepEqual(await run(() => [value("city"), box("city").type]), [["hunter2", "hunter2"], "password"])
+    })
+    await check("dom: a double click sends one request, and two when the action may repeat", async () => {
+      for (const repeat of [false, true]) {
+        await setup([{ ...go, action: { name: "book", ...(repeat ? { repeat } : {}) } }])
+        await page.getByRole("button", { name: "Go" }).dblclick()
+        assert.equal(await run(() => calls.length), repeat ? 2 : 1)
+      }
+    })
+
+    // React keeps a component whose key and type stay. So the first trip has to end for React too.
+    const fill = async () => {
+      await run(() => { box("city").focus(); box("city").select() })
+      await compose("jingdu"); await commit("京都")
+      await run(() => until(() => el("city")?.querySelector("em")?.textContent === "京都 is sold out" && box("city").value === "京都"))
+      await run(() => { el("city").querySelector("textarea").value = "draft of Kyoto"; window.first = box("city"); window.began = mounts })
+      assert.match(await run(() => el("city").textContent), /京都 is sold out/, "The test did not make an error in the component")
+      assert.deepEqual(await run(() => value("city")), ["京都", "京都"])
+    }
+    const startsAgain = async (name) => {
+      await run(() => until(() => first !== box("city") && mounts > began))
+      assert.deepEqual(await run(() => [first === box("city"), box("city").value, el("city").querySelector("textarea").value, el("city").querySelector("em").textContent, at(), mounts > began]), [false, "", "", "", "body", true], name)
+      assert.doesNotMatch(await run(() => document.querySelector("#root").textContent), /京都/, name)
+    }
+    for (const strictMode of [false, true]) await check(`react${strictMode ? ", StrictMode" : ""}: components start again with a surface that opens again, in one task`, async () => {
+      await setup(formOf, { adapter: "react", strictMode })
+      await fill()
+      await run((formOf) => { session.close("trip"); trip(formOf) }, formOf)
+      await startsAgain("close and start")
+      assert.doesNotMatch(await run(() => places()), /京都/)
+      await run(() => box("city").focus())
+      await compose("dongjing"); await commit("东京")
+      await run(() => until(() => value("city")[0] === "东京" && value("city")[1] === "东京"))
+      await page.getByRole("button", { name: "Go" }).click()
+      assert.deepEqual(await run(() => calls.map(({ epoch, args }) => [epoch, args])), [["run-2", { city: "东京" }]], "Valid input of the second trip")
+
+      // In the middle of a composition
+      await run((formOf) => { const n = mounts; session.close("trip"); trip(formOf); return until(() => mounts > n && box("city").value === "") }, formOf)
+      await fill()
+      await compose("nailiang")
+      await run((formOf) => { session.close("trip"); trip(formOf) }, formOf)
+      await commit("奈良")
+      await startsAgain("close and start during a composition")
+      assert.doesNotMatch(await run(() => places()), /京都|奈良|nailiang/)
+    })
+    await check("react: components start again with another surfaceId and with another session", async () => {
+      await setup(formOf, { adapter: "react" })
+      await run((formOf) => { trip(formOf, { id: "trip-2" }) }, formOf)
+      await fill()
+      await run(() => draw({ surfaceId: "trip-2" }))
+      await startsAgain("surfaceId")
+      // Back: the session still has the value of the open first trip, the component has nothing.
+      await run(() => { const n = mounts; draw({}); return until(() => mounts > n && value("city")[0] === "京都") })
+      assert.deepEqual(await run(() => [value("city"), el("city").querySelector("em").textContent]), [["京都", "京都"], ""])
+      await fill()
+      await run((formOf) => { const other = makeSession(); trip(formOf, { on: other }); draw({ session: other }) }, formOf)
+      await startsAgain("session")
+    })
+    await check("react: an update, a snapshot and a new run of an open surface keep the component, its state, the focus and the caret", async () => {
+      await setup(formOf, { adapter: "react" })
+      await fill()
+      const steps = [
+        ["update", () => { send({ op: "set", nodeId: "city", props: { label: "Town" } }); return until(() => el("city").getAttribute("data-label") === "Town") }],
+        ["reorder", () => { send({ op: "move", nodeId: "go", parentId: "trip", index: 0 }); return until(() => order() === "go,city,note") }],
+        ["snapshot", (formOf) => { const { epoch, revision } = view().info(); session.receive({ v: 2, type: "surface.started", data: { surfaceId: "trip", epoch, revision: revision + 1, root: { children: [{ ...formOf[0], label: "Town snap" }, ...formOf.slice(1)] } } }); return until(() => el("city").getAttribute("data-label") === "Town snap") }],
+        ["new run", (formOf) => { trip([{ ...formOf[0], label: "Town run 2" }, ...formOf.slice(1)]); return until(() => el("city").getAttribute("data-label") === "Town run 2") }],
+      ]
+      await run(() => box("city").setSelectionRange(1, 1))
+      for (const [name, step] of steps) {
+        assert.equal(await run(step, formOf), true, `${name}: expected React commit`)
+        assert.deepEqual(await run(() => [first === box("city"), value("city"), el("city").querySelector("textarea").value, el("city").querySelector("em").textContent, at(), box("city").selectionStart, mounts === began]),
+          [true, ["京都", "京都"], "draft of Kyoto", "京都 is sold out", "city", 1, true], name)
+      }
+      assert.equal(await run(() => view().info().epoch), "run-2")
+      await page.keyboard.type("a")
+      assert.deepEqual(await run(() => [value("city"), box("city").selectionStart]), [["京a都", "京a都"], 2])
+    })
+
+    assert.deepEqual(failures, [], `${failures.length} of ${failures.length + done.length} isolation checks failed`)
+    console.log(`Isolation passed: ${done.length} checks of ./dom and ./react with a Chinese composition (through the debugging protocol, no system input method), reopened surfaces, hidden groups, passwords and double clicks`)
   }
 
   // ------------------------------------------------------------------ 6. inspector.html: every interface at every step, no other host

@@ -1,4 +1,12 @@
 import { Fragment, createElement, memo, useCallback, useSyncExternalStore, } from "react";
+const viewKeys = new WeakMap();
+let viewSeq = 0;
+function keyOf(view) {
+    let key = viewKeys.get(view);
+    if (!key)
+        viewKeys.set(view, (key = ++viewSeq));
+    return key;
+}
 const EMPTY_IDS = Object.freeze([]);
 const sessionStores = new WeakMap();
 function emitSet(set) {
@@ -188,12 +196,13 @@ export function Surface(props) {
     const { session, surfaceId, components, fallback, renderAlert } = props;
     const info = useSurface(session, surfaceId);
     const childIds = useSurfaceChildren(session, surfaceId, surfaceId);
-    if (!info)
+    const view = session.surface(surfaceId);
+    if (!info || !view)
         return null;
     if (info.missing.length > 0) {
         return createElement("p", { "data-surface-fallback": "true" }, info.fallback || "Unsupported surface requirements.");
     }
-    return createElement(Fragment, null, childIds.map((cid) => createElement(SurfaceNodeView, {
+    return createElement(Fragment, { key: keyOf(view) }, childIds.map((cid) => createElement(SurfaceNodeView, {
         key: cid,
         session,
         surfaceId,
