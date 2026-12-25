@@ -138,6 +138,11 @@ Exports:
 
 The adapter keeps one session subscription per `(session, surfaceId)` in a `WeakMap` and dispatches notifications only to the node and child listener sets affected by each `SurfaceChange`. Each hook uses `useSyncExternalStore` with the same snapshot function on client and server. Child nodes render through a memoized component keyed by node id, so updating one leaf in a 1,000-node surface renders one component and leaves unrelated controlled inputs untouched.
 
+- **One opening, one set of components:** `Surface` keys its content by the `SurfaceView` object. The session makes a new view when a surface opens again after `close`, so the components start again: local state, uncontrolled inputs, focus and errors of the old form are gone, also when `close` and the next `surface.started` run in one task and use the same node ids. Another `surfaceId` or `session` in the props does the same. Updates, snapshots and new epochs of an open surface keep the view, so they keep the components, their state and the caret. The key adds no element to the page.
+- **Your own root:** A component that uses `useSurface`, `useSurfaceNode` or `useSurfaceChildren` without `Surface` has no such key. Give your root a `key` that you change when you close the surface or move it to another task.
+- **A session that you wrote yourself** has to return the same view object from `surface(id)` until the surface closes. With a new object for each call the components start again at each render.
+- **Input methods:** React moves elements with `insertBefore`. When a producer moves a control during a composition, the browser can end the composition and leave the unfinished text in the control. `./dom` protects a composition in this case and `./react` does not. Do not reorder a control that the user types in, or use `./dom`.
+
 ```tsx
 import { Surface, type SurfaceComponentProps } from "@phil8-li/open-genui-protocol/react"
 import type { SurfaceSession } from "@phil8-li/open-genui-protocol/surface"
