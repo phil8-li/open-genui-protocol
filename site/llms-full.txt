@@ -14,11 +14,11 @@
 
 > Open GenUI Protocol v0.4.0 by Phil Li (Haoyang Li, phil8-li) — MIT license, active 0.x release.
 
-Open GenUI Protocol is a TypeScript library for streaming JSON into browser UI. It checks revisions and applies patches together without replacing unrelated fields.
+Open GenUI Protocol v0.4.0 is an MIT TypeScript library for streaming Markdown, declarative JSX primitives, reactive state, and keyed JSON into coherent browser UI without losing user drafts or focus.
 
 [Project](https://phil8-li.github.io/open-genui-protocol/) · [Setup](https://phil8-li.github.io/open-genui-protocol/setup.md) · [Comparison](https://phil8-li.github.io/open-genui-protocol/compare/) · [GitHub](https://github.com/phil8-li/open-genui-protocol)
 
-## Stream prices without losing focus.
+## Stream intelligent UI without losing focus.
 
 [Try the keyed surface and atomic patch studio](https://phil8-li.github.io/open-genui-protocol/#demo). Type a promo code and stream a price change. The renderer updates the total by ID and keeps the code in the same input. Switch between keyed DOM, plain text and time-travel replay. Complete the stream to enable the button, or fail it to keep the button disabled.
 

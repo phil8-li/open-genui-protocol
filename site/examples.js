@@ -11,6 +11,8 @@
  *   bakeSale: Example,
  *   wristwatch: Example,
  *   sunset: Example,
+ *   streamTimeline: Example,
+ *   sandboxDemo: Example,
  *   pipeline: Example,
  * }}
  */
@@ -196,6 +198,11 @@ You trimmed **3:24** across eight 5K runs, improving from **27:12** on Run 1 to 
     <metric label="vs Run 1" value={deltaLabel} tone={diffSec <= 0 ? "positive" : "warning"} />
     <metric label="Pace" value={paceClock} unit="/km" />
   </row>
+  <row>
+    <button onPress={$set("run", 1)} tone={run == 1 ? "primary" : "neutral"}>Run 1</button>
+    <button onPress={$set("run", 4)} tone={run == 4 ? "primary" : "neutral"}>Run 4</button>
+    <button onPress={$set("run", 8)} tone={run == 8 ? "primary" : "neutral"}>Run 8</button>
+  </row>
 </card>`,
     },
   ],
@@ -358,6 +365,48 @@ At 38°N on the Pacific coast, Earth's **23.4° axial tilt** shifts the sunset *
     <button onPress={$set("doy", 355)}>Dec 21</button>
   </row>
 </card>`,
+  },
+
+  streamTimeline: {
+    id: 'stream-timeline',
+    title: 'Streaming while incomplete',
+    prompt: 'Show what becomes interactive at each chunk of a live answer.',
+    chunk: 26,
+    note: 'Early state and sliders are usable at 25% streamed while later chunks append below and host actions wait for completion.',
+    source: `<state stage={2} pct={stage * 25} />
+
+<card title="Progressive stream checkpoints">
+  <row>
+    <button onPress={$set("stage", 1)} tone={stage == 1 ? "primary" : "neutral"}>25%</button>
+    <button onPress={$set("stage", 2)} tone={stage == 2 ? "primary" : "neutral"}>50%</button>
+    <button onPress={$set("stage", 3)} tone={stage == 3 ? "primary" : "neutral"}>75%</button>
+    <button onPress={$set("stage", 4)} tone={stage == 4 ? "primary" : "neutral"}>100%</button>
+  </row>
+  <progress label="Tokens received" value={pct / 100} status={stage == 4 ? "done" : "running"} detail={pct + "% streamed — user controls already live"} />
+  <timeline label="Compiler & runtime milestones" items={[
+    { label: "Declare <state> & auto-close root", detail: "Surface opens on the first chunk; defaults enter local state.", time: "0.08 ms", status: "done" },
+    { label: "Sliders & tabs interactive mid-stream", detail: "User changes write to user-owned state and survive later chunks.", time: "0.19 ms", status: stage >= 2 ? "done" : "running" },
+    { label: "Async assets & tables patched by ID", detail: "onResolveAsset fires as each tag closes; unrelated nodes stay untouched.", time: "0.26 ms", status: stage >= 3 ? "done" : stage == 2 ? "running" : "waiting" },
+    { label: "surface.completed enables host actions", detail: "Primary submit button unlocks only after stream completion.", time: "0.29 ms", status: stage == 4 ? "done" : stage == 3 ? "running" : "waiting" }
+  ]} />
+</card>`,
+  },
+
+  sandboxDemo: {
+    id: 'sandbox-escape',
+    title: 'Opt-in scriptless sandbox',
+    prompt: 'Render a custom optical wavelength badge inside an isolated frame that inherits page tokens.',
+    chunk: 30,
+    note: 'Off by default (allowSandbox: false). When enabled, HTML renders in an inert iframe with sandbox="" and CSP default-src none while inheriting allowlisted --genui-* tokens.',
+    source: `<sandbox label="Isolated spectrum card (no scripts, shared tokens)" height={124}>
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 14px;border:1px solid var(--genui-line);border-radius:var(--genui-radius);background:var(--genui-sunken);">
+    <div style="display:grid;gap:4px;">
+      <strong style="font-size:14px;color:var(--genui-ink);">Opt-in scriptless iframe</strong>
+      <span style="font-size:12px;color:var(--genui-ink-soft);">Inherits --genui-surface, --genui-ink, --genui-accent, and --genui-line under sandbox="" + CSP.</span>
+    </div>
+    <span style="flex:none;padding:6px 10px;border-radius:999px;background:var(--genui-accent);color:var(--genui-on-accent);font:600 12px/1 var(--genui-font-mono);">CSP locked</span>
+  </div>
+</sandbox>`,
   },
 
   pipeline: {
