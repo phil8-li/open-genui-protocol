@@ -19,7 +19,7 @@ Version `v0.4.0` (active 0.x release) by [Phil Li (Haoyang Li)](https://www.haoy
 Pinned GitHub tarball (not on the npm registry):
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/3178a2d5f5c4907bdcd7a47285e943011edc772c
+npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/8cce51dbeb6ecfab42e6cfbc628ac1eef0bfd03e
 ```
 
 ## Source
