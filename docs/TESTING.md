@@ -50,6 +50,10 @@ Two long random tests have a switch for quick local work: `SURFACE_RANDOM_OPS` (
 | `tests/surface-inputs.test.mjs` | User values, conflicts, passwords (5, 8) |
 | `tests/surface-actions.test.mjs` | Action list, retry, timeouts, abort (6, 7) |
 | `tests/surface-compat.test.mjs` | Newer messages, hostile input, checkpoints, trace, downgrade (8, 9, 11) |
+| `tests/surface-state.test.mjs` | Local values: defaults, choices, local actions, limits, checkpoints (4, 5, 6, 10, 11) |
+| `tests/expr.test.mjs`, `tests/compile.test.mjs` | The expression language, and the text of a model in every split |
+| `tests/redteam.test.mjs` | Hostile text: markup, prototypes, work without end, open tags, spoofed events and actions, passwords, and 2,000 random documents. `COMPILE_FUZZ` changes the number. (5, 6, 9, 10, 11) |
+| `tests/perf-v04.test.mjs` | The same answers as 0.3.0 for 100,000 random operations, frozen results, and growth of the cost |
 | `tests/surface-scope.test.mjs` | Host scopes, `setScope`, `inputRetention: "visible"`, password redaction, `missing_epoch` (5, 6, 7, 11, 13) |
 | `tests/surface-adversarial.test.mjs` | Seeded multi-scope traces across fixed and shuffled orders, five-surface isolation checks, and independent controls (5, 6, 7, 11, 13) |
 | `tests/dom-surface.test.mjs`, `tests/surface-browser.mjs` | `./dom` and `./react`, on a simulated DOM and in Chromium |

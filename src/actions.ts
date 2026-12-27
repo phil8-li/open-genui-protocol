@@ -1,6 +1,7 @@
 // The ledger of one session: what was sent, under which id, and how it ended.
-import { isBinding, isInputRef } from "./live-tree.ts"
-import { cut, isOutcomeStatus, isRecord, lookup, OUTCOMES, put } from "./protocol.ts"
+import { follow, isContent, type Scope } from "./components.ts"
+import { isInputRef } from "./live-tree.ts"
+import { cut, deepFreeze, isOutcomeStatus, isRecord, OUTCOMES, put } from "./protocol.ts"
 import type { ActionOutcome, ActionRecord, InputValue, Json, JsonObject } from "./surface-types.ts"
 
 /** The `action` property of a node, or the node id for a protocol 1 button. */
@@ -137,13 +138,13 @@ export class Ledger {
 }
 
 /** Arguments with every reference resolved. `missing` names the first one without data or without an input: it must not run. */
-export function resolveArguments(args: JsonObject, data: Json | undefined, read: (nodeId: string) => Json | undefined): { args: JsonObject; missing: string | undefined } {
+export function resolveArguments(args: JsonObject, scope: Scope, read: (nodeId: string) => Json | undefined): { args: JsonObject; missing: string | undefined } {
   const out: Record<string, Json> = {}
   let missing: string | undefined
   for (const key of Object.keys(args)) {
-    const raw = args[key], value = isInputRef(raw) ? read(raw.$input) : isBinding(raw) ? lookup(data, raw.$bind) : raw
+    const raw = args[key], found = isInputRef(raw) ? read(raw.$input) : follow(raw, scope), value = isContent(found) ? raw : found as Json | undefined
     if (value === undefined) missing ??= key
     else put(out, key, value)
   }
-  return { args: Object.freeze(out), missing }
+  return { args: deepFreeze(out), missing }
 }

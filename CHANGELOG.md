@@ -2,6 +2,20 @@
 
 There are no tags and no npm releases. A version is a commit on `main`.
 
+## Unreleased
+
+### Added
+
+- `./compile`: a streaming compiler from Markdown, tags and state to protocol 2 events, with a closed expression language. [API](docs/API.md#compile)
+- `./surface`: local values with `root.state`, the operation `state`, `{ $state }`, `stateKey` and `localAction`, and `getState` and `setState` on `ReactiveSurfaceSession`. [Local values](docs/PROTOCOL.md#local-values)
+- `./surface`: 12 components: `card`, `metric`, `badge`, `tabs`, `tab`, `slider`, `stepper`, `diff`, `timeline`, `markdown`, `diagram`, `sandbox`.
+
+### Changed
+
+- `./surface` does less work for wide batches, for data with many readers, and beside many buttons. `bench-v04.mjs` compares it with 0.3.0.
+- `updated` of a change no longer lists a node that nobody read when only the raw value differs and the shown value is the same, such as `5` and `"5"` in a text.
+- `./surface` is 23% larger and `./inspect` 4.6%, so both budgets were raised. [Sizes](docs/PERFORMANCE.md#size)
+
 ## 0.3.0
 
 Host-controlled task scopes isolate user inputs, action ids, and checkpoints across tasks that reuse a surface id, while keeping multi-step workflows inside the same scope. Existing unscoped code runs without a change and produces identical action ids, traces, and checkpoints.

@@ -56,6 +56,7 @@ An update has 1 to 256 operations. They apply in order, all of them or none. `in
 | `set` | `nodeId`, optional `props`, `unset` | Changes the named properties only. `id`, `type` and `children` are not properties. |
 | `append` | `nodeId`, `text`, optional `prop` | Adds text to the end of a string property, `text` by default. |
 | `data` | `path`, optional `value` | Writes to the surface data. Without `value` it removes the target. |
+| `state` | `name`, `value` | Sets the default of a [local value](#local-values), and declares its name. Since 0.4.0. |
 
 `path` is a JSON pointer (RFC 6901) with at most 64 keys and 1,024 characters. `""` is all data. `"-"` appends to an array, an existing index replaces, and an index past the
 end is refused. A parent must exist. To remove a key that is not there changes nothing. Data that does not exist counts as an empty object. `__proto__`, `constructor` and `prototype` are ordinary keys.
@@ -68,13 +69,31 @@ Streamed text is cheap: `append` sends only the new characters.
   argument of an action. It is never read deeper, and never inside an array.
 - `{ "$input": "name" }` in an action's `args` sends what the user sees in that control. A valid number field sends a number, an empty one sends `null`.
 - A number or a boolean becomes text where the component expects text. A binding without data is left out until the data comes. `null` is data.
+- `{ "$state": "people" }` reads a [local value](#local-values), in the same places as `$bind`. It must be the only key.
 - Other keys beside `$bind` or `$input` are skipped. An object with `$bind` and other keys is a binding only when `$bind` starts with `/`; else it is ordinary content.
 
-There are no expressions, no functions, no patterns and no HTML.
+In an event there are no expressions, no functions, no patterns and no HTML. Markup in `html` of a `sandbox` is data: the session never reads it, and a renderer decides what to do with it.
+[`./compile`](API.md#compile) calculates expressions of a text, for a host that imports it, and gives the session only the results.
+
+### Local values
+
+A local value lives in the surface and not in a service: the position of a slider, the open tab, a switch. A press changes it at once, also while the surface streams, and it never reaches `onAction`.
+
+- A start declares names with their defaults in `root.state`: `{ "people": 4 }`. Later the operation `state` sets a default. A name has 1 to 64 letters, digits or `_`, and does not start with a digit. `__proto__`, `constructor` and `prototype` are refused.
+- `{ "$state": "people" }` is a reference only while the name is declared. Without a declaration the object is ordinary content, as in 0.3.0.
+- `stateKey: "people"` connects a `field`, `checkbox`, `disclosure`, `slider`, `stepper` or `tabs` to the name. Then the local value **is** the value of the control: two controls on one name agree, and there is no conflict. A control for a number writes a number. A field with `kind: "password"` ignores `stateKey`.
+- `localAction` of a `button` is a list of 1 to 8 changes: `{ "$set": "n", "value": 0 }`, `{ "$inc": "n", "by": 1, "min": 0, "max": 10 }`, `{ "$toggle": "open" }`, `{ "$select": "view", "value": "a" }`. A change that does not fit the type of the value does nothing. With a malformed list the button is off.
+  Such a button shows `action: { name: "local", state: "ready" }`. Its press is not in `actions()` and has no id for a service. With an `action` beside it, the host action goes first with all its checks, and the changes follow only when it was accepted.
+- What the user chose stays, whatever the producer sends. Only the default below it changes. `clearInput` gives the name back to its default. With `inputRetention: "visible"` the value also ends with the control that wrote it last.
+- A local write gives one change with the cause `input` and the same revision. The trace has node ids and no value.
+- `session.getState(id)` returns the values that the user sees. `snapshot()` has the defaults. A checkpoint has the choices in the optional `state` of a surface, except a value whose control holds a password by now.
+- A name that starts with `=` holds a calculated value of `./compile`. An event cannot write one.
+
+An older consumer skips `state` and reports it. A producer that needs local values sends `"must": true`, or reads `slider@1` in `hello()`.
 
 ### Components
 
-A component says what the interface means. The renderer decides how it looks. `coreCatalog` has these 13. **Bold** properties are required.
+A component says what the interface means. The renderer decides how it looks. `coreCatalog` has these 25. **Bold** properties are required.
 
 | Component | Properties | The user controls |
 | --- | --- | --- |
@@ -82,18 +101,30 @@ A component says what the interface means. The renderer decides how it looks. `c
 | `heading` | **`text`**, `level` (1 to 6) | |
 | `text` | **`text`**, `tone` (`neutral`, `positive`, `negative`, `warning`) | |
 | `notice` | **`text`**, `tone` (`info`, `success`, `warning`, `error`) | |
-| `button` | **`text`**, `action`, `tone` (`neutral`, `primary`, `danger`), `disabled`, `liveAction` | |
-| `field` | **`label`**, `value`, `kind` (`text`, `multiline`, `number`, `email`, `url`, `date`, `password`), `options` (each with **`value`**, **`label`**, `disabled`), `placeholder`, `required`, `disabled`, `error`, `min`, `max`, `maxLength`, `action` | `value` |
-| `checkbox` | **`label`**, `checked`, `required`, `disabled`, `error`, `action` | `checked` |
-| `disclosure` | **`label`**, `open`. Takes children. | `open` |
+| `button` | **`text`**, `action`, `tone` (`neutral`, `primary`, `danger`), `disabled`, `liveAction`, `localAction` (each with one of `$set`, `$inc`, `$toggle`, `$select`, and `value`, `by`, `min`, `max`) | |
+| `field` | **`label`**, `value`, `kind` (`text`, `multiline`, `number`, `email`, `url`, `date`, `password`), `options` (each with **`value`**, **`label`**, `disabled`), `placeholder`, `required`, `disabled`, `error`, `min`, `max`, `maxLength`, `action`, `stateKey` | `value` |
+| `checkbox` | **`label`**, `checked`, `required`, `disabled`, `error`, `action`, `stateKey` | `checked` |
+| `disclosure` | **`label`**, `open`, `stateKey`. Takes children. | `open` |
 | `progress` | **`label`**, `value` (0 to 1), `status` (`waiting`, `running`, `done`, `failed`), `detail` | |
 | `table` | **`label`**, **`columns`** (each with **`key`**, **`label`**, `align`: `start` or `end`), `selectable`, `selected` (a row id), `action`. Takes `row` children. | `selected` |
 | `row` | **`cells`**: an object with a value for each column key | |
 | `chart` | **`label`**, **`series`** (each with **`name`** and **`values`**, a list of numbers), `kind` (`bar`, `line`), `points` (labels), `summary`, `selected` (a point index as text), `action` | `selected` |
 | `asset` | **`label`**, **`uri`**, **`mediaType`**, `bytes`, `digest`. The file itself never enters an event. | |
+| `card` | `title`, `tone` (`neutral`, `positive`, `negative`, `warning`). Takes children. | |
+| `metric` | **`label`**, **`value`** (a text, a number or a boolean), `unit`, `delta`, `tone` (`neutral`, `positive`, `negative`, `warning`) | |
+| `badge` | **`text`**, `tone` (`neutral`, `positive`, `negative`, `warning`, `info`) | |
+| `tabs` | `label`, `selected` (the `value` or the id of a tab), `stateKey`, `action`. Takes `tab` children. | `selected` |
+| `tab` | **`label`**, `value` (its id by default). Takes children. | |
+| `slider` | **`label`**, `value`, `min`, `max`, `step`, `unit`, `stateKey`, `disabled`, `error`, `action`. The user's value is a number as text. | `value` |
+| `stepper` | **`label`**, `value`, `min`, `max`, `step`, `unit`, `stateKey`, `disabled`, `error`, `action` | `value` |
+| `diff` | **`before`**, **`after`**, `label`, `beforeLabel`, `afterLabel`, `kind` (`words`, `lines`) | |
+| `timeline` | **`label`**, **`items`** (each with **`label`**, `detail`, `time`, `status`: `waiting`, `running`, `done`, `failed`) | |
+| `markdown` | **`text`** | |
+| `diagram` | **`label`**, **`kind`** (`bar`, `arc`, `horizon`, `rhythm`, `shapes`), `values` (an object of numbers), `shapes` (each with **`shape`**: `circle`, `line`, `rect`, `arc`, `label`, and `x`, `y`, `x2`, `y2`, `r`, `w`, `h`, `from`, `to`, `text`, `tone`: `neutral`, `positive`, `negative`, `warning`, `info`), `width`, `height` (40 to 1,000), `unit` | |
+| `sandbox` | **`label`**, **`html`** (at most 65,536 characters), `height` (40 to 1,200) | |
 
 Every component also accepts `hidden`, `busy`, `description`, `live` (`off`, `polite`, `assertive`), `transition` (`none`, `fade`, `slide`, `morph`), `requires` and `fallback`.
-An `action` is `{ "name", "args", "key", "repeat" }`, and only `name` is required. A `button` runs its action on a press. A `field`, `checkbox`, `table` or `chart` with an `action` runs it on each change.
+An `action` is `{ "name", "args", "key", "repeat" }`, and only `name` is required. A `button` runs its action on a press. A `field`, `checkbox`, `slider`, `stepper`, `tabs`, `table` or `chart` with an `action` runs it on each change.
 
 Your own catalog can add components: [an example](API.md#catalog).
 
@@ -186,7 +217,7 @@ Its `input` has `secret: true`, also after the producer changed the `kind`. Neve
 
 Do not put secrets in producer content, ids, tags or service messages. Snapshots preserve the producer's own content, not user edits. Treat live views, action records and requests as sensitive; use `checkpoint()` for persistence, not `actions()` or `inputs()`.
 
-`input.problem` is one of `required`, `too_long`, `bad_number`, `too_small`, `too_large`, `bad_format`, `not_an_option`. The last one means that the value is no option of the field, no row of the table, or no point of the chart, for example because the chosen row is gone. A row counts when it is a child of the table and is shown as a `row` that is not degraded. The table is reported as changed when its chosen row stops to count, or counts again.
+`input.problem` is one of `required`, `too_long`, `bad_number`, `too_small`, `too_large`, `bad_format`, `not_an_option`. The last one means that the value is no option of the field, no row of the table, no tab of the tabs, or no point of the chart, for example because the chosen row is gone. A row counts when it is a child of the table and is shown as a `row` that is not degraded. The table is reported as changed when its chosen row stops to count, or counts again.
 An action whose arguments name a control with a problem is refused with `invalid_input`. These checks help the user. The service must check again.
 
 ## Scope and retention
@@ -292,6 +323,7 @@ Protocol 1 cannot switch a control off. So a button that is disabled, degraded o
 | `maxTextLength`, `maxDataBytes` | 262,144 characters, 1 MiB | `max_text`, `max_data` |
 | `maxHeldEvents` in a surface, `maxHeldBytes` in a session | 64, 4 MiB | `max_held` for the new event, and a snapshot is requested |
 | `maxInputs` in a surface | 1,000 | `setInput` returns `false`. A delivered value of a node that is gone makes room. |
+| `maxState` | 256 names | `max_data` for an event. `setState` returns `false`. Local values also count toward `maxDataBytes`. |
 | `maxActions` | 256 | The oldest action with a result is forgotten. Without one, `act` gives `max_actions`. |
 | ended epochs in a surface, closed surfaces | 16, 64 | The oldest is forgotten. |
 

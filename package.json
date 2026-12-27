@@ -36,6 +36,10 @@
       "types": "./dist/react.d.ts",
       "default": "./dist/react.js"
     },
+    "./compile": {
+      "types": "./dist/compile.d.ts",
+      "default": "./dist/compile.js"
+    },
     "./inspect": {
       "types": "./dist/inspect.d.ts",
       "default": "./dist/inspect.js"

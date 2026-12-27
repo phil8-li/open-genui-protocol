@@ -28,6 +28,7 @@
 - `src/components.ts` checks properties against the catalog, follows bindings, and turns unknown content into known content.
 - `src/actions.ts` makes action ids and holds the list of sent actions.
 - `src/surface.ts` joins them: order of events, user values, actions, checkpoint.
+- `src/expr.ts` and `src/compile.ts` turn a text into events. They never import the session. Expressions stay in the compiler: a node gets `{ "$state": "=3" }`, and the compiler writes the result of its third calculation under that name.
 - `src/dom.ts` and `src/react.ts` read a `SurfaceView` and never import the session at run time.
 - `src/index.ts` is protocol 1. `src/tree.ts` is the tree of your own types. Neither uses the session.
 
@@ -56,6 +57,7 @@ Each one has a test. A change that breaks one is a defect, also when all other t
 7. An action id is sent again only after `failed` or `rejected`, by `retryAction`, or with `resend: "same-id"` after an unknown result.
 8. A degraded node offers no action and no input.
 9. No function, HTML, regular expression or expression of a producer runs, and no URL loads without the host.
+   `./compile` calculates a closed arithmetic language without access to objects, functions or time, for a host that imports it. No event can carry an expression.
 10. Every buffer has a bound. When it is full the result says so, and what was accepted stays.
 11. A trace has ids, codes, revisions and counts. It never has a property, a user value or an argument.
 12. Two surfaces share no state.
@@ -75,6 +77,9 @@ In a `./tree` batch, each touched parent gets one child list that the batch may 
 | Protocol 2 in new entries | A wider `apply` | The strict codes of protocol 1 are a tested contract, and a wider union breaks an exhaustive `switch` |
 | Operations by node id | JSON Patch for the tree | A numeric path means something else after a sibling moves |
 | The revision is the only barrier | A "resync" mode that drops events | It throws away valid events |
+| Expressions in `./compile`, values in the session | An evaluator in the session | No event can carry code, other languages need no copy of the evaluator, and hosts without the compiler do not pay for it |
+| Neighbouring inserts of one batch share one splice | One splice for each | The cost of 256 inserts in a list of 10,000 fell to a fifteenth |
+| One comparison for each data pointer | One for each reader | 1,000 nodes that show one value need one lookup and not 2,000 |
 | An optional `epoch` names a run | A stricter comparison of revisions | A restart at revision 0 is legal |
 | User values belong to the session | Values in the control | A control can go away and come back |
 | Check visibility after the whole update | Clear on each removal | A move or removal followed by reinsertion in the same event must not lose input |
