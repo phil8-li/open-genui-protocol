@@ -1,31 +1,114 @@
-import { arrayIndex, entryBytes, equal, fail, Fault, isRecord, jsonBytes, lookup, parsePointer, put, reuse } from "./protocol.js";
+import { arrayIndex, childOf, deepFreeze, freezeProps, entryBytes, equal, fail, Fault, isRecord, isStateName, jsonBytes, parsePointer, put, reuse } from "./protocol.js";
+function ownProps(node) {
+    const own = {};
+    for (const key in node)
+        if (key !== "id" && key !== "type" && key !== "children")
+            put(own, key, node[key]);
+    return own;
+}
+export class Entry {
+    id;
+    type;
+    parent;
+    kids;
+    at;
+    ids = undefined;
+    snap = undefined;
+    view = undefined;
+    shown = undefined;
+    links = undefined;
+    born;
+    changed = 0;
+    placed = 0;
+    listed = 0;
+    settled = 0;
+    wire;
+    made;
+    constructor(id, type, wire, props, parent, at, born) {
+        this.id = id;
+        this.type = type;
+        this.parent = parent;
+        this.kids = undefined;
+        this.at = at;
+        this.born = born;
+        this.wire = wire;
+        this.made = props;
+    }
+    get props() {
+        if (this.made)
+            return this.made;
+        this.made = ownProps(this.wire);
+        this.wire = undefined;
+        return this.made;
+    }
+    set props(props) {
+        this.made = props;
+        this.wire = undefined;
+    }
+    get source() { return this.made ?? this.wire; }
+}
+const ABSENT = Object.freeze({ declared: false, initial: undefined, value: undefined, touched: false });
+const cellBytes = (name, cell) => isDerived(name) ? typeof cell?.value === "string" ? cell.value.length : jsonBytes(cell?.value)
+    : cell && (cell.declared || cell.touched) ? entryBytes(name, cell.initial) + (cell.touched ? jsonBytes(cell.value) : 0) : 0;
+export const isDerived = (name) => name[0] === "=";
 const NONE = Object.freeze([]);
 const NO_DATA = Object.freeze({});
+const MAX_RUN = 4096;
 export const isBinding = (value) => isRecord(value) && Object.hasOwn(value, "$bind") && typeof value.$bind === "string" && (value.$bind[0] === "/" || Object.keys(value).length === 1);
 export const isInputRef = (value) => isRecord(value) && Object.hasOwn(value, "$input") && typeof value.$input === "string";
-function linksOf(props) {
-    let links;
+export function stateRef(value) {
+    if (!isRecord(value) || typeof value.$state !== "string" || !Object.hasOwn(value, "$state"))
+        return undefined;
+    for (const key in value)
+        if (key !== "$state")
+            return undefined;
+    return isDerived(value.$state) || isStateName(value.$state) ? value.$state : undefined;
+}
+function linksOf(source, keyed) {
+    let links, whole = 0;
+    const get = () => links ??= { paths: [], names: [], inputs: [], quick: undefined };
     const add = (value) => {
-        if (isBinding(value))
-            (links ??= { paths: [], inputs: [] }).paths.push(value.$bind);
-        else
+        if (typeof value !== "object" || value === null)
             return false;
+        if (isBinding(value)) {
+            const keys = parsePointer(value.$bind);
+            if (keys)
+                get().paths.push(keys);
+            return true;
+        }
+        const name = stateRef(value);
+        if (name === undefined)
+            return false;
+        get().names.push(name);
         return true;
     };
-    for (const key in props) {
-        const value = props[key];
-        if (typeof value !== "object" || value === null || Array.isArray(value) || add(value))
+    for (const key in source) {
+        const value = source[key];
+        if (typeof value !== "object" || value === null) {
+            if (keyed && key === "stateKey" && isStateName(value))
+                get().names.push(value);
             continue;
-        for (const inner of Object.values(value))
-            add(inner);
+        }
+        if (Array.isArray(value))
+            continue;
+        if (add(value)) {
+            if (links && links.paths.length + links.names.length === ++whole)
+                links.quick = key;
+            continue;
+        }
+        for (const inner in value)
+            add(value[inner]);
         const args = key === "action" ? value.args : undefined;
         if (!isRecord(args))
             continue;
-        for (const arg of Object.values(args)) {
+        for (const name in args) {
+            const arg = args[name];
             if (!add(arg) && isInputRef(arg))
-                (links ??= { paths: [], inputs: [] }).inputs.push(arg.$input);
+                get().inputs.push(arg.$input);
         }
     }
+    if (links && (links.paths.length + links.names.length !== 1 || links.inputs.length))
+        links.quick = undefined;
     return links;
 }
 class PathIndex {
@@ -48,15 +131,16 @@ class PathIndex {
             this.below.delete(keys[at]);
         return !this.entries?.size && !this.below?.size;
     }
-    visit(keys, out, at = 0) {
-        if (this.entries)
-            for (const entry of this.entries)
-                out.add(entry);
+    visit(keys, before, after, touch, at = 0) {
+        if (before === after)
+            return;
+        if (this.entries?.size)
+            touch(this.entries, before, after);
         if (at < keys.length)
-            this.below?.get(keys[at])?.visit(keys, out, at + 1);
+            this.below?.get(keys[at])?.visit(keys, childOf(before, keys[at]), childOf(after, keys[at]), touch, at + 1);
         else if (this.below)
-            for (const next of this.below.values())
-                next.visit(keys, out, at);
+            for (const [key, next] of this.below)
+                next.visit(keys, childOf(before, key), childOf(after, key), touch, at);
     }
 }
 function increasing(values) {
@@ -92,16 +176,23 @@ export class LiveTree {
     bound = new PathIndex();
     limits;
     rules;
+    cells = new Map();
+    named = new Map();
+    names = 0;
+    stateVersion = 0;
+    stateBytes = 0;
     dataBytes = 0;
     stamp = 0;
     log;
     pool;
     fresh;
     paths;
+    batch;
     invalid;
     longest = 0;
     constructor(id, limits, rules) {
-        this.root = { id, type: "", props: {}, parent: null, kids: [], at: 0, ids: undefined, snap: undefined, view: undefined, links: undefined, born: 0, changed: 0, placed: 0 };
+        this.root = new Entry(id, "", undefined, {}, null, 0, 0);
+        this.root.kids = [];
         this.limits = limits;
         this.rules = rules;
     }
@@ -109,16 +200,16 @@ export class LiveTree {
     get(id) { return this.index.get(id); }
     entries() { return this.index.values(); }
     position(entry, kids = entry.parent.kids) {
-        if (kids[entry.at] === entry)
-            return entry.at;
-        for (let step = 1;; step++) {
-            if (kids[entry.at + step] === entry)
-                return entry.at += step;
-            if (kids[entry.at - step] === entry)
-                return entry.at -= step;
-            if (entry.at + step >= kids.length && entry.at - step < 0)
-                throw new Error("The child list lost a node");
+        const { at } = entry;
+        if (at < kids.length && kids[at] === entry)
+            return at;
+        for (let up = at + 1, down = Math.min(at, kids.length) - 1; up < kids.length || down >= 0; up++, down--) {
+            if (up < kids.length && kids[up] === entry)
+                return entry.at = up;
+            if (down >= 0 && kids[down] === entry)
+                return entry.at = down;
         }
+        throw new Error("The child list lost a node");
     }
     childIds(entry) {
         return entry.ids ??= entry.kids?.length ? Object.freeze(entry.kids.map((kid) => kid.id)) : NONE;
@@ -126,9 +217,27 @@ export class LiveTree {
     snapshot(entry = this.root) {
         if (entry.snap)
             return entry.snap;
-        const node = { id: entry.id, type: entry.type, ...entry.props };
-        return entry.snap = Object.freeze(entry.kids ? { ...node, children: Object.freeze(entry.kids.map((kid) => this.snapshot(kid))) } : node);
+        const { source } = entry, node = { id: entry.id, type: entry.type };
+        for (const key in source)
+            if (key !== "id" && key !== "type" && key !== "children")
+                put(node, key, deepFreeze(source[key]));
+        if (entry.kids)
+            node.children = Object.freeze(entry.kids.map((kid) => this.snapshot(kid)));
+        return entry.snap = Object.freeze(node);
     }
+    viewOf(entry) {
+        const props = { ...entry.props };
+        put(props, entry.links.quick, entry.shown);
+        entry.shown = undefined;
+        return entry.view = Object.freeze({ id: entry.id, type: entry.type, props: freezeProps(props) });
+    }
+    cell(name) { return this.cells.get(name); }
+    local(name) {
+        const cell = this.cells.get(name);
+        return cell?.declared ? cell : undefined;
+    }
+    allCells() { return this.cells; }
+    get hasState() { return this.names > 0; }
     apply(patch, longest = 0) {
         return this.run(longest, () => {
             for (let i = 0; i < patch.length; i++) {
@@ -141,7 +250,7 @@ export class LiveTree {
             }
         });
     }
-    reset(children, data, longest = 0) {
+    reset({ children, data, state }, longest = 0) {
         return this.run(longest, () => {
             for (const kid of this.root.kids)
                 this.release(kid);
@@ -150,6 +259,8 @@ export class LiveTree {
             this.data = data === undefined ? undefined : reuse(this.data, data);
             this.dataBytes = jsonBytes(data);
             this.paths = [[]];
+            if (state || this.cells.size)
+                this.redeclare(state);
             this.checkData();
         });
     }
@@ -158,9 +269,11 @@ export class LiveTree {
         this.longest = longest;
         try {
             work();
+            this.place();
             return this.commit();
         }
         catch (error) {
+            this.place();
             if (this.log)
                 for (let i = this.log.length - 1; i >= 0; i--)
                     this.undo(this.log[i]);
@@ -178,7 +291,7 @@ export class LiveTree {
             throw error;
         }
         finally {
-            this.log = this.pool = this.fresh = this.paths = this.invalid = undefined;
+            this.log = this.pool = this.fresh = this.paths = this.invalid = this.batch = undefined;
         }
     }
     note(record) {
@@ -193,6 +306,24 @@ export class LiveTree {
             this.dataBytes = record.bytes;
             return;
         }
+        if (record.op === "cell") {
+            if (record.cell)
+                this.cells.set(record.name, record.cell);
+            else
+                this.cells.delete(record.name);
+            if (!record.cell?.declared)
+                this.names--;
+            this.stateBytes = record.bytes;
+            return;
+        }
+        if (record.op === "cells") {
+            this.cells = record.cells;
+            this.names = record.names;
+            this.stateBytes = record.bytes;
+            return;
+        }
+        if (record.op === "insert")
+            return void record.into.kids.splice(record.start, record.items.length);
         const { entry } = record;
         if (record.op === "props") {
             entry.type = record.type;
@@ -201,10 +332,8 @@ export class LiveTree {
         else if (record.op === "kids")
             entry.kids = record.kids;
         else {
-            if (record.op !== "remove")
+            if (record.op === "move")
                 record.into.kids.splice(this.position(entry, record.into.kids), 1);
-            if (record.op === "insert")
-                return;
             record.parent.kids.splice(record.at, 0, entry);
             entry.parent = record.parent;
             entry.at = record.at;
@@ -223,17 +352,14 @@ export class LiveTree {
                 this.each(kid, visit);
     }
     step(op) {
+        if (op.op === "insert")
+            return this.insert(op.parentId, op.index, op.node);
+        if (this.batch)
+            this.place();
         if (op.op === "data")
             return this.write(op.path, Object.hasOwn(op, "value") ? op.value : undefined);
-        if (op.op === "insert") {
-            const parent = this.container(op.parentId), kids = parent.kids, at = op.index ?? kids.length;
-            if (at > kids.length)
-                fail("out_of_range", `Index ${at} is past the ${kids.length} children of "${parent.id}"`);
-            const entry = this.admit(op.node, parent, at, this.depth(parent) + 1);
-            kids.splice(at, 0, entry);
-            this.note({ op: "insert", entry, into: parent });
-            return;
-        }
+        if (op.op === "state")
+            return this.declare(op.name, op.value);
         const entry = this.index.get(op.nodeId);
         if (!entry)
             return fail(op.nodeId === this.root.id ? "invalid_target" : "unknown_node", op.nodeId === this.root.id
@@ -250,7 +376,7 @@ export class LiveTree {
                 fail("max_text", `Node "${entry.id}" gets text longer than ${this.limits.maxTextLength} characters`);
             const next = { ...entry.props };
             put(next, prop, text + op.text);
-            this.setProps(entry, entry.type, Object.freeze(next));
+            this.setProps(entry, entry.type, next);
         }
         else if (op.op === "remove") {
             const parent = entry.parent, at = this.position(entry);
@@ -268,6 +394,41 @@ export class LiveTree {
             this.release(entry);
             this.admit(op.node, entry.parent, entry.at, this.depth(entry.parent) + 1);
         }
+    }
+    insert(parentId, index, node) {
+        const parent = this.container(parentId), kids = parent.kids;
+        let batch = this.batch;
+        if (batch && batch.parent !== parent)
+            batch = this.place();
+        const total = kids.length + (batch ? batch.items.length : 0), at = index ?? total;
+        if (at > total)
+            fail("out_of_range", `Index ${at} is past the ${total} children of "${parent.id}"`);
+        if (batch && (at < batch.start || at > batch.start + batch.items.length || batch.items.length >= MAX_RUN))
+            batch = this.place();
+        batch ??= this.batch = { parent, depth: this.depth(parent) + 1, start: at, items: [] };
+        const entry = this.admit(node, parent, at, batch.depth), { start, items } = batch;
+        if (at === start + items.length)
+            items.push(entry);
+        else
+            items.splice(at - start, 0, entry);
+    }
+    place() {
+        const { batch } = this;
+        if (!batch)
+            return undefined;
+        this.batch = undefined;
+        const { parent, start, items } = batch, kids = parent.kids;
+        if (!items.length)
+            return undefined;
+        if (start === kids.length)
+            for (const entry of items)
+                kids.push(entry);
+        else
+            kids.splice(start, 0, ...items);
+        for (let i = 0; i < items.length; i++)
+            items[i].at = start + i;
+        this.note({ op: "insert", entry: items[0], into: parent, start, items });
+        return undefined;
     }
     container(id) {
         const parent = id === this.root.id ? this.root : this.index.get(id);
@@ -336,11 +497,14 @@ export class LiveTree {
                 }
             }
         if (next)
-            this.setProps(entry, entry.type, Object.freeze(next));
+            this.setProps(entry, entry.type, next);
     }
     setProps(entry, type, props) {
-        if (entry.changed !== this.stamp)
+        if (entry.changed !== this.stamp) {
+            if (entry.shown !== undefined)
+                this.viewOf(entry);
             this.note({ op: "props", entry, type: entry.type, props: entry.props });
+        }
         entry.changed = this.stamp;
         entry.type = type;
         entry.props = props;
@@ -372,9 +536,10 @@ export class LiveTree {
             entry.at = at;
         }
         else {
-            const { id: _id, type: _type, children: _children, ...own } = node;
-            this.checkText(id, own);
-            entry = { id, type, props: Object.freeze(own), parent, kids: undefined, at, ids: undefined, snap: undefined, view: undefined, links: undefined, born: this.stamp, changed: 0, placed: 0 };
+            const own = children || this.longest > this.limits.maxTextLength ? ownProps(node) : undefined;
+            if (own)
+                this.checkText(id, own);
+            entry = new Entry(id, type, node, own, parent, at, this.stamp);
             (this.fresh ??= []).push(entry);
         }
         this.index.set(id, entry);
@@ -386,14 +551,17 @@ export class LiveTree {
         }
         return entry;
     }
-    renew(entry, { id, type, children: _children, ...own }) {
-        this.checkText(id, own);
+    renew(entry, node) {
+        const own = ownProps(node);
+        this.checkText(node.id, own);
         const props = reuse(entry.props, own);
-        if (props !== entry.props || type !== entry.type)
-            this.setProps(entry, type, Object.freeze(props));
+        if (props !== entry.props || node.type !== entry.type)
+            this.setProps(entry, node.type, props);
     }
     arrange(entry, children, depth) {
-        const old = entry.kids, kids = children.map((child, at) => this.admit(child, entry, at, depth));
+        const old = entry.kids, kids = [];
+        for (let at = 0; at < children.length; at++)
+            kids.push(this.admit(children[at], entry, at, depth));
         if (old && old.length === kids.length && old.every((kid, i) => kid === kids[i]))
             return;
         if (old || entry.born !== this.stamp)
@@ -405,7 +573,7 @@ export class LiveTree {
         if (!keys)
             return fail("invalid_path", `The path is not a JSON pointer such as "/total" with at most 64 keys`);
         const before = this.data, bytes = this.dataBytes;
-        const root = keys.length && before === undefined ? NO_DATA : before, next = this.place(root, keys, 0, value);
+        const root = keys.length && before === undefined ? NO_DATA : before, next = this.put(root, keys, 0, value);
         if (next === root)
             return;
         if (root !== before)
@@ -414,7 +582,7 @@ export class LiveTree {
         this.data = next;
         this.checkData();
     }
-    place(node, keys, at, value) {
+    put(node, keys, at, value) {
         if (at === keys.length) {
             this.dataBytes += jsonBytes(value) - jsonBytes(node);
             this.mark(keys);
@@ -423,7 +591,14 @@ export class LiveTree {
         const key = keys[at], last = at === keys.length - 1;
         const missing = () => fail("invalid_path", `The data has no place "/${keys.slice(0, at + 1).join("/").slice(0, 200)}"`);
         if (Array.isArray(node)) {
-            const copy = node.slice();
+            let copy;
+            if (!Object.isFrozen(node))
+                copy = node.slice();
+            else {
+                copy = new Array(node.length);
+                for (let i = 0; i < node.length; i++)
+                    copy[i] = node[i];
+            }
             if (key === "-" && last && value !== undefined) {
                 this.dataBytes += jsonBytes(value) + 1;
                 this.mark([...keys.slice(0, at), String(node.length)]);
@@ -439,9 +614,9 @@ export class LiveTree {
                     copy.splice(index, 1);
                 }
                 else
-                    copy[index] = this.place(node[index], keys, at + 1, value);
+                    copy[index] = this.put(node[index], keys, at + 1, value);
             }
-            return Object.freeze(copy);
+            return copy;
         }
         if (!isRecord(node))
             return missing();
@@ -457,30 +632,111 @@ export class LiveTree {
             for (const name of Object.keys(node))
                 if (name !== key)
                     put(copy, name, node[name]);
-            return Object.freeze(copy);
+            return copy;
         }
         if (!own)
             this.dataBytes += entryBytes(key, undefined);
         const next = { ...node };
-        put(next, key, this.place(own ? node[key] : undefined, keys, at + 1, value));
-        return Object.freeze(next);
+        put(next, key, this.put(own ? node[key] : undefined, keys, at + 1, value));
+        return next;
     }
     mark(keys) { (this.paths ??= []).push(keys); }
     checkData() {
-        if (this.dataBytes > this.limits.maxDataBytes)
+        if (this.dataBytes + this.stateBytes > this.limits.maxDataBytes)
             fail("max_data", `The surface data is larger than ${this.limits.maxDataBytes} bytes`);
+    }
+    declare(name, value) {
+        const old = this.cells.get(name);
+        if (old?.declared && equal(old.initial, value))
+            return;
+        this.note({ op: "cell", name, cell: old, bytes: this.stateBytes });
+        this.define(name, reuse(old?.initial, value), old);
+        this.checkData();
+    }
+    define(name, initial, old) {
+        if (!old?.declared)
+            this.names++;
+        const cell = old?.touched ? { ...old, declared: true, initial } : { declared: true, initial, value: initial, touched: false };
+        this.stateBytes += cellBytes(name, cell) - cellBytes(name, old);
+        this.cells.set(name, cell);
+        this.stateVersion++;
+        if (this.names > this.maxState)
+            fail("max_data", `The surface declares more than ${this.maxState} local values`);
+    }
+    get maxState() { return this.limits.maxState ?? 256; }
+    redeclare(state) {
+        const old = this.cells;
+        this.note({ op: "cells", cells: old, names: this.names, bytes: this.stateBytes });
+        this.cells = new Map();
+        this.names = this.stateBytes = 0;
+        this.stateVersion++;
+        for (const [name, cell] of old)
+            if (cell.touched) {
+                const waiting = { ...cell, declared: false, initial: undefined };
+                this.cells.set(name, waiting);
+                this.stateBytes += cellBytes(name, waiting);
+            }
+        for (const name in state) {
+            const before = old.get(name), kept = this.cells.get(name);
+            this.define(name, reuse(before?.initial, state[name]), kept);
+        }
+    }
+    assign(values) {
+        const next = [];
+        let { names, stateBytes, cells: { size } } = this;
+        for (const [name, write] of values) {
+            const old = this.cells.get(name) ?? ABSENT, derived = isDerived(name);
+            const cell = write === null ? { declared: old.declared, initial: old.initial, value: old.initial, touched: false }
+                : write.touched ? { declared: old.declared, initial: old.initial, value: write.value, touched: true, text: write.text, by: write.by } : { declared: true, initial: write.value, value: write.value, touched: false };
+            if (old === ABSENT)
+                size++;
+            if (!derived && cell.declared && !old.declared)
+                names++;
+            stateBytes += cellBytes(name, cell) - cellBytes(name, old);
+            next.push([name, old, cell]);
+        }
+        if (names > this.maxState || size > 2 * this.maxState + 1024 || (stateBytes > this.stateBytes && this.dataBytes + stateBytes > this.limits.maxDataBytes))
+            return undefined;
+        this.names = names;
+        this.stateBytes = stateBytes;
+        this.stamp++;
+        const updated = [];
+        for (const [name, , cell] of next) {
+            if (cell.declared || cell.touched)
+                this.cells.set(name, cell);
+            else
+                this.cells.delete(name);
+            if (!isDerived(name))
+                this.stateVersion++;
+        }
+        for (const [name, old] of next)
+            this.restate(name, old, updated);
+        return updated;
+    }
+    restate(name, old, updated) {
+        const readers = this.named.get(name), now = this.cells.get(name);
+        if (!readers || old === now)
+            return;
+        const was = !!old?.declared, is = !!now?.declared;
+        this.touch(readers, was ? old.value : undefined, is ? now.value : undefined, updated, was !== is || old?.text !== now?.text || old?.touched !== now?.touched);
     }
     attached(entry) { return this.index.get(entry.id) === entry; }
     link(entry) {
         if (this.rules.acts(entry.type))
             this.acting.add(entry);
-        const links = entry.links = linksOf(entry.props);
+        const links = entry.links = linksOf(entry.source, this.rules.keyed(entry.type));
         if (!links)
             return;
-        for (const path of links.paths) {
-            const keys = parsePointer(path);
-            if (keys)
-                this.bound.add(keys, entry);
+        if (links.quick !== undefined && !this.rules.quick(entry.type, entry.source, links.quick))
+            links.quick = undefined;
+        for (const keys of links.paths)
+            this.bound.add(keys, entry);
+        for (const name of links.names) {
+            const readers = this.named.get(name);
+            if (readers)
+                readers.add(entry);
+            else
+                this.named.set(name, new Set([entry]));
         }
         for (const id of links.inputs) {
             const senders = this.senders.get(id);
@@ -496,10 +752,12 @@ export class LiveTree {
         if (!links)
             return;
         entry.links = undefined;
-        for (const path of links.paths) {
-            const keys = parsePointer(path);
-            if (keys)
-                this.bound.delete(keys, entry);
+        for (const keys of links.paths)
+            this.bound.delete(keys, entry);
+        for (const name of links.names) {
+            const readers = this.named.get(name);
+            if (readers?.delete(entry) && !readers.size)
+                this.named.delete(name);
         }
         for (const id of links.inputs) {
             const senders = this.senders.get(id);
@@ -513,7 +771,7 @@ export class LiveTree {
             up.snap = undefined;
     }
     moved(entry, placed) {
-        if (entry.placed === this.stamp || !this.attached(entry) || (entry.born === this.stamp && entry.parent.born === this.stamp))
+        if (entry.placed === this.stamp || (this.pool && !this.attached(entry)) || (entry.born === this.stamp && entry.parent.born === this.stamp))
             return;
         entry.placed = this.stamp;
         placed.push(entry);
@@ -525,17 +783,34 @@ export class LiveTree {
     commit() {
         const { stamp, log, pool, fresh } = this, first = log?.[0];
         if (first?.op === "props" && log.length === 1 && !pool && !fresh) {
-            return { placed: NONE, removed: NONE, updated: this.refresh(first) ? [first.entry] : [], fresh: NONE, invalid: this.invalid ?? NONE };
+            return { placed: NONE, removed: NONE, updated: this.refresh(first, true) ? [first.entry] : [], fresh: NONE, invalid: this.invalid ?? NONE };
         }
         const placed = [], updated = [];
-        let removed, before, toggled;
+        let removed, before, toggled, named;
         if (log)
             for (const record of log) {
                 if (record.op === "data")
                     before ??= record;
+                else if (record.op === "cell") {
+                    if (!(named ??= new Map()).has(record.name))
+                        named.set(record.name, record.cell);
+                }
+                else if (record.op === "cells") {
+                    named = new Map(record.cells);
+                    for (const name of this.cells.keys())
+                        if (!named.has(name))
+                            named.set(name, undefined);
+                }
+                else if (record.op === "insert") {
+                    for (const entry of record.items)
+                        this.moved(entry, placed);
+                    this.reorder(record.into);
+                }
                 else if (record.op === "props") {
-                    if (this.refresh(record))
+                    if (this.refresh(record)) {
+                        record.entry.listed = stamp;
                         updated.push(record.entry);
+                    }
                 }
                 else if (record.op === "kids") {
                     const { entry, kids } = record;
@@ -546,20 +821,22 @@ export class LiveTree {
                 else {
                     if (record.op !== "remove")
                         this.moved(record.entry, placed);
-                    if (record.op !== "insert")
-                        this.reorder(record.parent);
-                    if (record.op !== "remove")
+                    this.reorder(record.parent);
+                    if (record.op === "move")
                         this.reorder(record.into);
                 }
             }
         if (toggled) {
             for (const entry of updated)
                 toggled.delete(entry);
-            updated.push(...toggled);
+            for (const entry of toggled) {
+                entry.listed = stamp;
+                updated.push(entry);
+            }
         }
         if (fresh)
             for (const entry of fresh)
-                if (this.attached(entry))
+                if (!pool || this.attached(entry))
                     this.link(entry);
         if (pool)
             for (const entry of pool.values()) {
@@ -572,25 +849,34 @@ export class LiveTree {
                     (removed ??= []).push(entry.id);
                 }
             }
-        if (before)
-            this.rebind(before.data, updated);
-        if (placed.length > 1) {
+        if (before) {
+            const touch = (entries, was, is) => this.touch(entries, was, is, updated, false);
+            for (const keys of this.paths ?? NONE)
+                this.bound.visit(keys, before.data, this.data, touch);
+        }
+        if (named)
+            for (const [name, cell] of named)
+                this.restate(name, cell, updated);
+        if (placed.length > 1 && inOrder(placed))
+            placed.reverse();
+        else if (placed.length > 1) {
             const order = placed.map((entry) => ({ entry, depth: this.depth(entry), at: this.position(entry) }));
             order.sort((a, b) => a.depth - b.depth || b.at - a.at);
             order.forEach(({ entry }, i) => { placed[i] = entry; });
         }
         return { placed: placed.length ? Object.freeze(placed.map((entry) => entry.id)) : NONE, removed: removed ? Object.freeze(removed) : NONE,
-            updated, fresh: fresh?.filter((entry) => this.attached(entry)) ?? NONE, invalid: this.invalid ?? NONE };
+            updated, fresh: (pool ? fresh?.filter((entry) => this.attached(entry)) : fresh) ?? NONE, invalid: this.invalid ?? NONE };
     }
-    refresh({ entry, type, props }) {
+    refresh({ entry, type, props }, once = false) {
         if (entry.born === this.stamp || !this.attached(entry))
             return false;
-        if (entry.type === type && equal(entry.props, props)) {
+        if (!once && entry.type === type && equal(entry.props, props)) {
             entry.props = props;
             return false;
         }
         this.stale(entry);
-        this.unlink(entry);
+        if (entry.links || entry.type !== type)
+            this.unlink(entry);
         this.link(entry);
         return true;
     }
@@ -609,17 +895,48 @@ export class LiveTree {
             this.moved(kid, placed); });
         this.reorder(entry);
     }
-    rebind(before, updated) {
-        const touched = new Set();
-        for (const keys of this.paths ?? NONE)
-            this.bound.visit(keys, touched);
-        if (!touched.size)
-            return;
-        for (const entry of updated)
-            touched.delete(entry);
-        for (const entry of touched) {
-            if (entry.born !== this.stamp && entry.links.paths.some((path) => !equal(lookup(before, path), lookup(this.data, path))))
-                updated.push(entry);
+    touch(entries, before, after, updated, other) {
+        const { stamp, rules } = this;
+        let same, type, prop, look, usable = false, equalLook = false;
+        for (const entry of entries) {
+            if (entry.listed === stamp || entry.born === stamp)
+                continue;
+            const { quick } = entry.links;
+            if (quick !== undefined && !other) {
+                if (type !== entry.type || prop !== quick) {
+                    type = entry.type;
+                    prop = quick;
+                    const was = rules.fit(type, prop, before);
+                    look = rules.fit(type, prop, after);
+                    usable = was !== undefined && look !== undefined;
+                    equalLook = usable && equal(was, look);
+                }
+                if (usable) {
+                    if (equalLook)
+                        continue;
+                    entry.view = undefined;
+                    entry.shown = look;
+                    entry.settled = entry.listed = stamp;
+                    updated.push(entry);
+                    continue;
+                }
+            }
+            if (!other && (same ??= equal(before, after)))
+                continue;
+            if (entry.shown !== undefined)
+                this.viewOf(entry);
+            entry.listed = stamp;
+            updated.push(entry);
         }
     }
+    isSettled(entry) { return entry.settled === this.stamp; }
+}
+function inOrder(entries) {
+    const { parent } = entries[0], kids = parent.kids;
+    for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        if (entry.parent !== parent || kids[entry.at] !== entry || (i && entry.at <= entries[i - 1].at))
+            return false;
+    }
+    return true;
 }

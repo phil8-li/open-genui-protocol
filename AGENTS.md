@@ -11,8 +11,9 @@ If you only use the package, read [README.md](README.md) and [docs/PROTOCOL.md](
 | `src/surface.ts` | The session: order, user values, actions, checkpoint. Entry `./surface` |
 | `src/surface-types.ts` | Every public type of the session. Start here. |
 | `src/protocol.ts`, `src/live-tree.ts`, `src/components.ts`, `src/actions.ts` | Reader, store, catalog rules, action list. Internal |
-| `src/catalog.ts` | The 13 core components |
-| `src/dom.ts`, `src/react.ts`, `src/inspect.ts` | Entries `./dom`, `./react`, `./inspect`. They import only types from the session. |
+| `src/catalog.ts` | The 25 core components |
+| `src/compile.ts`, `src/expr.ts` | Entry `./compile`: text of a model to events. They import `protocol.ts` and `events.ts`, never the session. |
+| `src/dom.ts`, `src/dom-primitives.ts`, `src/theme.ts`, `src/react.ts`, `src/inspect.ts`, `src/native-adapter.ts` | Entries `./dom`, `./theme`, `./react`, `./inspect`. They import only types from the session. |
 | `src/index.ts`, `src/events.ts` | Protocol 1. Entries `.` and `./events` |
 | `src/tree.ts` | Entry `./tree`. The session does not use it. |
 | `dist/` | Built and committed. Never edit it. |

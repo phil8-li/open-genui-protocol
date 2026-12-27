@@ -23,7 +23,20 @@ export type SurfaceOp = Readonly<{ must?: true }> & (
   | Readonly<{ op: "append"; nodeId: string; prop?: string; text: string }>
   /** RFC 6901 pointer into the surface data. "-" appends to an array. Without `value` the target is removed. */
   | Readonly<{ op: "data"; path: string; value?: Json }>
+  /** Sets the default of a local value, and declares its name. A value that the user chose stays. Since 0.4.0. */
+  | Readonly<{ op: "state"; name: string; value: Json }>
 )
+
+export type Scalar = string | number | boolean | null
+
+/** One change of a local value, in `localAction` of a button. It never leaves the page. A button has at most 8. Since 0.4.0. */
+export type LocalVerb = Readonly<
+  | { $set: string; value: Scalar }
+  /** `by` is 1 by default. The result stays between `min` and `max`. */
+  | { $inc: string; by?: number; min?: number; max?: number }
+  | { $toggle: string }
+  | { $select: string; value: string }
+>
 
 /** Attribution and correlation. Identifiers only, never content. */
 export type SurfaceMeta = Readonly<{ source?: string; task?: string; cause?: string }>
@@ -32,6 +45,8 @@ export type WireRoot = Readonly<{
   children: readonly WireNode[]
   id?: string
   data?: Json
+  /** Defaults of the local values, by name. `{ $state: name }` reads one, `stateKey` connects a control to it. Since 0.4.0. */
+  state?: JsonObject
   requires?: readonly string[]
   fallback?: string
 }>
@@ -93,6 +108,8 @@ export type SurfaceLimits = Readonly<{
   maxHeldBytes: number
   maxInputs: number
   maxActions: number
+  /** Names of local values in a surface. Default 256. */
+  maxState?: number
 }>
 
 export type SurfaceCode =
@@ -265,6 +282,8 @@ export type SurfaceCheckpoint = Readonly<{
       server?: InputValue | null
       number?: true
     }>[]
+    /** Local values that the user chose. The defaults are in `root`. */
+    state?: JsonObject
   }>[]
   /** `last`: the node still shows this answer. */
   actions: readonly (ActionRecord & Readonly<{ last?: boolean }>)[]
@@ -330,9 +349,18 @@ export type SurfaceSession = {
   dispose(): void
 }
 
-/** What `createSurfaceSession` returns. */
+/** What `createSurfaceSession` returned in 0.3.0. */
 export type ScopedSurfaceSession = SurfaceSession & {
   /** Binds a surface, open or not, to a task or an object of the host. Omit `scope` to use the session default.
    * A switch closes the surface and clears its values, actions and held events. Returns false for the same scope. */
   setScope(surfaceId: string, scope?: string): boolean
+}
+
+/** What `createSurfaceSession` returns. */
+export type ReactiveSurfaceSession = ScopedSurfaceSession & {
+  /** The local values that the user sees, without the derived ones. Frozen, and the same object until one of them changes. */
+  getState(surfaceId: string): JsonObject | undefined
+  /** Writes all of them or none. False for an unknown surface, a bad name or value, or a full store. "host" (default) sets the value as a
+   * default. "user" marks the values as chosen by the user, so no event changes them. "derived" takes only names that start with "=". */
+  setState(surfaceId: string, values: JsonObject, as?: "host" | "user" | "derived"): boolean
 }

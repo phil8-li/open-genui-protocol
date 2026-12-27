@@ -1,10 +1,16 @@
 // What a component accepts, what it shows when this consumer does not know it, and what is wrong with a user's value.
 import { commonProps } from "./catalog.ts"
-import { isBinding } from "./live-tree.ts"
-import { isRecord, lookup, put } from "./protocol.ts"
-import type { Catalog, ComponentDefinition, InputProblem, InputValue, Json, JsonObject, PropRule, ViewNode } from "./surface-types.ts"
+import { isBinding, stateRef, type Cell } from "./live-tree.ts"
+import { isRecord, isStateName, lookup, put } from "./protocol.ts"
+import type { Catalog, ComponentDefinition, InputProblem, InputValue, Json, JsonObject, LocalVerb, PropRule, ViewNode } from "./surface-types.ts"
 
-export type Component = { definition: ComponentDefinition; rules: ReadonlyMap<string, PropRule>; required: readonly string[] }
+export type Component = {
+  definition: ComponentDefinition; rules: ReadonlyMap<string, PropRule>; required: readonly string[]
+  /** The kind of value that the control holds, and whether `stateKey` can connect it to a local value. */
+  boolean: boolean; number: boolean; keyed: boolean
+}
+/** What references read. The store of a surface is one. */
+export type Scope = { readonly data: Json | undefined; local(name: string): Cell | undefined }
 export type Components = {
   get(type: string): Component | undefined
   /** Rules of an unknown component: only what every component accepts. */
@@ -21,7 +27,9 @@ export function readCatalog(catalog: Catalog): Components {
   const common = new Map<string, PropRule>(Object.entries(commonProps)), all = new Map<string, Component>()
   for (const [type, definition] of Object.entries(catalog.components)) {
     const rules = new Map([...common, ...Object.entries(definition.props)])
-    all.set(type, { definition, rules, required: [...rules].filter(([, rule]) => rule.required).map(([key]) => key) })
+    const { owns } = definition, owned = owns === undefined ? undefined : rules.get(owns)?.type
+    all.set(type, { definition, rules, required: [...rules].filter(([, rule]) => rule.required).map(([key]) => key),
+      boolean: owned === "boolean", number: owned === "number", keyed: owns !== undefined && rules.has("stateKey") })
   }
   if (!all.has("text") || !all.get("group")?.definition.children) {
     throw new TypeError(`A catalog needs the components "text" and "group": unknown content is shown with them. Start from { ...coreCatalog.components }.`)
@@ -41,7 +49,7 @@ export function readCatalog(catalog: Catalog): Components {
 
 /** `raw` accepts a binding in place of any value, because its value is not known yet. */
 export function accepts(rule: PropRule, value: Json | undefined, raw = false): boolean {
-  if (raw && isBinding(value)) return true
+  if (raw && typeof value === "object" && (isBinding(value) || stateRef(value) !== undefined)) return true
   if (rule.enum && !rule.enum.includes(value as string | number)) return false
   switch (rule.type) {
     case "any": return value !== undefined
@@ -58,26 +66,50 @@ export function accepts(rule: PropRule, value: Json | undefined, raw = false): b
 const convert = (value: Json, rule: PropRule | undefined): Json =>
   rule?.type === "string" && (typeof value === "number" || typeof value === "boolean") ? String(value) : value
 
+/** The value as the component shows it, or undefined when it cannot use it. */
+export function fit(rule: PropRule | undefined, value: Json | undefined): Json | undefined {
+  if (value === undefined) return undefined
+  const shown = convert(value, rule)
+  return rule && !accepts(rule, shown) ? undefined : shown
+}
+
 const NONE: readonly string[] = Object.freeze([])
 
-export type Resolved = { props: JsonObject; invalid: readonly string[] }
+/** `flat`: no property is an object or a list, so freezing needs no second walk. */
+export type Resolved = { props: JsonObject; invalid: readonly string[]; flat: boolean }
 
-/** Follows the bindings and leaves out what the component cannot use. Returns the same object when there is nothing to do. */
-export function resolve(props: JsonObject, data: Json | undefined, rules: ReadonlyMap<string, PropRule>): Resolved {
-  let out: Record<string, Json> | undefined, invalid: string[] | undefined
+const CONTENT = Symbol()
+/** The value behind a reference, undefined when it has none yet, or CONTENT when `raw` is no reference. */
+export function follow(raw: Json, scope: Scope): Json | undefined | typeof CONTENT {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return CONTENT
+  if (isBinding(raw)) return lookup(scope.data, raw.$bind)
+  const name = stateRef(raw), cell = name === undefined ? undefined : scope.local(name)
+  // A derived value that cannot be calculated is null in the store and absent for a reader.
+  return cell ? name![0] === "=" && cell.value === null ? undefined : cell.value : CONTENT
+}
+export const isContent = (value: unknown): boolean => value === CONTENT
+
+/** Follows the references and leaves out what the component cannot use. Returns the same object when there is nothing to do. */
+export function resolve(props: JsonObject, scope: Scope, rules: ReadonlyMap<string, PropRule>): Resolved {
+  let out: Record<string, Json> | undefined, invalid: string[] | undefined, flat = true
   for (const key in props) {
     const raw = props[key], rule = rules.get(key)
     let value: Json | undefined = raw
-    if (isBinding(raw)) {
-      value = lookup(data, raw.$bind)
-      if (value !== undefined) value = convert(value, rule)
-    } else if (isRecord(raw) && Object.values(raw).some(isBinding)) {
-      const copy: Record<string, Json> = {}
-      for (const [name, inner] of Object.entries(raw as JsonObject)) {
-        const found = isBinding(inner) ? lookup(data, inner.$bind) : inner
-        if (found !== undefined) put(copy, name, isBinding(inner) ? convert(found, rule?.fields?.[name]) : found)
+    if (typeof raw === "object" && raw !== null) flat = false
+    if (!flat && isRecord(raw)) {
+      const found = follow(raw, scope)
+      if (found !== CONTENT) value = found === undefined ? undefined : convert(found as Json, rule)
+      else {
+        let copy: Record<string, Json> | undefined
+        for (const name in raw) {
+          const inner = (raw as JsonObject)[name], read = follow(inner, scope)
+          if (read === CONTENT) continue
+          copy ??= { ...raw as JsonObject }
+          if (read === undefined) delete copy[name]
+          else put(copy, name, convert(read as Json, rule?.fields?.[name]))
+        }
+        if (copy) value = copy
       }
-      value = Object.freeze(copy)
     }
     if (value !== undefined && rule && !accepts(rule, value)) {
       (invalid ??= []).push(key)
@@ -88,7 +120,7 @@ export function resolve(props: JsonObject, data: Json | undefined, rules: Readon
     if (value === undefined) delete out[key]
     else put(out, key, value)
   }
-  return { props: out ? Object.freeze(out) : props, invalid: invalid ?? NONE }
+  return { props: out ?? props, invalid: invalid ?? NONE, flat }
 }
 
 const textOf = (props: JsonObject, keys: readonly string[]): string | undefined => {
@@ -96,17 +128,17 @@ const textOf = (props: JsonObject, keys: readonly string[]): string | undefined 
   return undefined
 }
 
-export type Shown = Pick<ViewNode, "type" | "props" | "degraded"> & { component: Component; invalid: readonly string[] }
+export type Shown = Pick<ViewNode, "type" | "props" | "degraded"> & { component: Component; invalid: readonly string[]; flat?: boolean }
 
 /** The component and the properties to show. Unknown or unusable content becomes something that this consumer knows. */
-export function show(type: string, raw: JsonObject, hasChildren: boolean, data: Json | undefined, components: Components): Shown {
-  const component = components.get(type), { props, invalid } = resolve(raw, data, component?.rules ?? components.common)
+export function show(type: string, raw: JsonObject, hasChildren: boolean, scope: Scope, components: Components): Shown {
+  const component = components.get(type), { props, invalid, flat } = resolve(raw, scope, component?.rules ?? components.common)
   const requires = props.requires as readonly string[] | undefined
   const reason = requires?.some((name) => !components.meets(name)) ? "missing_requirement" : !component ? "unknown_component"
     // A binding without data yet is not an error: the value can still come. Data that is there and does not fit is one.
     : component.required.some((key) => !Object.hasOwn(props, key) && (invalid.includes(key) || !Object.hasOwn(raw, key))) ? "missing_property"
     : undefined
-  if (!reason) return { type, props, component: component!, invalid }
+  if (!reason) return { type, props, component: component!, invalid, flat }
 
   const kept: Record<string, Json> = {}, fallback = Object.hasOwn(props, "fallback") ? props.fallback : undefined
   for (const key of components.common.keys()) {
@@ -117,9 +149,9 @@ export function show(type: string, raw: JsonObject, hasChildren: boolean, data: 
     const known = components.get(fallback.type)
     if (known) {
       const { id: _id, type: _type, children: _children, ...own } = fallback as JsonObject
-      const result = resolve(Object.freeze(own), data, known.rules)
+      const result = resolve(own, scope, known.rules)
       if (known.required.every((key) => Object.hasOwn(result.props, key))) {
-        return { type: fallback.type, props: Object.freeze({ ...kept, ...result.props }), degraded, component: known, invalid }
+        return { type: fallback.type, props: { ...kept, ...result.props }, degraded, component: known, invalid }
       }
     }
   }
@@ -127,27 +159,35 @@ export function show(type: string, raw: JsonObject, hasChildren: boolean, data: 
   // Children that this consumer knows stay visible, except when the producer named a replacement for the whole node.
   if (hasChildren && !(reason === "missing_requirement" && told !== undefined)) {
     const title = told ?? textOf(props, ["title", "label", "text", "summary"])
-    return { type: "group", props: Object.freeze(title === undefined ? kept : { ...kept, title }), degraded, component: components.get("group")!, invalid }
+    return { type: "group", props: title === undefined ? kept : { ...kept, title }, degraded, component: components.get("group")!, invalid }
   }
   const text = told ?? textOf(props, ["text", "label", "title", "summary"]) ?? `[${type}]`
-  return { type: "text", props: Object.freeze({ ...kept, text }), degraded, component: components.get("text")!, invalid }
+  return { type: "text", props: { ...kept, text }, degraded, component: components.get("text")!, invalid }
 }
 
 // ---------------------------------------------------------------- user values
 
-/** The producer's value of the property that the user controls, in the form that a control holds. */
-export function ownedValue(component: Component, props: JsonObject): InputValue | null {
-  const { owns } = component.definition
-  if (owns === undefined || !Object.hasOwn(props, owns)) return null
-  const value = props[owns]
-  if (component.rules.get(owns)?.type === "boolean") return typeof value === "boolean" ? value : null
+/** A value in the form that a control holds. */
+export function heldValue(component: Component, value: Json | undefined): InputValue | null {
+  if (component.boolean) return typeof value === "boolean" ? value : null
   return typeof value === "string" ? value : typeof value === "number" ? String(value) : null
 }
+/** The producer's value of the property that the user controls, in that form. */
+export function ownedValue(component: Component, props: JsonObject): InputValue | null {
+  const { owns } = component.definition
+  return owns === undefined || !Object.hasOwn(props, owns) ? null : heldValue(component, props[owns])
+}
 
-export const holds = (component: Component, value: unknown): value is InputValue =>
-  typeof value === (component.rules.get(component.definition.owns!)?.type === "boolean" ? "boolean" : "string")
+export const holds = (component: Component, value: unknown): value is InputValue => typeof value === (component.boolean ? "boolean" : "string")
 
-const isNumber = (value: string): boolean => /^[\d.eE+-]+$/.test(value) && Number.isFinite(Number(value))
+/** The control holds a number and shows it as text. */
+export const isNumeric = (component: Component, props: JsonObject): boolean => component.number || props.kind === "number"
+
+/** The local value that this control reads and writes. A password never becomes one: an expression could show it. */
+export const stateKeyOf = (component: Component, props: JsonObject): string | undefined =>
+  component.keyed && props.kind !== "password" && isStateName(props.stateKey) ? props.stateKey : undefined
+
+export const isNumber = (value: string): boolean => /^[\d.eE+-]+$/.test(value) && Number.isFinite(Number(value))
 
 // Linear checks only. A pattern from a producer could hang the page, so the protocol has none.
 const FORMATS: Readonly<Record<string, (value: string) => boolean>> = {
@@ -168,7 +208,7 @@ const FORMATS: Readonly<Record<string, (value: string) => boolean>> = {
   },
 }
 
-export function problemOf(props: JsonObject, value: InputValue | null): InputProblem["code"] | undefined {
+export function problemOf(props: JsonObject, value: InputValue | null, numeric: boolean): InputProblem["code"] | undefined {
   if (value === null || value === "" || value === false) return props.required === true ? "required" : undefined
   if (typeof value !== "string") return undefined
   const { kind, min, max, maxLength, options } = props
@@ -176,7 +216,7 @@ export function problemOf(props: JsonObject, value: InputValue | null): InputPro
   if (Array.isArray(options)) {
     return options.some((option) => option === value || (isRecord(option) && option.value === value && option.disabled !== true)) ? undefined : "not_an_option"
   }
-  if (kind === "number") {
+  if (numeric) {
     if (!isNumber(value)) return "bad_number"
     if (typeof min === "number" && Number(value) < min) return "too_small"
     if (typeof max === "number" && Number(value) > max) return "too_large"
@@ -184,14 +224,43 @@ export function problemOf(props: JsonObject, value: InputValue | null): InputPro
   return undefined
 }
 
-/** A table offers its rows and a chart its points. A choice that is gone is not what the user sees, so it must not be sent. */
-export function isOffered({ type, component: { definition }, props }: Shown, value: InputValue | null, isRow: (id: string) => boolean): boolean {
+/** The components that offer their children as choices, and the component of such a child. */
+export const PICKED: Readonly<Record<string, string>> = { table: "row", tabs: "tab" }
+/** A table offers its rows, tabs their tabs and a chart its points. A choice that is gone is not what the user sees, so it must not be sent. */
+export function isOffered({ type, component: { definition }, props }: Shown, value: InputValue | null, isChild: (id: string) => boolean): boolean {
   if (definition.owns !== "selected" || typeof value !== "string" || !value) return true
-  if (type === "table" && definition.children) return isRow(value)
+  if (Object.hasOwn(PICKED, type) && definition.children) return isChild(value)
   const { points, series } = props
   if (type !== "chart" || !Array.isArray(series)) return true
   const holdsPoint = (list: unknown) => Array.isArray(list) && list.length > Number(value)
   return /^(0|[1-9]\d*)$/.test(value) && (holdsPoint(points) || series.some((one) => isRecord(one) && holdsPoint(one.values)))
+}
+
+/** Checks the list of a button. undefined when an item has not exactly one verb with a legal name: such a button does nothing. */
+export function readVerbs(value: unknown): readonly LocalVerb[] | undefined {
+  if (!Array.isArray(value) || !value.length || value.length > 8) return undefined
+  const isBound = (bound: unknown) => bound === undefined || typeof bound === "number"
+  return value.every((item) => {
+    if (!isRecord(item)) return false
+    const verbs = VERBS.filter((verb) => Object.hasOwn(item, verb)), [verb] = verbs
+    return verbs.length === 1 && isStateName(item[verb]) && (verb === "$inc" ? isBound(item.by) && isBound(item.min) && isBound(item.max)
+      : verb === "$select" ? typeof item.value === "string" : verb === "$toggle" || (item.value !== undefined && (typeof item.value !== "object" || item.value === null)))
+  }) ? value as readonly LocalVerb[] : undefined
+}
+const VERBS = ["$set", "$inc", "$toggle", "$select"]
+
+/** The value after one verb. The same value when the verb does not fit it. */
+export function runVerb(verb: LocalVerb, now: Json | undefined): Json | undefined {
+  if ("$toggle" in verb) return typeof now === "boolean" ? !now : now
+  if ("$inc" in verb) {
+    if (typeof now !== "number") return now
+    const exact = now + (verb.by ?? 1)
+    // Fifteen digits: 0.1 and 0.2 make 0.3.
+    const sum = Number.isInteger(exact) ? exact : Number(exact.toPrecision(15)), next = Math.max(verb.min ?? -Infinity, Math.min(verb.max ?? Infinity, sum))
+    return Number.isFinite(next) ? next + 0 : now
+  }
+  if ("$select" in verb) return now === null || typeof now === "string" ? verb.value : now
+  return now === null || verb.value === null || typeof now === typeof verb.value ? verb.value : now
 }
 
 /** What an action sends for a control: what the user sees, as a number when the field is a number. */

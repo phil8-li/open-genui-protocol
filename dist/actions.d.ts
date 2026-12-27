@@ -1,3 +1,4 @@
+import { type Scope } from "./components.ts";
 import type { ActionOutcome, ActionRecord, InputValue, Json, JsonObject } from "./surface-types.ts";
 /** The `action` property of a node, or the node id for a protocol 1 button. */
 export type Intent = Readonly<{
@@ -55,7 +56,7 @@ export declare class Ledger {
     delete(entry: LedgerEntry, abort?: boolean): void;
 }
 /** Arguments with every reference resolved. `missing` names the first one without data or without an input: it must not run. */
-export declare function resolveArguments(args: JsonObject, data: Json | undefined, read: (nodeId: string) => Json | undefined): {
+export declare function resolveArguments(args: JsonObject, scope: Scope, read: (nodeId: string) => Json | undefined): {
     args: JsonObject;
     missing: string | undefined;
 };

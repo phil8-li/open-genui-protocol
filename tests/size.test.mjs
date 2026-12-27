@@ -5,7 +5,17 @@ import { readFileSync } from "node:fs"
 import test from "node:test"
 import { gzipSync } from "node:zlib"
 
-const budgets = { index: 34_548, events: 4_022, tree: 15_053, surface: 34_364, dom: 15_967, react: 1_995, inspect: 3_237 }
+const budgets = {
+  index: 34_548,
+  events: 4_022,
+  tree: 15_053,
+  surface: 42_221,
+  compile: 37_112,
+  dom: 30_084,
+  theme: 6_254,
+  react: 2_350,
+  inspect: 6_555,
+}
 const source = (file) => readFileSync(new URL(`../dist/${file}`, import.meta.url), "utf8")
 function graph(file, seen = new Set()) {
   if (seen.has(file)) return seen

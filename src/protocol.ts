@@ -9,10 +9,25 @@ export type ReadResult =
 
 /** The reader's result inside a session. A refusal can name the place in the stream, so the session can ask for a snapshot. */
 export type Reading =
-  | { ok: true; event: ProtocolEvent; byteLength: number; skipped: string[]; longest: number; must: string | undefined }
+  | { ok: true; event: ProtocolEvent; /** The size as JSON. -1 when nobody asked yet: `sizeOf` counts it. */ bytes: number; skipped: string[]; longest: number; must: string | undefined }
   | { ok: false; code: SurfaceCode; message: string; surfaceId: string | null; epoch?: string | null; base?: number }
 
-export type ReadLimits = { maxBytes: number; maxDepth: number; maxOps: number }
+export type ReadLimits = { maxBytes: number; maxDepth: number; maxOps: number; /** Count the bytes at once. */ exact?: boolean }
+
+/** An event that this package made itself. The session skips only the copy and the check of its form: ids, limits, types, order and atomicity
+ * are still checked. JSON cannot make an instance, and no entry exports the class. The maker promises plain JSON with valid ids, legal
+ * operations and finite numbers, at most `maxOps` operations, and that it keeps no reference. */
+export class OwnedEvent {
+  readonly event: ProtocolEvent
+  /** At least the length of the longest text in the event. */
+  readonly longest: number
+  constructor(event: ProtocolEvent, longest: number) {
+    this.event = event
+    this.longest = longest
+  }
+  /** A host that records what a session receives gets the event. */
+  toJSON(): ProtocolEvent { return this.event }
+}
 
 /** A refusal inside the reader or the store. It never leaves the package. */
 export class Fault {
@@ -29,6 +44,7 @@ export const MAX_MESSAGE = 4096
 const MAX_SKIPPED = 100
 const MAX_POINTER = 1024
 const MAX_POINTER_KEYS = 64
+const MAX_STATE_NAME = 64
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -57,24 +73,53 @@ export function equal(a: unknown, b: unknown): boolean {
   return !count
 }
 
+/** A value that leaves the session cannot be changed. What is frozen already is frozen at every depth, so shared branches cost nothing. */
+export function deepFreeze<T>(value: T): T {
+  if (typeof value !== "object" || value === null || Object.isFrozen(value)) return value
+  if (Array.isArray(value)) for (let i = 0; i < value.length; i++) deepFreeze(value[i])
+  else for (const key in value) {
+    const child = value[key]
+    if (typeof child === "object" && child !== null) deepFreeze(child)
+  }
+  return Object.freeze(value)
+}
+
+/** The same for the properties of a node, which are new most of the time. */
+export function freezeProps(props: JsonObject): JsonObject {
+  for (const key in props) {
+    const value = props[key]
+    if (typeof value === "object" && value !== null) deepFreeze(value)
+  }
+  return Object.freeze(props)
+}
+
 /** `next`, but every branch that equals the old one is the old object. Returns `old` when nothing changed. Copies only when it must. */
 export function reuse<T extends Json>(old: Json | undefined, next: T): T {
   if (old === next || typeof next !== "object" || next === null || typeof old !== "object" || old === null) return next
-  const list = Array.isArray(next)
-  if (list !== Array.isArray(old)) return next
+  if (Array.isArray(next) !== Array.isArray(old)) return next
+  if (Array.isArray(next)) return reuseList(old as readonly Json[], next) as Json as T
   const before = old as JsonObject, after = next as JsonObject
-  let same = true, count = 0, copy: Record<string, Json> | Json[] | undefined
+  let same = true, count = 0, copy: Record<string, Json> | undefined
   for (const key in after) {
     count++
     const value = after[key], known = Object.hasOwn(before, key) ? before[key] : undefined, kept = reuse(known, value)
     if (kept !== known) same = false
-    if (kept !== value) put(copy ??= list ? next.slice() : { ...after }, key, kept)
+    if (kept !== value) put(copy ??= { ...after }, key, kept)
   }
   if (same) {
     for (const _ in before) count--
     if (!count) return old as T
   }
-  return copy ? Object.freeze(copy) as T : next
+  return copy ? copy as T : next
+}
+function reuseList(old: readonly Json[], next: readonly Json[]): readonly Json[] {
+  let same = old.length === next.length, copy: Json[] | undefined
+  for (let i = 0; i < next.length; i++) {
+    const known = i < old.length ? old[i] : undefined, kept = reuse(known, next[i])
+    if (kept !== known) same = false
+    if (kept !== next[i]) (copy ??= next.slice())[i] = kept
+  }
+  return same ? old : copy ?? next
 }
 
 /** UTF-8 length. `quoted` adds the quotes and escapes of a JSON string. */
@@ -106,8 +151,20 @@ export const entryBytes = (key: string, value: Json | undefined): number => text
 
 // ---------------------------------------------------------------- pointers, RFC 6901
 
-/** The keys of a pointer, or null when it is malformed or longer than this protocol allows. */
-export function parsePointer(pointer: string): string[] | null {
+/** Many nodes read the same few pointers. */
+const parsed = new Map<string, readonly string[] | null>()
+/** The keys of a pointer, or null when it is malformed or longer than this protocol allows. The list is shared. */
+export function parsePointer(pointer: string): readonly string[] | null {
+  let keys = parsed.get(pointer)
+  if (keys !== undefined) return keys
+  keys = readPointer(pointer)
+  if (pointer.length <= 128) {
+    if (parsed.size >= 256) parsed.clear()
+    parsed.set(pointer, keys)
+  }
+  return keys
+}
+function readPointer(pointer: string): readonly string[] | null {
   if (pointer === "") return []
   if (pointer[0] !== "/" || pointer.length > MAX_POINTER) return null
   const keys = pointer.slice(1).split("/")
@@ -129,18 +186,20 @@ export function lookup(data: Json | undefined, pointer: string): Json | undefine
   const keys = parsePointer(pointer)
   if (!keys) return undefined
   let value = data
-  for (const key of keys) {
-    if (Array.isArray(value)) value = value[arrayIndex(key, value.length)]
-    else if (isRecord(value) && Object.hasOwn(value, key)) value = value[key] as Json
-    else return undefined
-  }
+  for (let i = 0; i < keys.length && value !== undefined; i++) value = childOf(value, keys[i])
   return value
 }
+/** One step of a pointer. */
+export const childOf = (value: Json | undefined, key: string): Json | undefined =>
+  Array.isArray(value) ? value[arrayIndex(key, value.length)] : isRecord(value) && Object.hasOwn(value, key) ? value[key] as Json : undefined
 
 // ---------------------------------------------------------------- reading
 
 export const isWhole = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0 && value < Number.MAX_SAFE_INTEGER
+/** The name of a local value. A name with "=" belongs to the compiler, and no event can write it. */
+export const isStateName = (value: unknown): value is string => typeof value === "string" && value.length <= MAX_STATE_NAME && /^[A-Za-z_]\w*$/.test(value) &&
+  value !== "__proto__" && value !== "constructor" && value !== "prototype"
 /** Error codes and attribution: identifiers, never sentences. */
 export const isTag = (value: unknown): value is string => typeof value === "string" && /^[\w.:@/+-]{1,128}$/.test(value)
 
@@ -157,64 +216,135 @@ function skipUnknown(value: Record<string, unknown>, known: readonly string[], a
   }
 }
 
-/** Counts an expanded copy with its keys, so shared branches cannot grow into a huge string. Never more than the real size. */
-function fits(value: unknown, budget: { left: number }): boolean {
-  if (typeof value === "string") budget.left -= value.length
-  if (--budget.left < 0) return false
-  if (typeof value !== "object" || value === null) return true
-  const list = Array.isArray(value)
-  for (const key in value) {
-    if (!list) budget.left -= key.length + 3
-    if (!fits((value as Record<string, unknown>)[key], budget)) return false
+type Copy = { left: number; longest: number; numbers: number }
+const NOT_JSON = Symbol()
+
+/** One walk that checks, counts and copies. Each property is read once through its descriptor, so an accessor never runs and a proxy cannot
+ * give two answers. `left` counts the expanded copy with its keys and never more than its real size, so shared branches cannot grow. */
+function copyJson(source: object, room: number, path: object[], state: Copy): unknown {
+  if (room < 1 || path.includes(source)) throw NOT_JSON
+  const list = Array.isArray(source), proto = Object.getPrototypeOf(source), names = Reflect.ownKeys(source)
+  if (list ? proto !== Array.prototype : proto !== Object.prototype && proto !== null) throw NOT_JSON
+  let count = names.length
+  if (list) {
+    const length = Object.getOwnPropertyDescriptor(source, "length")?.value
+    // Every index and "length": no holes and no other keys.
+    if (typeof length !== "number" || count !== length + 1) throw NOT_JSON
+    count = length
   }
-  return true
+  // A proxy that refuses an ordinary read is not plain data. Its answer here is not used.
+  if (count) Reflect.get(source, names[0])
+  const out: Record<string, unknown> | unknown[] = list ? new Array(count) : {}
+  path.push(source)
+  state.left -= 2
+  for (let i = 0; i < count; i++) {
+    const key = names[i]
+    if (typeof key !== "string" || (list && key !== String(i))) throw NOT_JSON
+    const property = Object.getOwnPropertyDescriptor(source, key)
+    if (!property?.enumerable || !Object.hasOwn(property, "value")) throw NOT_JSON
+    let value: unknown = property.value
+    if (i) state.left--
+    if (!list) state.left -= key.length + 3
+    if (typeof value === "string") {
+      state.left -= value.length + 2
+      if (value.length > state.longest) state.longest = value.length
+    } else if (typeof value === "number") {
+      if (!Number.isFinite(value)) throw NOT_JSON
+      if (value === 0) value = 0 // JSON has no negative zero
+      state.left--
+      state.numbers++
+    } else if (typeof value === "object" && value !== null) value = copyJson(value, room - 1, path, state)
+    else if (value === null || typeof value === "boolean") state.left -= 4
+    else throw NOT_JSON
+    if (state.left < 0) throw state
+    if (list) (out as unknown[])[i] = value
+    else put(out, key, value)
+  }
+  path.pop()
+  return out
 }
 
 /** A private copy of plain JSON. Nothing the caller does later can change it. */
-export function detach(raw: unknown, maxBytes: number, maxDepth: number): { value: unknown; bytes: number } {
-  let text: string
-  if (typeof raw === "string") text = raw
-  else {
-    if (!isJsonValue(raw, maxDepth)) {
-      fail("invalid_event", `The event is not plain JSON, or it has more than ${maxDepth} levels. Send only null, booleans, finite numbers, strings, arrays and plain objects.`)
-    }
-    if (!fits(raw, { left: maxBytes })) fail("event_too_large", tooLarge(maxBytes))
+export function detach(raw: unknown, maxBytes: number, maxDepth: number): { value: unknown; longest: number } {
+  if (typeof raw === "string") {
+    // A unit of the text has at most three bytes, so most texts need no count.
+    if (raw.length > maxBytes || (raw.length * 3 > maxBytes && textBytes(raw, false) > maxBytes)) fail("event_too_large", tooLarge(maxBytes))
+    let value: unknown
     try {
-      text = JSON.stringify(raw)
-    } catch (error) {
-      // Escapes can make the text longer than a string may be.
-      if (error instanceof RangeError) return fail("event_too_large", tooLarge(maxBytes))
-      throw error
+      value = JSON.parse(raw)
+    } catch {
+      return fail("invalid_json", "The event is not valid JSON. Send one complete event in each message.")
     }
+    return { value, longest: typeof value === "object" && value !== null ? inspect(value, maxDepth) : 0 }
   }
-  const bytes = text.length > maxBytes ? Infinity : textBytes(text, false)
-  if (bytes > maxBytes) fail("event_too_large", tooLarge(maxBytes))
+  const state: Copy = { left: maxBytes, longest: 0, numbers: 0 }
   try {
-    return { value: JSON.parse(text), bytes }
-  } catch {
-    return fail("invalid_json", "The event is not valid JSON. Send one complete event in each message.")
+    if (typeof raw !== "object" || raw === null) throw NOT_JSON
+    const value = copyJson(raw, maxDepth, [], state)
+    // An escape has at most six bytes for one unit, and a number at most 25.
+    if ((maxBytes - state.left) * 6 + state.numbers * 25 > maxBytes && jsonSize(value as Json) > maxBytes) throw state
+    return { value, longest: state.longest }
+  } catch (error) {
+    // Content that is not JSON counts more than the size, wherever it is.
+    if (error === state && isJsonValue(raw, maxDepth)) return fail("event_too_large", tooLarge(maxBytes))
+    if (error === NOT_JSON || error === state) {
+      return fail("invalid_event", `The event is not plain JSON, or it has more than ${maxDepth} levels. Send only null, booleans, finite numbers, strings, arrays and plain objects.`)
+    }
+    throw error
   }
+}
+/** The exact UTF-8 length of the JSON text. */
+export function jsonSize(value: Json): number {
+  if (typeof value === "string") {
+    let bytes = textBytes(value, true)
+    for (let i = 0; i < value.length; i++) {
+      const c = value.charCodeAt(i)
+      if (c < 32) bytes -= c >= 8 && c <= 13 && c !== 11 ? 4 : 0
+      // A lone half of a pair is written as an escape.
+      else if ((c & 0xf800) === 0xd800) {
+        if (c < 0xdc00 && (value.charCodeAt(i + 1) & 0xfc00) === 0xdc00) i++
+        else bytes += 3
+      }
+    }
+    return bytes
+  }
+  if (typeof value !== "object" || value === null) return String(value).length
+  let bytes = 2, count = 0
+  for (const key in value) {
+    bytes += jsonSize((value as JsonObject)[key]) + (Array.isArray(value) ? 0 : jsonSize(key) + 1)
+    count++
+  }
+  return bytes + Math.max(count - 1, 0)
 }
 const tooLarge = (maxBytes: number) => `The event is larger than ${maxBytes} bytes. Send less at the start and add the rest with insert operations.`
 
-/** Freezes parsed JSON and returns the length of its longest string. Text such as 1e999 becomes Infinity when parsed, so check numbers again. */
-export function seal(value: object, room: number): number {
+/** Returns the length of the longest string in parsed JSON. Text such as 1e999 becomes Infinity when parsed, so check numbers again.
+ * Lists have their own loop, because `for in` makes a string of each index. */
+function inspect(value: object, room: number): number {
   let longest = 0
-  for (const key in value) {
-    if (!Object.hasOwn(value, key)) continue
+  if (Array.isArray(value)) for (let i = 0; i < value.length; i++) {
+    const child: unknown = value[i]
+    if (typeof child === "string") {
+      if (child.length > longest) longest = child.length
+    } else if (typeof child === "object") {
+      const inner = child === null ? 0 : inspect(child, deeper(room))
+      if (inner > longest) longest = inner
+    } else if (typeof child === "number" && isOdd(child)) value[i] = 0
+  } else for (const key in value) {
     const child = (value as Record<string, unknown>)[key]
-    if (typeof child === "string") longest = Math.max(longest, child.length)
-    else if (typeof child === "object" && child !== null) {
-      if (room < 2) fail("invalid_event", "The event has too many JSON levels. Send a flatter structure.")
-      longest = Math.max(longest, seal(child, room - 1))
-    } else if (typeof child === "number") {
-      if (!Number.isFinite(child)) fail("invalid_event", "The event has a number that JSON cannot hold. Send a finite number.")
-      if (child === 0) (value as Record<string, unknown>)[key] = 0 // JSON has no negative zero
-    }
+    if (typeof child === "string") {
+      if (child.length > longest) longest = child.length
+    } else if (typeof child === "object") {
+      const inner = child === null ? 0 : inspect(child, deeper(room))
+      if (inner > longest) longest = inner
+    } else if (typeof child === "number" && isOdd(child)) (value as Record<string, unknown>)[key] = 0
   }
-  Object.freeze(value)
   return longest
 }
+const deeper = (room: number): number => room < 2 ? fail("invalid_event", "The event has too many JSON levels. Send a flatter structure.") : room - 1
+/** True for a negative zero, which JSON does not have. */
+const isOdd = (value: number): boolean => value === 0 ? 1 / value < 0
+  : Number.isFinite(value) ? false : fail("invalid_event", "The event has a number that JSON cannot hold. Send a finite number.")
 
 function checkNode(node: unknown, room: number): void {
   if (!isRecord(node) || !isNodeId(node.id)) {
@@ -246,10 +376,12 @@ const OP_KEYS: Readonly<Record<string, readonly string[]>> = {
   set: ["op", "must", "nodeId", "props", "unset"],
   append: ["op", "must", "nodeId", "prop", "text"],
   data: ["op", "must", "path", "value"],
+  state: ["op", "must", "name", "value"],
 }
 
 /** Returns what is wrong with a known operation. */
 function checkOp(op: Record<string, unknown>, at: string, skipped: string[], maxDepth: number): string | undefined {
+  if (op.op === "state") return !isStateName(op.name) ? "needs a name of 1 to 64 letters, digits or '_'" : Object.hasOwn(op, "value") ? undefined : "needs a value"
   if (op.op !== "data" && op.op !== "insert" && !isNodeId(op.nodeId)) return "needs a valid nodeId"
   if (op.op === "insert" || op.op === "move") {
     if (!isNodeId(op.parentId)) return "needs a valid parentId"
@@ -290,10 +422,31 @@ export const cut = (text: string, max = MAX_MESSAGE): string => text.slice(0, (t
 export const OUTCOMES: readonly unknown[] = ["failed", "rejected", "succeeded"]
 export const isOutcomeStatus = (value: unknown): value is ActionOutcome["status"] => OUTCOMES.includes(value)
 
+/** The defaults of a start. A producer of an earlier version can have a key of this name with other content, so what does not fit is skipped. */
+function readState(state: unknown, skipped: string[]): JsonObject | undefined {
+  if (!isRecord(state)) {
+    skip(skipped, "/data/root/state")
+    return undefined
+  }
+  const kept: Record<string, Json> = {}
+  for (const name in state) {
+    if (isStateName(name as unknown)) kept[name] = state[name] as Json
+    else skip(skipped, name.length > MAX_POINTER ? "/data/root/state" : `/data/root/state/${name.replaceAll("~", "~0").replaceAll("/", "~1")}`)
+  }
+  return kept
+}
+
+/** What a held event costs. Most events are never held, so nobody counts them. */
+export function sizeOf(read: Extract<Reading, { ok: true }>, raw?: unknown): number {
+  if (read.bytes < 0) read.bytes = typeof raw === "string" ? textBytes(raw, false) : jsonSize(read.event as unknown as Json)
+  return read.bytes
+}
+
 export function readEvent(raw: unknown, limits: ReadLimits): Reading {
   let surfaceId: string | null = null, epoch: string | null = null, base: number | undefined
   try {
-    const { value, bytes } = detach(raw, limits.maxBytes, limits.maxDepth)
+    const { value, longest } = detach(raw, limits.maxBytes, limits.maxDepth)
+    const bytes = !limits.exact ? -1 : typeof raw === "string" ? textBytes(raw, false) : jsonSize(value as Json)
     const skipped: string[] = []
     if (!isRecord(value) || typeof value.type !== "string" || !isRecord(value.data)) {
       return fail("invalid_event", `The message is not a protocol event. Send { "type": "surface.started", "data": { … } }.`)
@@ -350,7 +503,9 @@ export function readEvent(raw: unknown, limits: ReadLimits): Reading {
         skip(skipped, "/data/root/fallback")
         delete root.fallback
       }
-      skipUnknown(root, ["id", "children", "data", "requires", "fallback"], "/data/root", skipped)
+      if (root.state !== undefined) root.state = readState(root.state, skipped)
+      if (root.state === undefined) delete root.state
+      skipUnknown(root, ["id", "children", "data", "state", "requires", "fallback"], "/data/root", skipped)
       for (const node of root.children) checkNode(node, limits.maxDepth)
     } else if (type === "surface.updated") {
       if (data.nextRevision !== (data.baseRevision as number) + 1) return fail("invalid_event", "nextRevision is not baseRevision + 1. Raise the revision by 1 for each event.")
@@ -379,8 +534,7 @@ export function readEvent(raw: unknown, limits: ReadLimits): Reading {
       const tag = isTag(code) ? code : "unknown_error"
       data.error = { code: tag, message: typeof message === "string" && message.trim() ? boundedText(message, "/data/error/message", skipped) : tag }
     }
-    const longest = seal(value, limits.maxDepth)
-    return { ok: true, event: value as ProtocolEvent, byteLength: bytes, skipped, longest, must }
+    return { ok: true, event: value as ProtocolEvent, bytes, skipped, longest, must }
   } catch (error) {
     // Only a proxy or an accessor of the caller can throw something else.
     const { code, message } = error instanceof Fault ? error : new Fault("invalid_event", "The event cannot be read as plain JSON. Send a JSON string.")
@@ -393,13 +547,13 @@ export const jsonDepth = (maxDepth: number): number => 2 * maxDepth + 32
 
 /** Read one event without a session. The result is frozen and holds no reference to the input. */
 export function readProtocolEvent(raw: unknown, options?: { maxBytes?: number; maxDepth?: number }): ReadResult {
-  const limits = { maxBytes: options?.maxBytes ?? MAX_EVENT_BYTES, maxDepth: options?.maxDepth ?? jsonDepth(64), maxOps: 256 }
+  const limits = { maxBytes: options?.maxBytes ?? MAX_EVENT_BYTES, maxDepth: options?.maxDepth ?? jsonDepth(64), maxOps: 256, exact: true }
   if (!Number.isSafeInteger(limits.maxBytes) || limits.maxBytes < 1 || !Number.isSafeInteger(limits.maxDepth) || limits.maxDepth < 1) {
     throw new RangeError("maxBytes and maxDepth must be whole numbers above 0")
   }
   const read = readEvent(raw, limits)
   if (!read.ok) return { ok: false, code: read.code, message: read.message, surfaceId: read.surfaceId }
   if (read.must) return { ok: false, code: "unsupported_op", message: `${unsupportedOp(read.must)}.`, surfaceId: read.event.data.surfaceId }
-  return { ok: true, event: read.event, byteLength: read.byteLength, skipped: read.skipped }
+  return { ok: true, event: deepFreeze(read.event), byteLength: read.bytes, skipped: read.skipped }
 }
 export const unsupportedOp = (at: string): string => `This version does not know the required operation at ${at}`

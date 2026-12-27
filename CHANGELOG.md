@@ -2,6 +2,22 @@
 
 There are no tags and no npm releases. A version is a commit on `main`.
 
+## 0.4.0
+
+### Added
+
+- `./compile`: a streaming compiler from Markdown, JSX-like declarative tags, and safe reactive local state to protocol 2 events, with a closed, step-bounded arithmetic expression language and async asset resolution hooks. [API](docs/API.md#compile)
+- `./theme`: optional zero-specificity (`:where(...)`) stylesheet and WCAG AA semantic light/dark design tokens covering all 25 core components, plus `installGenUITheme`, `createThemeCss`, and `getSandboxThemeCss`. [API](docs/API.md#theme)
+- `./surface`: local values with `root.state`, the operation `state`, `{ $state }`, `stateKey` and `localAction`, and `getState` and `setState` on `ReactiveSurfaceSession`. [Local values](docs/PROTOCOL.md#local-values)
+- `./surface` & `./dom`: 12 new built-in components (`card`, `metric`, `badge`, `tabs`, `tab`, `slider`, `stepper`, `diff`, `timeline`, `markdown`, `diagram`, `sandbox`) rendered via `dom-primitives.ts` with surgical updates, drag/focus/tab-panel preservation during streaming, and strict opt-in `allowSandbox` (`<iframe sandbox="" inert>` with CSP).
+- `./inspect`: `describeSurface` and `createNativeAdapter` for plain-JSON native host descriptors (guidance only, secret values redacted), plus enum and local-state redaction for all new components.
+
+### Changed
+
+- `./surface`, `./dom`, and `./react` ship targeted hot-path optimizations (P1–P13): batched sibling splices, trie-guided data binding invalidation, lazy view invalidation, scoped `inputRetention: "visible"` rebuilds, single-pass event parsing and `OwnedEvent` in-process delivery, cached common DOM attribute sync, allocation-free focus ancestor checks, and child-to-parent incremental listener dispatch in `./react`. `bench-v04.mjs` measures 10.5x–294.1x speedups across all primary paths against 0.3.0. [Performance](docs/PERFORMANCE.md#v040-vs-v030)
+- `updated` of a change no longer lists a node that nobody read when only the raw value differs and the shown value is the same, such as `5` and `"5"` in a text.
+- Shipped gzip size budgets were updated for 0.4.0: `./surface` 40,991 B (budget 42,221), `./compile` 36,031 B (budget 37,112), `./dom` 29,207 B (budget 30,084), `./theme` 6,071 B (budget 6,254), `./react` 2,281 B (budget 2,350), and `./inspect` 6,364 B (budget 6,555). [Sizes](docs/PERFORMANCE.md#size)
+
 ## 0.3.0
 
 Host-controlled task scopes isolate user inputs, action ids, and checkpoints across tasks that reuse a surface id, while keeping multi-step workflows inside the same scope. Existing unscoped code runs without a change and produces identical action ids, traces, and checkpoints.

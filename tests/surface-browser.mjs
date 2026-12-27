@@ -88,7 +88,7 @@ const server = createServer((req, res) => {
     "Cross-Origin-Embedder-Policy": "require-corp",
     "Cache-Control": "no-store",
   }
-  if (path === "/favicon.ico") { res.writeHead(204, headers); return res.end() } // full Chrome asks for it, the headless shell does not
+  if (path === "/favicon.ico" || path === "/favicon.svg") { res.writeHead(204, headers); return res.end() } // full Chrome asks for them, the headless shell does not
   if (path === "/__test__") {
     res.writeHead(200, { ...headers, "Content-Type": "text/html; charset=utf-8" })
     return res.end(`<!doctype html>
@@ -134,10 +134,19 @@ const { chromium } = await import(playwrightModule ? pathToFileURL(playwrightMod
 const browser = await chromium.launch({ executablePath: chromeBin })
 
 const errors = []
+let allowSandboxBlocks = false
+const sandboxBlocks = []
+const isExpectedSandboxBlock = (msg) =>
+  /Blocked script execution in 'about:srcdoc'|Refused to execute the redirect.*sandboxed|violates the following Content Security Policy directive: "img-src data:"/.test(msg)
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
   page.on("pageerror", (e) => errors.push(String(e)))
-  page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()) })
+  page.on("console", (m) => {
+    if (m.type() !== "error") return
+    const txt = m.text()
+    if (allowSandboxBlocks && isExpectedSandboxBlock(txt)) sandboxBlocks.push(txt)
+    else errors.push(txt)
+  })
   const cdp = await page.context().newCDPSession(page)
 
   // ------------------------------------------------------------------ 1. Input retention matrix (with AND without moveBefore)
@@ -2062,6 +2071,137 @@ try {
   await book.click()
   await page.getByText("Booked for Ada at $118").waitFor()
   console.log("Quick start of the README passed: text and selection stay, the button works after the end")
+
+  // ------------------------------------------------------------------ 8. v0.4 primitives, theme, RT-16, RT-20 in real Chrome
+  if (sessionMode === "real") {
+    await page.goto(`${baseUrl}/__test__`)
+    const outsideV04 = []
+    const onReq = (request) => { if (!request.url().startsWith(baseUrl) && !request.url().startsWith("about:") && !request.url().startsWith("data:")) outsideV04.push(request.url()) }
+    page.on("request", onReq)
+    allowSandboxBlocks = true
+    let v04Res
+    try {
+      v04Res = await page.evaluate(async () => {
+      const { createSurfaceSession } = await import("/dist/surface.js")
+      const { createStreamCompiler } = await import("/dist/compile.js")
+      const { mountSurface } = await import("/dist/dom.js")
+      const { installGenUITheme } = await import("/dist/theme.js")
+
+      const uninstallTheme = installGenUITheme(document)
+      const root = document.querySelector("#root")
+      root.innerHTML = ""
+      const session = createSurfaceSession({ onAction() {} })
+      const compiler = createStreamCompiler({ surfaceId: "v04-chrome" })
+      compiler.pipe(session)
+      const mounted = mountSurface(root, session, "v04-chrome", { allowSandbox: true })
+
+      window.__sandboxPwned = false
+      const hostileHtml = [
+        "<script>window.__sandboxPwned=true;parent.__sandboxPwned=true;top.location='https://example.invalid/';window.open('https://example.invalid/');</script>",
+        '<meta http-equiv="refresh" content="0;url=https://example.invalid/">',
+        '<img src="https://example.invalid/leak.png" onerror="parent.__sandboxPwned=true">',
+        '<form action="https://example.invalid/exfil"><button type="submit">Send</button></form>',
+        "<p id=\"safe-p\">Sandboxed body</p>",
+      ].join("")
+
+      compiler.write(`<state servings={4} tab="a" />
+<card id="card1" title="Recipe">
+  <row>
+    <metric id="met1" label="Flour" value={servings * 125} unit="g" delta="+125g" tone="positive" />
+    <badge id="bdg1" text="Ready" tone="info" />
+  </row>
+  <slider id="sld1" label="Servings" bind="servings" min={1} max={12} step={1} />
+  <stepper id="stp1" label="Step servings" bind="servings" min={1} max={12} step={1} />
+  <tabs id="tabs1" label="Sections" bind="tab">
+    <tab id="tabA" label="Ingredients" value="a"><text id="txtA">Flour and water</text></tab>
+    <tab id="tabB" label="Steps" value="b"><text id="txtB">Mix and bake</text></tab>
+  </tabs>
+  <diff id="dif1" label="Change" before="bake 15 min" after="bake 20 min" kind="words" />
+  <timeline id="tml1" label="Schedule" items={[{ label: "Mix", status: "done" }, { label: "Bake", status: "running" }]} />
+  <markdown id="md1">Use **warm** water. [Click](javascript:window.__sandboxPwned=true)</markdown>
+  <diagram id="dgm1" label="Ratios" kind="bar" values={{ flour: servings * 125, water: servings * 80 }} width={320} height={160} />
+  <sandbox id="sbx1" label="Isolated Preview" height={140}>${hostileHtml}</sandbox>
+</card>`)
+
+      // Focus and move slider while stream is still open (RT-16)
+      const range = root.querySelector('[data-node-id="sld1"] input[type="range"]')
+      range.focus()
+      range.value = "8"
+      range.dispatchEvent(new Event("input", { bubbles: true }))
+      const metricAfterDrag = root.querySelector('[data-node-id="met1"]').textContent
+
+      // Late chunk tries to reset default; user value, element identity, and focus must hold
+      compiler.write("\n<state servings={2} />\n<text id=\"after\">Stream finished.</text>")
+      compiler.end()
+      await new Promise((r) => setTimeout(r, 150))
+
+      const sameSliderEl = root.querySelector('[data-node-id="sld1"] input[type="range"]') === range
+      const keptFocus = document.activeElement === range
+      const keptValue = range.value === "8" && session.getState("v04-chrome").servings === 8
+
+      // Check tabs keyboard navigation (ArrowRight moves to second tab)
+      const firstTab = root.querySelector('[data-node-id="tabs1"] [role="tab"]')
+      firstTab.focus()
+      firstTab.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }))
+      const tabAfterKey = session.getState("v04-chrome").tab
+
+      // Check sandbox iframe attributes (RT-20)
+      const iframe = root.querySelector('[data-node-id="sbx1"] iframe')
+      const sandboxAttr = iframe?.getAttribute("sandbox")
+      const isInert = iframe?.hasAttribute("inert") === true
+      const hasCsp = (iframe?.getAttribute("srcdoc") ?? "").includes("default-src 'none'")
+      const stillHere = location.pathname === "/__test__"
+
+      // Check all 12 primitive types rendered without fallback
+      const ids = ["card1", "met1", "bdg1", "sld1", "stp1", "tabs1", "tabA", "tabB", "dif1", "tml1", "md1", "dgm1", "sbx1"]
+      const fallbacks = ids.filter((id) => !root.querySelector(`[data-node-id="${id}"]`) || root.querySelector(`[data-node-id="${id}"]`).hasAttribute("data-fallback"))
+
+      // Check theme stylesheet installed and clean removal
+      const themeInstalled = Boolean(document.querySelector('style[data-genui-theme="true"]'))
+      mounted.dispose()
+      compiler.dispose()
+      uninstallTheme()
+      const themeRemoved = !document.querySelector('style[data-genui-theme="true"]')
+
+      return {
+        fallbacks,
+        metricAfterDrag: metricAfterDrag.includes("1000"),
+        sameSliderEl,
+        keptFocus,
+        keptValue,
+        tabAfterKey,
+        sandboxAttr,
+        isInert,
+        hasCsp,
+        stillHere,
+        pwned: window.__sandboxPwned,
+        themeInstalled,
+        themeRemoved,
+      }
+      })
+    } finally {
+      allowSandboxBlocks = false
+      page.off("request", onReq)
+    }
+    assert.deepEqual(outsideV04, [], `Sandbox or markup made external request: ${outsideV04.join(", ")}`)
+    assert.ok(sandboxBlocks.length >= 3, `Expected Chrome to actively block script, meta refresh, and CSP image; saw ${sandboxBlocks.length}`)
+    assert.deepEqual(v04Res, {
+      fallbacks: [],
+      metricAfterDrag: true,
+      sameSliderEl: true,
+      keptFocus: true,
+      keptValue: true,
+      tabAfterKey: "b",
+      sandboxAttr: "",
+      isInert: true,
+      hasCsp: true,
+      stillHere: true,
+      pwned: false,
+      themeInstalled: true,
+      themeRemoved: true,
+    })
+    console.log("v0.4 Chrome checks passed: all 12 primitives, ./theme, RT-16 late-chunk focus/value preservation, RT-20 sandbox isolation")
+  }
 
   assert.deepEqual(errors, [], `Browser errors: ${errors.join("\n")}`)
   console.log(`surface-browser (${sessionMode}) passed cleanly.`)

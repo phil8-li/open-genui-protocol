@@ -34,6 +34,7 @@ const samples = {
   "docs/API.md": [
     ["", "", /opened \[\][\s\S]*pending[\s\S]*Approved 40[\s\S]*already_done/],
     ["", "", /rating[\s\S]*unknown_component/],
+    ["", "", /^We raised \*\*\$2\.00\*\*\.\n\{ cookies: 2 \} We raised \*\*\$4\.00\*\*\.\n2 Sell a cookie\n$/],
     ["", "", /^4 completed 2[\s\S]*Leave at the door/],
     [`import { createSyntheticDom } from "./fixtures/dom.mjs"; import { checkoutEvents } from "./fixtures/checkout-replay.mjs"
       const dom = createSyntheticDom(), document = { querySelector: () => dom.root }`, `checkoutEvents.forEach(onEvent); console.log(root.children.length, state.status)`, /^\d+ completed/],

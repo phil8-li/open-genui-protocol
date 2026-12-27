@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util'
 
 const root = dirname(import.meta.dirname)
 const landing = [
-  'index.html', 'styles.css', 'app.js', 'studio.js', 'shader.js', 'family-shader.js', 'track.js', 'favicon.ico', 'favicon.svg',
+  'index.html', 'styles.css', 'app.js', 'studio.js', 'examples.js', 'shader.js', 'family-shader.js', 'track.js', 'favicon.ico', 'favicon.svg',
   'fonts/InstrumentSans-latin.woff2', 'fonts/InterVariable-latin.woff2',
   'fonts/LICENSE-OFL.txt', 'fonts/LICENSE-Inter.txt', 'og.jpg',
   'index.md', 'setup.md', 'llms.txt', 'llms-full.txt', 'compare/index.md', 'compare/index.html',
@@ -14,14 +14,15 @@ const landing = [
 const library = [
   'dist/events.js', 'dist/index.js', 'dist/tree.js', 'replay.html', 'fixtures/checkout-replay.mjs', 'LICENSE',
   'dist/surface.js', 'dist/protocol.js', 'dist/live-tree.js', 'dist/components.js', 'dist/actions.js', 'dist/catalog.js',
-  'dist/dom.js', 'dist/inspect.js', 'inspector.html', 'fixtures/interfaces.mjs',
+  'dist/dom.js', 'dist/dom-primitives.js', 'dist/theme.js', 'dist/compile.js', 'dist/expr.js', 'dist/native-adapter.js',
+  'dist/inspect.js', 'inspector.html', 'fixtures/interfaces.mjs',
 ]
 
 export function publication({ preview = false } = {}) {
   const files = new Map()
   for (const name of [...landing, ...library]) {
     const source = join(root, landing.includes(name) ? 'site' : '', name)
-    if ((name === 'compare/compare.css' || (preview && name === 'og.jpg')) && !existsSync(source)) continue
+    if ((name === 'compare/compare.css' || name === 'examples.js' || (preview && name === 'og.jpg')) && !existsSync(source)) continue
     if (realpathSync(source) !== source) throw new Error(`Refusing symlink: ${name}`)
     files.set(name, readFileSync(source))
   }

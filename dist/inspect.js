@@ -7,11 +7,12 @@ const ENUMS = {
     live: " off polite assertive ", transition: " none fade slide morph ", layout: " stack row grid ",
     gap: " none small medium large ", role: " group form list region ", align: " start end ",
     tone: " neutral positive negative warning info success error primary danger ",
-    kind: " text multiline number email url date password bar line ",
+    kind: " text multiline number email url date password bar line words lines arc horizon rhythm shapes ",
+    shape: " circle line rect arc label ",
     status: " waiting running done failed succeeded rejected pending unknown ",
 };
-const KEPT = " v.type d.surfaceId d.epoch d.actionId r.id R.requires o.op o.nodeId o.parentId o.prop o.path O.unset n.id n.type N.requires P.requires e.code a.name a.key c.key h.$input ";
-const SUB = " .:v v.meta:m v.data:d d.root:r d.error:e D.patch:o D.items:n R.children:n o.node:n o.props:p N.children:n n.action:a N.columns:c n.fallback:n n.*:b p.action:a P.columns:c p.fallback:n p.*:b a.args:g a.*:i b.*:i g.*:h ";
+const KEPT = " v.type d.surfaceId d.epoch d.actionId r.id R.requires o.op o.nodeId o.parentId o.prop o.path O.unset n.id n.type N.requires P.requires e.code a.name a.key c.key h.$input o.name n.stateKey p.stateKey l.$set l.$inc l.$toggle l.$select ";
+const SUB = " .:v v.meta:m v.data:d d.root:r d.error:e D.patch:o D.items:n R.children:n o.node:n o.props:p N.children:n n.action:a N.columns:c n.fallback:n n.*:b p.action:a P.columns:c N.items:s P.items:s N.shapes:s P.shapes:s N.localAction:l P.localAction:l p.fallback:n p.*:b a.args:g a.*:i b.*:i g.*:h ";
 const at = (path) => SUB.split(` ${path}:`)[1]?.[0];
 export function redactEvent(event) {
     const open = [], above = new Set();
@@ -21,8 +22,8 @@ export function redactEvent(event) {
         if (typeof v === "number")
             return has(" v.v d.revision d.baseRevision d.nextRevision o.index ", ck) ? v : 0;
         if (isStr(v)) {
-            return (/^m\.(source|task|cause)$/.test(ck) && /^[\w.:@/+-]{1,128}$/.test(v)) || has(KEPT, ck) || (k === "$bind" && v[0] === "/" && ("abigh".includes(ctx) || ctx + up === "nfallback")) ||
-                (Object.hasOwn(ENUMS, k) && has(ENUMS[k], v) && ("np".includes(ctx) || has(" d.status o.transition c.align ", ck))) ? v : "x".repeat(v.length);
+            return (/^m\.(source|task|cause)$/.test(ck) && /^[\w.:@/+-]{1,128}$/.test(v)) || has(KEPT, ck) || (((k === "$bind" && v[0] === "/") || (k === "$state" && /^(=\d+|[A-Za-z_]\w{0,63})$/.test(v))) && ("abigh".includes(ctx) || ctx + up === "nfallback")) ||
+                (Object.hasOwn(ENUMS, k) && has(ENUMS[k], v) && ("np".includes(ctx) || has(" d.status o.transition c.align s.status s.shape s.tone ", ck))) ? v : "x".repeat(v.length);
         }
         if (!v || v === true)
             return v;
@@ -153,3 +154,4 @@ export function outline(view) {
     }
     return lines.join("\n");
 }
+export { describeSurface, createNativeAdapter } from "./native-adapter.js";

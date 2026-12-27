@@ -1,19 +1,20 @@
 import { actionId, corrects, intentOf, isSecretId, isSettled, Ledger, placeOf, placeOfRecord, randomBits, readOutcome, resolveArguments, sameArguments } from "./actions.js";
 import { coreCatalog } from "./catalog.js";
-import { accepts, holds, inputArgument, isOffered, ownedValue, problemOf, readCatalog, resolve, show } from "./components.js";
+import { accepts, fit, heldValue, holds, inputArgument, isNumber, isNumeric, isOffered, ownedValue, PICKED, problemOf, readCatalog, readVerbs, resolve, runVerb, show, stateKeyOf } from "./components.js";
 import { isNodeId, isTransition } from "./events.js";
-import { isBinding, LiveTree } from "./live-tree.js";
-import { cut, detach, equal, fail, Fault, isRecord, isTag, isWhole, jsonDepth, lookup, MAX_EVENT_BYTES, MAX_MESSAGE, readEvent, seal, textBytes, unsupportedOp } from "./protocol.js";
+import { isBinding, isDerived, LiveTree } from "./live-tree.js";
+import { cut, deepFreeze, detach, equal, fail, Fault, freezeProps, isRecord, isStateName, isTag, isWhole, jsonDepth, lookup, MAX_EVENT_BYTES, MAX_MESSAGE, OwnedEvent, readEvent, sizeOf, textBytes, unsupportedOp } from "./protocol.js";
 export { commonProps, coreCatalog } from "./catalog.js";
 export { readProtocolEvent } from "./protocol.js";
 export const DEFAULT_LIMITS = Object.freeze({
     maxSurfaces: 64, maxNodes: 10_000, maxDepth: 64, maxOps: 256, maxEventBytes: MAX_EVENT_BYTES, maxTextLength: 262_144, maxDataBytes: 1024 * 1024,
-    maxHeldEvents: 64, maxHeldBytes: MAX_EVENT_BYTES, maxInputs: 1000, maxActions: 256,
+    maxHeldEvents: 64, maxHeldBytes: MAX_EVENT_BYTES, maxInputs: 1000, maxActions: 256, maxState: 256,
 });
 const MAX_RETIRED = 16;
 const MAX_CLOSED = 64;
 const MAX_TIMER = 2 ** 31 - 1;
 const NONE = Object.freeze([]);
+const LOCAL = "local";
 const revisionOf = (event) => event.type === "surface.updated" ? event.data.baseRevision : event.data.revision;
 const inputKey = (owns, nodeId) => `${owns} ${nodeId}`;
 const systemClock = {
@@ -50,6 +51,19 @@ export function createSurfaceSession(options = {}) {
             const rule = (components.get(type)?.rules ?? components.common).get(prop);
             return !rule || accepts(rule, value, true);
         },
+        keyed: (type) => components.get(type)?.keyed ?? false,
+        quick(type, props, prop) {
+            const component = components.get(type);
+            if (!component || component.definition.owns !== undefined || component.definition.emits || prop === "hidden" || Object.hasOwn(props, "requires") || Object.hasOwn(props, "fallback"))
+                return false;
+            for (const key in props) {
+                const rule = key === prop ? undefined : component.rules.get(key);
+                if (rule && !accepts(rule, props[key]))
+                    return false;
+            }
+            return component.required.every((key) => Object.hasOwn(props, key));
+        },
+        fit: (type, prop, value) => fit(components.get(type).rules.get(prop), value),
     };
     const slots = new Map(), ledger = new Ledger(limits.maxActions);
     const closed = new Map();
@@ -60,6 +74,7 @@ export function createSurfaceSession(options = {}) {
     const { inputRetention = "scope" } = options, strict = inputRetention !== "scope";
     let listeners = NONE;
     let disposed = false, open = 0, heldBytes = 0, ids, salt;
+    let incoming;
     const jobs = [];
     let running = false;
     function later(job) {
@@ -103,31 +118,42 @@ export function createSurfaceSession(options = {}) {
         }
         catch { } });
     }
-    function changed(s, cause, updated, info, commit, meta) {
+    function changed(s, cause, updated, info, commit, meta, more) {
         if (info)
             s.info = undefined;
+        if (!listeners.length)
+            return undefined;
         const change = { surfaceId: s.id, revision: s.revision, cause, placed: commit?.placed ?? NONE, removed: commit?.removed ?? NONE,
             updated: updated.length ? Object.freeze(updated) : NONE, info };
-        return Object.freeze(meta ? { ...change, meta } : change);
+        return Object.freeze(meta || more ? { ...change, ...(meta ? { meta } : {}), ...more } : change);
     }
     const schedule = (run, ms) => ms > MAX_TIMER ? () => { } : clock.schedule(run, ms);
-    const shown = (s, entry) => show(entry.type, entry.props, !!entry.kids, s.tree.data, components);
+    const shown = (s, entry) => show(entry.type, entry.props, !!entry.kids, s.tree, components);
     const offers = (s, { degraded }) => !degraded && !s.missing.length;
     function userValue(s, nodeId, component) {
         const owns = component?.definition.owns, owned = owns === undefined ? undefined : s.inputs.get(inputKey(owns, nodeId));
         return owned && holds(component, owned.value) ? owned : undefined;
     }
-    function hasRow(s, table, id, read = shown) {
-        const row = s.tree.get(id), look = row?.parent === table ? read(s, row) : undefined;
-        return look?.type === "row" && !look.degraded;
+    function hasChoice(s, picker, id, read = shown) {
+        const isTabs = picker.type === "tabs", test = (child) => {
+            const look = child?.parent === picker ? read(s, child) : undefined;
+            return !!look && look.type === PICKED[picker.type] && !look.degraded && (!isTabs || (look.props.value ?? child.id) === id);
+        };
+        return isTabs ? !!picker.kids?.some(test) : test(s.tree.get(id));
+    }
+    function keyed(s, { component, props }) {
+        const name = stateKeyOf(component, props), cell = name === undefined ? undefined : s.tree.local(name);
+        return cell && { name: name, cell };
     }
     function inputOf(s, entry, look) {
-        const { component, props } = look, { owns } = component.definition;
-        if (owns === undefined)
+        const { component, props } = look;
+        if (component.definition.owns === undefined)
             return undefined;
-        const owned = userValue(s, entry.id, component), server = ownedValue(component, props), value = owned ? owned.value : server;
-        const problem = problemOf(props, value) ?? (isOffered(look, value, (id) => hasRow(s, entry, id)) ? undefined : "not_an_option");
-        return Object.freeze({ value, source: owned ? "user" : server === null ? "none" : "server",
+        const local = keyed(s, look), owned = local ? undefined : userValue(s, entry.id, component);
+        const server = !local ? ownedValue(component, props) : local.cell.text !== undefined && local.cell.by === entry.id ? local.cell.text : heldValue(component, local.cell.value);
+        const value = owned ? owned.value : server, numeric = isNumeric(component, props);
+        const problem = problemOf(props, value, numeric) ?? (isOffered(look, value, (id) => hasChoice(s, entry, id)) ? undefined : "not_an_option");
+        return Object.freeze({ value, source: owned || local?.cell.touched ? "user" : server === null ? "none" : "server",
             ...(owned?.conflict ? { conflict: owned.conflict } : {}), ...(problem ? { problem } : {}), ...(owned?.secret || props.kind === "password" ? { secret: true } : {}) });
     }
     function intent(entry, { component, props }) {
@@ -136,12 +162,12 @@ export function createSurfaceSession(options = {}) {
             return undefined;
         if (Object.hasOwn(props, "action"))
             return intentOf(entry.id, props.action, emits);
-        return emits === "press" && !Object.hasOwn(entry.props, "action") ? intentOf(entry.id, undefined, emits) : undefined;
+        return emits === "press" && !Object.hasOwn(entry.props, "action") && !Object.hasOwn(entry.props, "localAction") ? intentOf(entry.id, undefined, emits) : undefined;
     }
     function prepare(s, entry, wanted) {
         const problems = [], sent = new Map();
         let secret = false, blank = false;
-        const { args, missing } = resolveArguments(wanted.args, s.tree.data, (nodeId) => {
+        const { args, missing } = resolveArguments(wanted.args, s.tree, (nodeId) => {
             const target = s.tree.get(nodeId), look = target && shown(s, target);
             const input = look && offers(s, look) && (!strict || onScreen(s, target)) ? inputOf(s, target, look) : undefined;
             if (look && input) {
@@ -153,7 +179,7 @@ export function createSurfaceSession(options = {}) {
                 }
                 if (input.problem)
                     problems.push(Object.freeze({ nodeId, code: input.problem }));
-                return inputArgument(input.value, look.props.kind === "number", look.component.rules.get(owns)?.type === "boolean");
+                return inputArgument(input.value, isNumeric(look.component, look.props), look.component.boolean);
             }
             if (!strict && !target)
                 for (const [key, owned] of s.inputs)
@@ -176,29 +202,40 @@ export function createSurfaceSession(options = {}) {
             return ledger.last(place, same);
         return ledger.get((prepared ?? prepare(s, entry, wanted)).id) ?? ledger.last(place, (item) => item.opaque && isSecretId(item.record.id) && same(item));
     }
-    function blocked(s, { props }, { name }) {
+    function blocked(s, props, name) {
         if (props.disabled === true || !onAction || (allowed && !allowed.has(name)) || s.status === "failed")
             return "off";
         return s.status === "completed" || props.liveAction === true ? undefined : "waiting";
     }
+    const isLocal = (entry, { component }) => component.definition.emits === "press" && Object.hasOwn(entry.props, "localAction") && !Object.hasOwn(entry.props, "action");
+    const READY = Object.freeze({ name: LOCAL, state: "ready" }), OFF = Object.freeze({ name: LOCAL, state: "off" });
     function actionOf(s, entry, look) {
+        if (isLocal(entry, look))
+            return look.props.disabled !== true && readVerbs(look.props.localAction) ? READY : OFF;
         const wanted = intent(entry, look);
         if (!wanted)
             return undefined;
         const place = placeOf(s.id, s.epoch, entry.id), record = sentBefore(s, entry, wanted, place)?.record, last = ledger.answers.get(place)?.record, status = record?.status;
         const failed = status === "failed" || status === "rejected";
-        const state = status && !failed && !wanted.repeat ? (status === "succeeded" ? "done" : status) : blocked(s, look, wanted) ?? (failed ? "failed" : "ready");
+        const state = status && !failed && !wanted.repeat ? (status === "succeeded" ? "done" : status) : blocked(s, look.props, wanted.name) ?? (failed ? "failed" : "ready");
         return Object.freeze({ name: wanted.name, state, ...(record?.message ? { message: record.message } : {}),
             ...(last ? { last: Object.freeze({ id: last.id, ...readOutcome(last) }) } : {}) });
     }
     function build(s, entry) {
-        const look = shown(s, entry), offered = offers(s, look), input = offered ? inputOf(s, entry, look) : undefined, action = offered ? actionOf(s, entry, look) : undefined;
-        if (look.type === "table" && input?.value)
+        const look = shown(s, entry), { definition } = look.component, offered = (definition.owns !== undefined || !!definition.emits) && offers(s, look);
+        const input = offered ? inputOf(s, entry, look) : undefined, action = offered ? actionOf(s, entry, look) : undefined;
+        if (input?.value && Object.hasOwn(PICKED, look.type))
             s.pickers.add(entry);
-        return Object.freeze({ id: entry.id, type: look.type, props: look.props,
-            ...(look.degraded ? { degraded: look.degraded } : {}), ...(input ? { input } : {}), ...(action ? { action } : {}) });
+        const node = { id: entry.id, type: look.type, props: look.flat ? Object.freeze(look.props) : freezeProps(look.props) };
+        if (look.degraded)
+            node.degraded = look.degraded;
+        if (input)
+            node.input = input;
+        if (action)
+            node.action = action;
+        return Object.freeze(node);
     }
-    const viewOf = (s, entry) => entry.view ??= build(s, entry);
+    const viewOf = (s, entry) => entry.view ??= entry.shown === undefined ? build(s, entry) : s.tree.viewOf(entry);
     function review(s, entries, updated, unseen) {
         for (const entry of entries) {
             if (entry.view) {
@@ -209,6 +246,24 @@ export function createSurfaceSession(options = {}) {
             }
             else if (!unseen)
                 continue;
+            else if (strict)
+                entry.view = build(s, entry);
+            updated.push(entry.id);
+        }
+    }
+    function restate(s, entries, updated) {
+        for (const entry of entries) {
+            const { view } = entry, action = view?.action;
+            if (s.tree.get(entry.id) !== entry)
+                continue;
+            if (!action || action === READY || action === OFF || action.last || ledger.has(placeOf(s.id, s.epoch, entry.id))) {
+                review(s, [entry], updated, false);
+                continue;
+            }
+            const state = blocked(s, view.props, action.name) ?? "ready";
+            if (state === action.state)
+                continue;
+            entry.view = Object.freeze({ ...view, action: Object.freeze({ name: action.name, state }) });
             updated.push(entry.id);
         }
     }
@@ -223,7 +278,7 @@ export function createSurfaceSession(options = {}) {
         const component = components.get(entry.type), owned = userValue(s, entry.id, component);
         if (!component || !owned)
             return;
-        const { props } = resolve(entry.props, s.tree.data, component.rules), server = ownedValue(component, props);
+        const { props } = resolve(entry.props, s.tree, component.rules), server = ownedValue(component, props);
         if (!owned.secret && props.kind === "password") {
             owned.secret = true;
             const key = inputKey(owned.owns, owned.nodeId);
@@ -232,7 +287,7 @@ export function createSurfaceSession(options = {}) {
                     item.secret = true;
             }
         }
-        owned.number = props.kind === "number";
+        owned.number = isNumeric(component, props);
         if (server === owned.server)
             return;
         if (owned.accepted)
@@ -263,18 +318,29 @@ export function createSurfaceSession(options = {}) {
         return op.op === "set" && op.nodeId === nodeId ? (!!op.props && Object.hasOwn(op.props, owns)) || !!op.unset?.includes(owns)
             : op.op === "append" && op.nodeId === nodeId && (op.prop ?? "text") === owns;
     }
-    function absorb(s, commit, patch) {
+    function screenChanged(s, entry) {
+        if (s.tree.isSettled(entry))
+            return false;
+        const was = entry.view;
+        if (!was)
+            return true;
+        const now = shown(s, entry);
+        return was.type !== now.type || !was.degraded !== !now.degraded || (was.props.hidden === true) !== (now.props.hidden === true);
+    }
+    function absorb(s, commit, patch, whole = false) {
         const updated = [];
+        const moved = strict && (whole || commit.placed.length > 0 || commit.removed.length > 0 || commit.updated.some((entry) => screenChanged(s, entry)));
         if (ledger.answers.size)
             for (const nodeId of commit.removed)
                 ledger.show(placeOf(s.id, s.epoch, nodeId));
         if (s.inputs.size) {
             for (const entry of commit.updated)
-                syncInput(s, entry);
+                if (!s.tree.isSettled(entry))
+                    syncInput(s, entry);
             for (const entry of commit.fresh)
                 syncInput(s, entry);
             for (const owned of s.inputs.values()) {
-                if (!outlived(s, owned) && (!owned.accepted || !patch.some((op) => writes(s, owned, op))))
+                if (!(moved && outlived(s, owned)) && (!owned.accepted || !patch.some((op) => writes(s, owned, op))))
                     continue;
                 release(s, owned);
                 const entry = s.tree.get(owned.nodeId);
@@ -282,28 +348,120 @@ export function createSurfaceSession(options = {}) {
                     review(s, [entry], updated, true);
             }
         }
-        review(s, updated.length ? commit.updated.filter((entry) => !updated.includes(entry.id)) : commit.updated, updated, true);
-        const pick = (table) => {
-            const input = table.view?.input;
-            if (s.tree.get(table.id) !== table || !input?.value)
-                s.pickers.delete(table);
-            else if (hasRow(s, table, String(input.value), viewOf) === (input.problem === "not_an_option"))
-                review(s, [table], updated, false);
+        const known = updated.length ? new Set(updated) : undefined;
+        for (const entry of commit.updated) {
+            if (known?.has(entry.id))
+                continue;
+            if (s.tree.isSettled(entry))
+                updated.push(entry.id);
+            else
+                review(s, [entry], updated, true);
+        }
+        const pick = (picker) => {
+            const input = picker.view?.input;
+            if (s.tree.get(picker.id) !== picker || !input?.value)
+                s.pickers.delete(picker);
+            else if (hasChoice(s, picker, String(input.value), viewOf) === (input.problem === "not_an_option"))
+                review(s, [picker], updated, false);
         };
         if (s.pickers.size) {
             if (commit.placed.length || commit.removed.length)
                 s.pickers.forEach(pick);
             else
                 for (const { id, parent } of commit.updated)
-                    if (parent && s.pickers.has(parent) && parent.view?.input?.value === id)
+                    if (parent && s.pickers.has(parent) && (parent.type === "tabs" || parent.view?.input?.value === id))
                         pick(parent);
         }
-        if (strict)
+        if (moved)
             review(s, s.tree.acting, updated, false);
         else if (s.tree.senders.size)
             for (const id of [...updated, ...commit.removed, ...commit.fresh.map((entry) => entry.id)])
                 review(s, s.tree.senders.get(id) ?? NONE, updated, false);
+        if (moved)
+            releaseLocal(s, updated);
         return updated;
+    }
+    const QUIET = { placed: NONE, removed: NONE, fresh: NONE, invalid: NONE };
+    function releaseLocal(s, updated) {
+        const gone = new Map();
+        for (const [name, { by }] of s.tree.allCells())
+            if (by !== undefined) {
+                const entry = s.tree.get(by), look = entry && shown(s, entry);
+                if (!look || !offers(s, look) || stateKeyOf(look.component, look.props) !== name || !onScreen(s, entry))
+                    gone.set(name, null);
+            }
+        if (!gone.size)
+            return;
+        const known = new Set(updated), entries = s.tree.assign(gone) ?? [];
+        for (const id of absorb(s, { ...QUIET, updated: entries }, NONE))
+            if (!known.has(id))
+                updated.push(id);
+    }
+    function writeLocal(s, values, outcome, nodeId) {
+        for (const [name, write] of values) {
+            const cell = s.tree.cell(name);
+            if (write ? cell && cell.touched === write.touched && cell.text === write.text && (write.touched || cell.declared) && equal(cell.value, write.value) : !cell?.touched)
+                values.delete(name);
+        }
+        if (!values.size)
+            return true;
+        const entries = s.tree.assign(values);
+        if (!entries)
+            return false;
+        together(() => {
+            const updated = absorb(s, { ...QUIET, updated: entries }, NONE);
+            trace({ kind: "input", outcome, surfaceId: s.id, revision: s.revision, ids: nodeId === undefined ? updated.slice(0, 100) : [nodeId] });
+            deliver(changed(s, "input", updated, false));
+        });
+        return true;
+    }
+    function writeKey(s, entry, look, { name, cell }, value) {
+        const numeric = typeof value === "string" && (isNumeric(look.component, look.props) || typeof cell.initial === "number");
+        const next = numeric ? inputArgument(value, true, false) : value;
+        return writeLocal(s, new Map([[name, { value: next, touched: true, text: numeric && isNumber(value) && String(next) !== value ? value : undefined, by: entry.id }]]), "set", entry.id);
+    }
+    function pressLocal(s, entry, look) {
+        const values = new Map();
+        for (const verb of readVerbs(look.props.localAction) ?? NONE) {
+            const name = "$set" in verb ? verb.$set : "$inc" in verb ? verb.$inc : "$toggle" in verb ? verb.$toggle : verb.$select, cell = s.tree.local(name);
+            const now = values.has(name) ? values.get(name).value : cell?.value, next = cell && runVerb(verb, now);
+            if (next !== undefined && next !== now)
+                values.set(name, { value: next, touched: true, text: undefined, by: undefined });
+        }
+        writeLocal(s, values, "local", entry.id);
+    }
+    function getState(id) {
+        const s = slots.get(id)?.surface;
+        if (!s)
+            return undefined;
+        if (!s.state || s.stateVersion !== s.tree.stateVersion) {
+            const state = {};
+            for (const [name, cell] of s.tree.allCells())
+                if (cell.declared && !isDerived(name))
+                    state[name] = cell.value;
+            s.stateVersion = s.tree.stateVersion;
+            if (!s.state || !equal(s.state, state))
+                s.state = deepFreeze(state);
+        }
+        return s.state;
+    }
+    function setState(id, values, as = "host") {
+        const s = slots.get(id)?.surface, writes = new Map();
+        if (!s || disposed || !isRecord(values))
+            return false;
+        let own;
+        try {
+            own = as === "derived" ? values : detach(values, limits.maxDataBytes + 1024, wireLimits.maxDepth).value;
+        }
+        catch {
+            return false;
+        }
+        for (const [name, value] of Object.entries(own)) {
+            if (as === "derived" ? !/^=\d{1,9}$/.test(name) : !isStateName(name))
+                return false;
+            writes.set(name, { value, touched: as === "user", text: undefined, by: undefined });
+        }
+        return writeLocal(s, writes, as);
     }
     function setInput(s, nodeId, value) {
         const entry = s.closed ? undefined : s.tree.get(nodeId), look = entry && shown(s, entry);
@@ -311,6 +469,9 @@ export function createSurfaceSession(options = {}) {
             return false;
         if ((typeof value === "string" && value.length > limits.maxTextLength) || (strict && !onScreen(s, entry)))
             return false;
+        const local = keyed(s, look);
+        if (local)
+            return writeKey(s, entry, look, local, value);
         const { owns } = look.component.definition, key = inputKey(owns, nodeId), owned = userValue(s, nodeId, look.component);
         if (owned) {
             if (owned.value === value)
@@ -327,7 +488,7 @@ export function createSurfaceSession(options = {}) {
                     return false;
                 release(s, old);
             }
-            s.inputs.set(key, { nodeId, owns, value, server: ownedValue(look.component, look.props), conflict: undefined, accepted: false, secret: look.props.kind === "password", number: look.props.kind === "number" });
+            s.inputs.set(key, { nodeId, owns, value, server: ownedValue(look.component, look.props), conflict: undefined, accepted: false, secret: look.props.kind === "password", number: isNumeric(look.component, look.props) });
         }
         inputChanged(s, entry, "set");
         return true;
@@ -345,6 +506,9 @@ export function createSurfaceSession(options = {}) {
         return entry && owned && { entry, owned };
     }
     function clearInput(s, nodeId, outcome) {
+        const entry = s.closed ? undefined : s.tree.get(nodeId), look = entry && shown(s, entry), local = look && offers(s, look) ? keyed(s, look) : undefined;
+        if (local)
+            return local.cell.touched && writeLocal(s, new Map([[local.name, null]]), outcome, nodeId);
         const found = ownedOf(s, nodeId);
         if (!found)
             return false;
@@ -362,7 +526,15 @@ export function createSurfaceSession(options = {}) {
         const entry = s.tree.get(nodeId);
         if (!entry)
             return refuse(s, nodeId, "unknown_node", `The surface has no node "${nodeId}". Read the ids again with getChildIds.`);
-        const look = shown(s, entry), wanted = offers(s, look) ? intent(entry, look) : undefined;
+        const look = shown(s, entry);
+        if (offers(s, look) && isLocal(entry, look)) {
+            if (look.props.disabled === true || !readVerbs(look.props.localAction))
+                return refuse(s, nodeId, "disabled", `Node "${nodeId}" is disabled, or its localAction is malformed. Wait for the producer to change it.`);
+            pressLocal(s, entry, look);
+            return Object.freeze({ ok: true, action: Object.freeze({ id: LOCAL, surfaceId: s.id, ...(s.scope === undefined ? {} : { scope: s.scope }), epoch: s.epoch, nodeId, name: LOCAL, args: Object.freeze({}),
+                    revision: s.revision, attempt: 1, status: "succeeded", createdAt: clock.now() }) });
+        }
+        const wanted = offers(s, look) ? intent(entry, look) : undefined;
         if (!wanted)
             return refuse(s, nodeId, "no_action", `Node "${nodeId}" offers no action. Only a node whose view has "action" can act.`);
         const prepared = prepare(s, entry, wanted), last = sentBefore(s, entry, wanted, placeOf(s.id, s.epoch, nodeId), prepared);
@@ -380,7 +552,7 @@ export function createSurfaceSession(options = {}) {
             return refuse(s, nodeId, "disabled", "The surface failed. Wait for a new surface.started.");
         if (!onAction || (allowed && !allowed.has(wanted.name)))
             return refuse(s, nodeId, "not_allowed", `"${wanted.name}" may not run here. Pass onAction, and add the name to allowActions.`);
-        if (blocked(s, look, wanted))
+        if (blocked(s, look.props, wanted.name))
             return refuse(s, nodeId, "waiting", "The surface still changes. Wait for surface.completed, or let the producer send liveAction: true.");
         if (old?.record.status === "unknown" && resend === "never") {
             return refuse(s, nodeId, "outcome_unknown", `The result of "${wanted.name}" is unknown. Check with the service, then call settleAction or retryAction.`);
@@ -394,8 +566,15 @@ export function createSurfaceSession(options = {}) {
         }
         if (old?.opaque && prepared.blank)
             return refuse(s, nodeId, "invalid_input", "The password was not stored. Type it again.");
-        if (old)
-            return run(old, prepared);
+        const press = (item) => together(() => {
+            run(item, prepared);
+            if (look.component.definition.emits === "press" && look.props.localAction !== undefined && !s.closed)
+                pressLocal(s, entry, look);
+        });
+        if (old) {
+            press(old);
+            return Object.freeze({ ok: true, action: old.record });
+        }
         const room = ledger.makeRoom();
         if (!room)
             return refuse(s, nodeId, "max_actions", `${limits.maxActions} actions have no result yet. Settle one with settleAction.`);
@@ -406,7 +585,7 @@ export function createSurfaceSession(options = {}) {
         together(() => {
             if (room !== true)
                 actionChanged(room);
-            run(item, prepared);
+            press(item);
         });
         return Object.freeze({ ok: true, action: item.record });
     }
@@ -580,7 +759,7 @@ export function createSurfaceSession(options = {}) {
         for (const [key, held] of slot.held)
             if (test(held)) {
                 slot.held.delete(key);
-                heldBytes -= held.read.byteLength;
+                heldBytes -= held.read.bytes;
             }
     }
     function hold(slot, read, event) {
@@ -594,7 +773,8 @@ export function createSurfaceSession(options = {}) {
             ? `An earlier event is missing. The surface is at revision ${slot.surface.revision}.` : `The surface.started of "${surfaceId}" is missing.`;
         if (slot.held.has(key))
             return { outcome: "held", code: "revision_gap", message };
-        if (slot.held.size >= limits.maxHeldEvents || heldBytes + read.byteLength > limits.maxHeldBytes) {
+        const bytes = sizeOf(read, incoming);
+        if (slot.held.size >= limits.maxHeldEvents || heldBytes + bytes > limits.maxHeldBytes) {
             if (slot.waiting !== "snapshot") {
                 const s = slot.surface, mine = s?.epoch === epoch;
                 slot.place = `${epoch} ${mine ? s.revision : "start"}`;
@@ -603,7 +783,7 @@ export function createSurfaceSession(options = {}) {
             return at("max_held", `Too many events wait for "${surfaceId}". Send a new surface.started.`);
         }
         slot.held.set(key, { read, epoch, base });
-        heldBytes += read.byteLength;
+        heldBytes += bytes;
         return { outcome: "held", code: "revision_gap", message };
     }
     function dropOld(slot, { epoch, revision, retired }, over) {
@@ -624,7 +804,10 @@ export function createSurfaceSession(options = {}) {
     }
     function drain(surfaceId) {
         for (;;) {
-            const slot = slots.get(surfaceId), held = slot && nextHeld(slot);
+            const slot = slots.get(surfaceId);
+            if (slot?.surface && !slot.held.size && slot.waiting === "no" && slot.place === undefined && !slot.cancelTimer)
+                return;
+            const held = slot && nextHeld(slot);
             if (held)
                 report(held.read, advance(held.read, held.read.event));
             else {
@@ -664,8 +847,8 @@ export function createSurfaceSession(options = {}) {
                 return stale("stale_revision", "The surface is already completed.");
             const watched = watch(s);
             s.status = status;
-            s.error = event.type === "surface.failed" ? event.data.error : undefined;
-            review(s, watched, updated, false);
+            s.error = event.type === "surface.failed" ? deepFreeze(event.data.error) : undefined;
+            restate(s, watched, updated);
             return { outcome: "applied", change: changed(s, "status", updated, true, undefined, event.meta) };
         }
         const watched = s.status === "completed" ? watch(s) : undefined;
@@ -687,7 +870,7 @@ export function createSurfaceSession(options = {}) {
             slot.waiting = "no";
         const updated = absorb(s, commit, event.data.patch);
         if (watched)
-            review(s, watched.filter((entry) => s.tree.get(entry.id) === entry), updated, false);
+            restate(s, watched, updated);
         return { outcome: "applied", change: changed(s, "event", updated, true, commit, event.meta), invalid: onTrace && invalidNodes(s, commit) };
     }
     function start(read, event) {
@@ -715,7 +898,7 @@ export function createSurfaceSession(options = {}) {
         const next = s ?? createSurface(slot), watched = s && watch(s), wasMissing = next.missing.length > 0;
         let commit;
         try {
-            commit = next.tree.reset(root.children, root.data, read.longest);
+            commit = next.tree.reset(root, read.longest);
         }
         catch (error) {
             if (!(error instanceof Fault))
@@ -739,9 +922,9 @@ export function createSurfaceSession(options = {}) {
         slot.cancelTimer = undefined;
         if (!slot.held.size)
             slot.waiting = "no";
-        const updated = absorb(next, commit, NONE);
+        const updated = absorb(next, commit, NONE, true);
         if (watched)
-            review(next, watched.filter((entry) => next.tree.get(entry.id) === entry), updated, false);
+            restate(next, watched, updated);
         if (s && wasMissing !== next.missing.length > 0)
             review(next, next.tree.entries(), updated, false);
         if (!s)
@@ -749,7 +932,7 @@ export function createSurfaceSession(options = {}) {
         return { outcome: "applied", change: changed(next, s ? "snapshot" : "opened", updated, true, commit, event.meta), invalid: onTrace && invalidNodes(next, commit) };
     }
     function readRoot(s, { requires, fallback }) {
-        s.requires = requires;
+        s.requires = deepFreeze(requires);
         s.fallback = fallback;
         s.missing = Object.freeze(requires?.filter((name) => !components.meets(name)) ?? []);
     }
@@ -784,10 +967,13 @@ export function createSurfaceSession(options = {}) {
     function receive(raw) {
         if (disposed)
             return { outcome: "rejected", surfaceId: null, revision: null, code: "disposed", message: "The session is disposed. Create a new one." };
-        const read = readEvent(raw, wireLimits);
+        const read = raw instanceof OwnedEvent ? { ok: true, event: raw.event, bytes: -1, skipped: [], longest: raw.longest, must: undefined } : readEvent(raw, wireLimits);
         if (!read.ok)
             return unreadable(read);
         const { event, skipped } = read, { surfaceId } = event.data;
+        if (event.meta)
+            deepFreeze(event.meta);
+        incoming = raw;
         let step;
         if (event.type === "surface.action") {
             const item = ledger.get(event.data.actionId);
@@ -796,8 +982,11 @@ export function createSurfaceSession(options = {}) {
         }
         else
             step = event.type === "surface.started" ? start(read, event) : advance(read, event);
+        incoming = undefined;
         report(read, step);
         drain(surfaceId);
+        if (!step.code && !skipped.length)
+            return Object.freeze({ outcome: step.outcome, surfaceId, revision: slots.get(surfaceId)?.surface?.revision ?? null });
         return Object.freeze({ outcome: step.outcome, surfaceId, revision: slots.get(surfaceId)?.surface?.revision ?? null,
             ...(step.code ? { code: step.code, message: step.message } : {}), ...(skipped.length ? { skipped: Object.freeze(skipped) } : {}) });
     }
@@ -828,7 +1017,7 @@ export function createSurfaceSession(options = {}) {
         const { id } = slot, tree = new LiveTree(id, limits, rules), scope = scopeOf(id);
         const s = {
             id, scope, tree, slot, inputs: new Map(), pickers: new Set(), epoch: null, revision: 0, status: "streaming", error: undefined, requires: undefined, missing: NONE, fallback: undefined,
-            retired: [], info: undefined, wire: undefined, closed: false,
+            retired: [], info: undefined, wire: undefined, state: undefined, stateVersion: -1, closed: false,
             view: Object.freeze({
                 id,
                 get size() { return tree.size; },
@@ -847,7 +1036,7 @@ export function createSurfaceSession(options = {}) {
                     const entry = tree.get(nodeId);
                     return entry && entry.parent.kids[tree.position(entry) + 1]?.id;
                 },
-                getData: (pointer = "") => lookup(tree.data, pointer),
+                getData: (pointer = "") => deepFreeze(lookup(tree.data, pointer)),
                 snapshot: () => snapshot(s),
                 inputs() {
                     const found = [], visit = (entry) => {
@@ -877,10 +1066,18 @@ export function createSurfaceSession(options = {}) {
         return s;
     }
     function snapshot(s) {
-        const children = s.tree.snapshot().children, { data } = s.tree, { wire } = s;
-        if (wire && wire.children === children && wire.data === data && wire.requires === s.requires && wire.fallback === s.fallback)
+        const children = s.tree.snapshot().children, data = deepFreeze(s.tree.data), { wire } = s;
+        let state;
+        if (s.tree.hasState) {
+            state = {};
+            for (const [name, cell] of s.tree.allCells())
+                if (cell.declared && !isDerived(name))
+                    state[name] = cell.initial;
+            state = wire && equal(wire.state, state) ? wire.state : deepFreeze(state);
+        }
+        if (wire && wire.children === children && wire.data === data && wire.state === state && wire.requires === s.requires && wire.fallback === s.fallback)
             return wire;
-        return s.wire = Object.freeze({ children, ...(data === undefined ? {} : { data }), ...(s.requires ? { requires: s.requires } : {}), ...(s.fallback === undefined ? {} : { fallback: s.fallback }) });
+        return s.wire = Object.freeze({ children, ...(data === undefined ? {} : { data }), ...(state ? { state } : {}), ...(s.requires ? { requires: s.requires } : {}), ...(s.fallback === undefined ? {} : { fallback: s.fallback }) });
     }
     function close(id) {
         const slot = slots.get(id), s = slot?.surface;
@@ -905,7 +1102,7 @@ export function createSurfaceSession(options = {}) {
         if (closed.size > MAX_CLOSED)
             closed.delete(closed.keys().next().value);
         together(() => {
-            deliver(Object.freeze({ ...changed(s, "closed", NONE, true), removed: Object.freeze(Array.from(s.tree.entries(), (entry) => entry.id)) }));
+            deliver(changed(s, "closed", NONE, true, undefined, undefined, { removed: Object.freeze(Array.from(s.tree.entries(), (entry) => entry.id)) }));
             abort();
         });
         return true;
@@ -920,10 +1117,19 @@ export function createSurfaceSession(options = {}) {
                         const here = components.get(s.tree.get(nodeId)?.type ?? "")?.definition.owns === owns;
                         return { nodeId, owns, value, ...(accepted ? { accepted } : {}), ...(conflict ? { conflict } : {}),
                             ...(here || server === undefined ? {} : { server }), ...(here || !number ? {} : { number }) };
-                    }) });
+                    }), ...(inputs ? chosenState(s) : {}) });
             }
         return { format: "open-genui-checkpoint", version: 1, surfaces,
             actions: Array.from(ledger.all(), (item) => ({ ...item.record, args: item.secret || !inputs ? null : item.record.args, last: ledger.answers.get(placeOfRecord(item.record)) === item })) };
+    }
+    function chosenState(s) {
+        const state = {};
+        for (const [name, { value, touched, by }] of s.tree.allCells()) {
+            const writer = by === undefined ? undefined : s.tree.get(by);
+            if (touched && !(writer && shown(s, writer).props.kind === "password"))
+                state[name] = value;
+        }
+        return Object.keys(state).length ? { state } : {};
     }
     function restore(raw) {
         const refused = (code, message) => {
@@ -941,7 +1147,7 @@ export function createSurfaceSession(options = {}) {
                 return refused("unsupported_checkpoint", `This version reads checkpoint version 1, not ${value.version}. Keep the stored checkpoint and use a newer version of the package.`);
             if (!Array.isArray(value.surfaces) || !Array.isArray(value.actions))
                 return refused("invalid_checkpoint", "The checkpoint has no surfaces or no actions.");
-            seal(value, 2 * wireLimits.maxDepth + 32);
+            deepFreeze(value);
             const surfaces = value.surfaces;
             for (const saved of surfaces)
                 made.push(readSurface(saved));
@@ -983,7 +1189,7 @@ export function createSurfaceSession(options = {}) {
             for (const s of made)
                 install(s.slot, s);
             for (const s of made)
-                deliver(Object.freeze({ ...changed(s, "opened", NONE, true), placed: Object.freeze([...s.view.getChildIds(s.id)].reverse()) }));
+                deliver(changed(s, "opened", NONE, true, undefined, undefined, { placed: Object.freeze([...s.view.getChildIds(s.id)].reverse()) }));
             for (const item of touched)
                 actionChanged(item);
         });
@@ -1013,8 +1219,13 @@ export function createSurfaceSession(options = {}) {
             return bad("list of inputs");
         const { data } = read.event;
         const s = createSurface(slots.get(id) ?? createSlot(id));
-        s.tree.reset(data.root.children, data.root.data, read.longest);
+        s.tree.reset(data.root, read.longest);
         readRoot(s, data.root);
+        if (saved.state !== undefined) {
+            if (!isRecord(saved.state) || !Object.keys(saved.state).every(isStateName) ||
+                !s.tree.assign(new Map(Object.entries(saved.state).map(([name, value]) => [name, { value, touched: true, text: undefined, by: undefined }]))))
+                bad("list of local values");
+        }
         const past = new Set(retired);
         for (const run of closed.get(id) ?? []) {
             past.delete(run);
@@ -1033,9 +1244,9 @@ export function createSurfaceSession(options = {}) {
                 (item.server !== undefined && !isServer(item.server)) || (conflict !== undefined && (!isRecord(conflict) || !isServer(conflict.value) || !isWhole(conflict.revision))))
                 return bad("user value");
             const { nodeId, owns, value } = item, entry = s.tree.get(nodeId), component = entry && components.get(entry.type), here = component?.definition.owns === owns;
-            const { props } = here ? resolve(entry.props, s.tree.data, component.rules) : { props: undefined };
+            const { props } = here ? resolve(entry.props, s.tree, component.rules) : { props: undefined };
             s.inputs.set(inputKey(owns, nodeId), { nodeId, owns, value, conflict: conflict, accepted: item.accepted === true, secret: props?.kind === "password",
-                server: props ? ownedValue(component, props) : item.server, number: props ? props.kind === "number" : item.number === true });
+                server: props ? ownedValue(component, props) : item.server, number: props ? isNumeric(component, props) : item.number === true });
         }
         if (strict)
             for (const owned of s.inputs.values())
@@ -1077,6 +1288,8 @@ export function createSurfaceSession(options = {}) {
         setScope,
         hello: () => Object.freeze({ protocol: Object.freeze({ min: 1, max: 2 }), catalog: `${catalog.id}@${catalog.version}`, components: Object.freeze([...components.names]), limits }),
         close,
+        getState,
+        setState,
         dispose() {
             disposed = true;
             listeners = NONE;
@@ -1128,6 +1341,10 @@ export function toFlatState(view) {
             add(id, text(node.action && props.disabled !== true ? "button" : "text", node, props.text ?? ""));
         else if (type === "field")
             add(id, node.input ? flatField(node, short) : text("text", node, fieldText(props)));
+        else if (type === "metric")
+            add(id, text("text", node, `${words}: ${typeof props.value === "object" ? "" : props.value}${typeof props.unit === "string" ? ` ${props.unit}` : ""}`));
+        else if (type === "slider" || type === "stepper")
+            add(id, text("text", node, fieldText({ label: props.label, value: node.input?.value ?? "" })));
         else if (words === undefined && isRecord(props.cells))
             add(id, text("text", node, Object.values(props.cells).filter((cell) => typeof cell !== "object").join(", ")));
         else

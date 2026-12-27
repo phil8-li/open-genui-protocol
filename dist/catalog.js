@@ -3,6 +3,12 @@ const label = { type: "string", required: true };
 const flag = { type: "boolean" };
 const number = { type: "number" };
 const choice = (...values) => ({ type: "string", enum: values });
+const stateKey = string;
+const size = (min, max) => ({ type: "number", min, max });
+const tone = choice("neutral", "positive", "negative", "warning");
+const localAction = { type: "array", items: { type: "object", fields: {
+            $set: string, $inc: string, $toggle: string, $select: string, value: { type: "any" }, by: number, min: number, max: number
+        } } };
 const action = { type: "object", fields: { name: label, args: { type: "object" }, key: string, repeat: flag } };
 export const commonProps = {
     hidden: flag,
@@ -13,6 +19,7 @@ export const commonProps = {
     requires: { type: "array", items: string },
     fallback: { type: "any" },
 };
+const range = { label, value: number, min: number, max: number, step: { type: "number", min: Number.MIN_VALUE }, unit: string, stateKey, disabled: flag, error: string, action };
 export const coreCatalog = {
     id: "core",
     version: 1,
@@ -22,18 +29,18 @@ export const coreCatalog = {
                 gap: choice("none", "small", "medium", "large"), role: choice("group", "form", "list", "region"), scroll: flag
             } },
         heading: { props: { text: label, level: { type: "number", min: 1, max: 6 } } },
-        text: { props: { text: label, tone: choice("neutral", "positive", "negative", "warning") } },
+        text: { props: { text: label, tone } },
         notice: { props: { text: label, tone: choice("info", "success", "warning", "error") } },
         button: { emits: "press", props: {
-                text: label, action, tone: choice("neutral", "primary", "danger"), disabled: flag, liveAction: flag
+                text: label, action, tone: choice("neutral", "primary", "danger"), disabled: flag, liveAction: flag, localAction
             } },
         field: { owns: "value", emits: "change", props: {
                 label, value: { type: "any" }, kind: choice("text", "multiline", "number", "email", "url", "date", "password"),
                 placeholder: string, required: flag, disabled: flag, error: string, min: number, max: number, maxLength: number,
-                options: { type: "array", items: { type: "object", fields: { value: label, label, disabled: flag } } }, action
+                options: { type: "array", items: { type: "object", fields: { value: label, label, disabled: flag } } }, action, stateKey
             } },
-        checkbox: { owns: "checked", emits: "change", props: { label, checked: flag, required: flag, disabled: flag, error: string, action } },
-        disclosure: { children: true, owns: "open", props: { label, open: flag } },
+        checkbox: { owns: "checked", emits: "change", props: { label, checked: flag, required: flag, disabled: flag, error: string, action, stateKey } },
+        disclosure: { children: true, owns: "open", props: { label, open: flag, stateKey } },
         progress: { props: { label, value: { type: "number", min: 0, max: 1 }, status: choice("waiting", "running", "done", "failed"), detail: string } },
         table: { children: true, owns: "selected", emits: "change", props: {
                 label, columns: { type: "array", required: true, items: { type: "object", fields: { key: label, label, align: choice("start", "end") } } },
@@ -48,5 +55,24 @@ export const coreCatalog = {
         asset: { props: {
                 label, uri: label, mediaType: label, bytes: number, digest: string
             } },
+        card: { children: true, props: { title: string, tone } },
+        metric: { props: { label, value: { type: "any", required: true }, unit: string, delta: string, tone } },
+        badge: { props: { text: label, tone: choice("neutral", "positive", "negative", "warning", "info") } },
+        tabs: { children: true, owns: "selected", emits: "change", props: { label: string, selected: string, stateKey, action } },
+        tab: { children: true, props: { label, value: string } },
+        slider: { owns: "value", emits: "change", props: range },
+        stepper: { owns: "value", emits: "change", props: range },
+        diff: { props: { before: label, after: label, label: string, beforeLabel: string, afterLabel: string, kind: choice("words", "lines") } },
+        timeline: { props: { label, items: { type: "array", required: true, items: { type: "object", fields: {
+                            label, detail: string, time: string, status: choice("waiting", "running", "done", "failed")
+                        } } } } },
+        markdown: { props: { text: label } },
+        diagram: { props: { label, kind: { ...choice("bar", "arc", "horizon", "rhythm", "shapes"), required: true }, values: { type: "object" },
+                shapes: { type: "array", items: { type: "object", fields: {
+                            shape: { ...choice("circle", "line", "rect", "arc", "label"), required: true }, x: number, y: number, x2: number, y2: number, r: number, w: number, h: number,
+                            from: number, to: number, text: string, tone: choice("neutral", "positive", "negative", "warning", "info")
+                        } } },
+                width: size(40, 1000), height: size(40, 1000), unit: string } },
+        sandbox: { props: { label, html: { type: "string", required: true, maxLength: 65_536 }, height: size(40, 1200) } },
     },
 };

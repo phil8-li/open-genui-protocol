@@ -5,9 +5,11 @@ Every public name of every entry point. The declaration files in `dist/` have th
 | Entry | Names |
 | --- | --- |
 | [`./surface`](#surface) | `createSurfaceSession`, `readProtocolEvent`, `toFlatState`, `coreCatalog`, `commonProps`, `DEFAULT_LIMITS` |
+| [`./compile`](#compile) | `createStreamCompiler`, `compileStream`, `compileDocument`, `parseExpr`, `parseTemplate`, `evaluateExpr`, `COMPILE_LIMITS`, `EXPR_LIMITS` |
 | [`./dom`](#dom) | `mountSurface` |
+| [`./theme`](#theme) | `themeTokens`, `GENUI_THEME_TOKENS`, `GENUI_THEME_CSS`, `createThemeCss`, `getSandboxThemeCss`, `installGenUITheme` |
 | [`./react`](#react) | `Surface`, `useSurface`, `useSurfaceNode`, `useSurfaceChildren` |
-| [`./inspect`](#inspect) | `createRecorder`, `createInspector`, `replayInto`, `redactEvent`, `outline` |
+| [`./inspect`](#inspect) | `createRecorder`, `createInspector`, `replayInto`, `redactEvent`, `outline`, `describeSurface`, `createNativeAdapter` |
 | [`.`](#main-entry) | `apply`, `replay`, `replaySurfaces`, `render`, `renderKeyed`, `disposeKeyed`, `renderText`, `readFields`, `announce`, `createDraftScope`, `createHistoryBuffer`, `createSelector`, `createSurfaceObserver`, `classifyResyncReason`, `SurfaceError`, limits; also everything of `./events`, and `createTreeSession` |
 | [`./events`](#events) | `parseSurfaceEvent`, `parseSurfaceEventResult`, `encodeSurfaceEventBatch`, `decodeSurfaceEventBatch`, `isSurfaceEventType`, `isNodeId`, `isJsonValue`, `isTransition`, limits |
 | [`./tree`](#tree) | `createTreeSession`, `patchTree`, `nodeMap`, limits |
@@ -38,7 +40,7 @@ console.log(view.act("yes").code) // already_done
 
 ### `createSurfaceSession(options?)`
 
-Returns a `ScopedSurfaceSession`: a `SurfaceSession` with `setScope`. The original interface still works for custom implementations: a hand-made `SurfaceSession` must return the same `SurfaceView` object while a surface stays open (until `close`) and return a new one on reopening, so `./react` keeps component state during updates and resets it across openings.
+Returns a `ReactiveSurfaceSession`: a `ScopedSurfaceSession` with `getState` and `setState`, which is a `SurfaceSession` with `setScope`. The original interface still works for custom implementations: a hand-made `SurfaceSession` must return the same `SurfaceView` object while a surface stays open (until `close`) and return a new one on reopening, so `./react` keeps component state during updates and resets it across openings.
 
 The factory throws `RangeError` for an invalid scope, a limit or a timeout that is not a number of 0 or more, and `TypeError` for a catalog without `text` and `group`.
 
@@ -72,6 +74,8 @@ The factory throws `RangeError` for an invalid scope, a limit or a timeout that 
 | `hello()` | `SurfaceHello`: protocol range, catalog, components and limits for the producer. |
 | `close(id)` | Stops one surface, aborts its actions and forgets it. |
 | `dispose()` | Stops everything. A new session is needed after it. |
+| `getState(id)` | The [local values](PROTOCOL.md#local-values) that the user sees: frozen, and the same object until one changes. On `ReactiveSurfaceSession`. |
+| `setState(id, values, as?)` | Writes local values, all or none, and returns `false` when one is not possible. `"host"` (default) sets a value as the new default. `"user"` marks it as chosen by the user. `"derived"` is for `./compile`. |
 
 | Member of `SurfaceView` | Result |
 | --- | --- |
@@ -96,7 +100,7 @@ Returns `{ state, omitted }`: the surface as a `State` of the main entry, and th
 
 ### Catalog
 
-`coreCatalog` is plain JSON: 13 components with their properties. `commonProps` has the properties that every component accepts. [Components](PROTOCOL.md#components) lists both. Add your own component beside them, and give the renderer a component of the same name:
+`coreCatalog` is plain JSON: 25 components with their properties. `commonProps` has the properties that every component accepts. [Components](PROTOCOL.md#components) lists both. Add your own component beside them, and give the renderer a component of the same name:
 
 ```js
 import { coreCatalog, createSurfaceSession } from "@phil8-li/open-genui-protocol/surface"
@@ -116,12 +120,78 @@ console.log(session.surface("review").getNode("map")) // type "text", degraded: 
 
 | Group | Names |
 | --- | --- |
-| On the wire | `ProtocolEvent`, `SurfaceOp`, `WireNode`, `WireRoot`, `SurfaceMeta`, `SurfaceHello`, `Json`, `JsonObject` |
+| On the wire | `ProtocolEvent`, `SurfaceOp`, `LocalVerb`, `Scalar`, `WireNode`, `WireRoot`, `SurfaceMeta`, `SurfaceHello`, `Json`, `JsonObject` |
 | Catalog and limits | `Catalog`, `ComponentDefinition`, `PropRule`, `SurfaceLimits` |
-| Session | `SurfaceSession`, `ScopedSurfaceSession`, `SurfaceSessionOptions`, `SurfaceClock`, `ReceiveResult`, `ReadResult`, `SurfaceCode`, `SnapshotRequest`, `SurfaceChange`, `TraceEntry` |
+| Session | `SurfaceSession`, `ScopedSurfaceSession`, `ReactiveSurfaceSession`, `SurfaceSessionOptions`, `SurfaceClock`, `ReceiveResult`, `ReadResult`, `SurfaceCode`, `SnapshotRequest`, `SurfaceChange`, `TraceEntry` |
 | View | `SurfaceView`, `SurfaceInfo`, `SurfaceStatus`, `ViewNode`, `InputView`, `InputValue`, `InputProblem`, `ActionView` |
 | Actions | `ActionRequest`, `ActionOutcome`, `ActionRecord`, `ActResult`, `ActCode` |
 | Storage | `SurfaceCheckpoint`, `RestoreResult` |
+
+## `./compile`
+
+Turns the text of a model into events while it arrives: Markdown for prose, tags for structure, state for interaction. An open tag is already a node, so there is nothing to repair when the text stops in the middle.
+
+```js
+import { createStreamCompiler } from "@phil8-li/open-genui-protocol/compile"
+import { createSurfaceSession } from "@phil8-li/open-genui-protocol/surface"
+
+const session = createSurfaceSession(), compiler = createStreamCompiler({ surfaceId: "bake" })
+compiler.pipe(session)
+compiler.write(`<state cookies={1} total={cookies * 2} />
+## Bake sale
+We raised **\${money(total)}**.
+<slider label="Cookies" bind="cookies" max={50} />
+<button onPress={$inc("cookies")}>Sell a cook`)
+const view = session.surface("bake")
+console.log(view.getNode("c-2").props.text) // We raised **$2.00**.
+view.act("c-4") // the text of the button is not complete yet, and the button works
+console.log(session.getState("bake"), view.getNode("c-2").props.text) // { cookies: 2 } We raised **$4.00**.
+compiler.write("ie</button>")
+compiler.end()
+console.log(view.getNode("c-3").input.value, view.getNode("c-4").props.text) // 2 Sell a cookie
+```
+
+### The text
+
+| Part | Form |
+| --- | --- |
+| Prose | Markdown. One `markdown` node for each block, and it grows. `# ` to `###### ` gives a `heading`. Lines with pipes and a rule give a `table`, and each later line one `row`. |
+| Tags | The components by name. `stack`, `box`, `row` and `grid` are a `group` with that layout; inside a `table`, or with `cells`, `row` is a table row. Any other name is a node of that type, for a catalog of the host. |
+| Attributes | `label="text"`, `value={expression}`, `args={{ data }}`, or a name alone for `true`. `${…}` works in quotes and in prose, and `{…}` between the tags of a plain text. |
+| State | `<state people={4} total={people * price} />`, or lines of `name: value` between `:::state` and `:::`. A literal can change. An expression is calculated again when a name in it changes, and nobody can write it. The first declaration of a name stays. |
+| Controls | `bind="people"` connects a control. `onPress={$inc("people", 1, { max: 12 })}` changes local values, also with `$set`, `$dec`, `$toggle` and `$select`, or a list of them. `action="reserve" args={{ people: people }}` is an action of the host. `visible={people > 2}` hides without removing. |
+
+Ids are `c-1`, `c-2` and so on, in the order of opening, or the `id` of the author. The same text always gives the same nodes, whatever its pieces are. The content of `script` and `style` is left out. A missing `label` comes from the name in `bind`, the last heading or the type.
+
+**Expressions** have numbers, text, `true`, `false`, `null`, names of state, `.name` of data, `? :`, `??`, `||`, `&&`, comparisons, `+ - * / %` and `!`. `+` joins when one side is a text. Nothing else converts. The functions are `min`, `max`, `clamp`, `abs`, `sign`, `round`, `floor`, `ceil`, `sqrt`, `pow`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan2` (in degrees), `sum`, `avg`, `len`, `fixed`, `percent`, `money`, `pad`, `time` (minutes to `14:30`), `day` (day of the year to `Jun 21`) and `text`. There is no access to objects of the page, to time or to chance.
+
+| Name | Meaning |
+| --- | --- |
+| `createStreamCompiler(options?)` | A `StreamCompiler`. `write(chunk)` and `end()` return a `CompileStep` with the `events` of that step. `pipe(session, options?)` sends everything made so far and each new event, keeps the expressions alive, and returns the stop function. It works with one session at a time. `diagnostics()` has the first 100 problems, `dispose()` stops. |
+| `compileStream(source, options?)` | For a server: an async iterable of events from an iterable of texts. Expressions become the values that they have, so for live ones send the text and compile in the page. |
+| `compileDocument(source, options?)` | One finished text as `{ root, diagnostics }`. Also takes nodes that are built in code, with `{ $expr: "count * 2" }`, `{ $state: "count" }` and `"${count} items"`, and `state` nodes that declare names. |
+| `parseExpr(text)`, `parseTemplate(text)`, `evaluateExpr(expr, scope, { maxSteps? })` | The expression language alone. `ParseExprResult` has an `Expr` or an `ExprCode` with its place. `EvalResult` has a value or `budget`, `type`, `not_finite` or `missing`. None of them throws. |
+
+| `CompileOptions` | Meaning |
+| --- | --- |
+| `surfaceId`, `epoch` | The surface of the events. `"answer"` and none by default. |
+| `onResolveAsset(request, { signal })` | Called when an `asset` tag ends, with an `AssetRequest`. Return an `AssetResult`, `null`, or a promise. The node is there with its label and `busy: true`, and the answer changes only that node. At most 8 run at a time. The renderer still decides whether the address loads. |
+| `assetTimeoutMs` | 10,000 |
+| `userState` | What the user chose before a reload, from `getState` or a checkpoint. It counts as chosen. |
+| `limits` | Any subset of `CompileLimits`, by default `COMPILE_LIMITS`. |
+| `onDiagnostic(diagnostic)` | Each `Diagnostic` when it is found: a `CompileCode`, the place, the line and a message. |
+
+With `PipeOptions` `{ schedule: (run) => requestAnimationFrame(run) }`, chunks of one frame go out together. Then `events` of a step is empty, and `end` still sends at once.
+
+| `COMPILE_LIMITS` | Default | When it is reached |
+| --- | --- | --- |
+| `maxSource`, `maxNodes` | 1,048,576 characters, 2,000 | The rest of the text is left out, and `write` returns `ok: false`. |
+| `maxPending` | 65,536 characters in one tag or line | It is left out, and the text goes on after it. |
+| `maxDepth` | 32 | Deeper tags are left out. Their content stays. |
+| `maxState`, `maxPrograms` | 256 names, 500 expressions | More of them are left out. |
+| `maxAssets` | 64 | More of them stay without a file. |
+
+`EXPR_LIMITS` are 2,048 characters, 256 parts and 32 levels for an expression, 1,000 steps for one result, 10,000 for one round after a change, and 4,096 characters for a result. An expression past a limit has no result, and the node shows its empty form.
 
 ## `./dom`
 
@@ -129,12 +199,28 @@ console.log(session.surface("review").getNode("map")) // type "text", degraded: 
 
 | `MountOptions` | Meaning |
 | --- | --- |
-| `components` | Your `DomComponent` functions by component name. They add to the 13 built-in ones or replace them. |
+| `components` | Your `DomComponent` functions by component name. They add to the 25 built-in ones or replace them. |
 | `resolveAsset(asset)` | Returns the URL to load for an `AssetRef`, or `null`. Without it nothing is requested. |
+| `allowSandbox` | Lets a `sandbox` node draw its HTML in an isolated `<iframe sandbox="" inert>` without scripts. Default: `false`. |
 | `onError(error, nodeId)` | An exception of a custom component or of `resolveAsset`. |
 
 A `MountedSurface` has `surfaceId`, `element(nodeId)`, `stats()` with `MountStats` (`nodes`, `created`, `updated`, `moved`, `removed`, `listeners`), and `dispose()`.
 A `DomComponent` gets a `DomContext` and returns a `DomInstance`.
+
+## `./theme`
+
+Optional zero-specificity (`:where(...)`) stylesheet and semantic token set for all 25 built-in DOM components across light and dark modes. Importing `./dom` never loads styles unless the host opts in here.
+
+| Name | Meaning |
+| --- | --- |
+| `themeTokens` | Semantic CSS custom properties (`ThemeTokenSet`: `light`, `dark`, `shared`, each a `ThemeTokens` map of `--genui-*` names). |
+| `GENUI_THEME_TOKENS` | Alias of `themeTokens`. |
+| `GENUI_THEME_CSS` | Complete generated stylesheet covering all 25 components, light/dark media and attribute cascade, focus rings, disabled/error/pending/empty states, and reduced motion. |
+| `createThemeCss(overrides?)` | Generates theme CSS with sanitized `ThemeOverrides` (`light`, `dark`, `shared`). Unsafe CSS values are ignored. |
+| `getSandboxThemeCss(overrides?)` | Generates the closed-list `:root` token stylesheet injected into an isolated `sandbox` iframe. |
+| `installGenUITheme(target?, options?)` | Installs one reference-counted `<style data-genui-theme="true">` into `document` or a `ShadowRoot` (with optional `{ nonce }`). Returns an idempotent uninstall function. |
+
+Types: `ThemeTokens`, `ThemeTokenSet`, `ThemeOverrides`.
 
 ## `./react`
 
@@ -159,6 +245,10 @@ It imports only types, so it adds no session code. [DEBUGGING.md](DEBUGGING.md) 
 | `createInspector({ limit? })` | `onTrace`, `entries(filter?)`, `counts()`, `explain(entry)`, `clear()` |
 | `redactEvent(event)` | One event with its content replaced. It has no limit of depth. A cycle, which is not JSON, throws `RangeError` at once. More than 1.5 million objects and lists throw it too. |
 | `outline(view)` | A surface as text, one line for each node |
+| `describeSurface(view)` | Plain-JSON tree of `NativeNode` descriptors (`role`, `label`, `value`, `hint`, `traits`, `range`, `children`) for native hosts (guidance only; secret values are never included). |
+| `createNativeAdapter(session, surfaceId, emit)` | Subscribes to a `SurfaceSession` and emits `NativeInstruction` values (`reset`, `upsert`, `remove`, `close`) with `NativeViewDescriptor` payloads. Returns a `NativeAdapter` with `dispose()`. |
+
+Types: `Recording`, `NativeNode`, `NativeTrait`, `NativeRange`, `NativeViewDescriptor`, `NativeInstruction`, `NativeAdapter`.
 
 ## Main entry
 

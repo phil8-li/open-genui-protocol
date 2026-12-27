@@ -1,3 +1,11 @@
+import {
+  disposePrimitive,
+  pressPrimitive,
+  renderPrimitive,
+  revealPrimitive,
+  syncPrimitive,
+  updatePrimitive,
+} from "./dom-primitives.ts"
 import type {
   ActResult,
   ActionView,
@@ -43,6 +51,8 @@ export type MountOptions = Readonly<{
   components?: Readonly<Record<string, DomComponent>>
   /** Gives the URL to load. Without it nothing is requested and the asset shows its label. */
   resolveAsset?: (asset: AssetRef) => string | null
+  /** Lets a sandbox draw its HTML in a frame without scripts. Default: off. */
+  allowSandbox?: boolean
   onError?: (error: unknown, nodeId: string) => void
 }>
 
@@ -75,6 +85,14 @@ type ManagedNode = {
   listeners: ListenerEntry[]
   liveSet?: boolean
   gone?: boolean
+  commonEl?: HTMLElement
+  cHidden?: boolean
+  cType?: string
+  cBusy?: boolean
+  cTr?: string
+  cDegType?: string
+  cDegReason?: string
+  cLive?: string
 }
 type FieldOpt = Readonly<{ value: string; label: string; disabled?: boolean }>
 type TableCol = Readonly<{ key: string; label: string; align?: string }>
@@ -419,19 +437,39 @@ export function mountSurface(
   }
 
   function applyCommon(m: ManagedNode, node: ViewNode, btnPending = false): void {
-    const el = m.inst.element, p = node.props, live = str(p.live), tr = str(p.transition)
-    setBool(el, "hidden", p.hidden === true)
-    setAttrs(el, {
-      "data-surface-id": surfaceId,
-      "data-node-id": node.id,
-      "data-node-type": node.type,
-      "aria-busy": p.busy === true || btnPending ? "true" : null,
-      "data-transition": tr && tr !== "none" ? tr : null,
-      "data-degraded": node.degraded?.type ?? null,
-      "data-degraded-reason": node.degraded?.reason ?? null,
-    })
-    if (live === "polite" || live === "assertive") { setAttr(el, "aria-live", live); m.liveSet = true }
-    else if (m.liveSet || live === "off") { setAttr(el, "aria-live", null); m.liveSet = false }
+    const el = m.inst.element, p = node.props
+    const hidden = p.hidden === true
+    const busy = p.busy === true || btnPending
+    const rawTr = str(p.transition), tr = rawTr && rawTr !== "none" ? rawTr : ""
+    const degType = node.degraded?.type ?? "", degReason = node.degraded?.reason ?? ""
+    const rawLive = str(p.live), live = rawLive === "polite" || rawLive === "assertive" ? rawLive : ""
+    if (m.commonEl !== el) {
+      m.commonEl = el
+      el.setAttribute("data-surface-id", surfaceId)
+      el.setAttribute("data-node-id", node.id)
+      el.setAttribute("data-node-type", node.type)
+      if (hidden || el.hidden) setBool(el, "hidden", hidden)
+      if (busy) el.setAttribute("aria-busy", "true")
+      if (tr) el.setAttribute("data-transition", tr)
+      if (degType) el.setAttribute("data-degraded", degType)
+      if (degReason) el.setAttribute("data-degraded-reason", degReason)
+      if (live) { el.setAttribute("aria-live", live); m.liveSet = true }
+      else if (rawLive === "off") { setAttr(el, "aria-live", null); m.liveSet = false }
+      else m.liveSet = false
+      m.cHidden = hidden; m.cType = node.type; m.cBusy = busy; m.cTr = tr; m.cDegType = degType; m.cDegReason = degReason; m.cLive = live
+      return
+    }
+    if (hidden !== m.cHidden) { setBool(el, "hidden", hidden); m.cHidden = hidden }
+    if (node.type !== m.cType) { el.setAttribute("data-node-type", node.type); m.cType = node.type }
+    if (busy !== m.cBusy) { if (busy) el.setAttribute("aria-busy", "true"); else el.removeAttribute("aria-busy"); m.cBusy = busy }
+    if (tr !== m.cTr) { if (tr) el.setAttribute("data-transition", tr); else el.removeAttribute("data-transition"); m.cTr = tr }
+    if (degType !== m.cDegType) { if (degType) el.setAttribute("data-degraded", degType); else el.removeAttribute("data-degraded"); m.cDegType = degType }
+    if (degReason !== m.cDegReason) { if (degReason) el.setAttribute("data-degraded-reason", degReason); else el.removeAttribute("data-degraded-reason"); m.cDegReason = degReason }
+    if (live !== m.cLive) {
+      if (live) { el.setAttribute("aria-live", live); m.liveSet = true }
+      else { el.removeAttribute("aria-live"); m.liveSet = false }
+      m.cLive = live
+    } else if (!live && (m.liveSet || rawLive === "off")) { setAttr(el, "aria-live", null); m.liveSet = false }
   }
 
   function makeFallback(node: ViewNode, withSlot = false): DomInstance {
@@ -972,7 +1010,36 @@ export function mountSurface(
         return { element: wrap, update }
       }
 
-      default: return null
+      default: {
+        const made = renderPrimitive(node, {
+          document: doc,
+          view,
+          id,
+          setInput,
+          act: () => actNode(node.id, view),
+          listen,
+          described: (container) => {
+            const d = makeDescribed(container, id, node.id, view)
+            return { ...d, sync: (control, n) => d.sync(control, n, false) }
+          },
+          refresh: (other) => {
+            const n = view.getNode(other)
+            if (n) drawnFrom(view, other)?.update(n)
+          },
+          allowSandbox: options.allowSandbox === true,
+        })
+        return (
+          made && {
+            element: made.element,
+            slot: made.slot,
+            update: (n) => updatePrimitive(made, n),
+            syncRow: () => syncPrimitive(made),
+            reveal: () => revealPrimitive(made),
+            press: () => pressPrimitive(made),
+            dispose: () => disposePrimitive(made),
+          }
+        )
+      }
     }
   }
 
@@ -1161,12 +1228,25 @@ export function mountSurface(
     let active: HTMLElement | null = null, activeOwnerId: string | null = null, preNext: HTMLElement | null = null
     const curActive = getActive(root, doc)
     if (curActive && curActive !== root && root.contains(curActive)) {
-      const touched = new Set<string>([...change.removed, ...change.updated, ...change.placed])
       let fromEl = curActive, hit = false
+      const ancestors: string[] = []
       for (let cur: Element | null = curActive; cur && cur !== root; cur = cur.parentNode as Element | null) {
         if (cur.getAttribute?.("data-part") === "conflict") fromEl = cur as HTMLElement
         const nid = cur.getAttribute?.("data-node-id")
-        if (nid) { if (!activeOwnerId) activeOwnerId = nid; if (touched.has(nid) || !view.getNode(nid)) { hit = true; break } }
+        if (nid) {
+          if (!activeOwnerId) activeOwnerId = nid
+          if (!view.getNode(nid)) { hit = true; break }
+          ancestors.push(nid)
+        }
+      }
+      if (!hit && ancestors.length > 0) {
+        const hasAny = (list: readonly string[]): boolean => {
+          if (list.length === 0) return false
+          if (ancestors.length === 1) return list.includes(ancestors[0])
+          for (let i = 0; i < ancestors.length; i++) if (list.includes(ancestors[i])) return true
+          return false
+        }
+        hit = hasAny(change.removed) || hasAny(change.updated) || hasAny(change.placed)
       }
       if (hit) { active = curActive; preNext = findNextFocusable(root, fromEl, view) }
     }

@@ -16,7 +16,7 @@ Compare keyed DOM updates, full redraws, framework components and plain text for
 
 ## When to use Open GenUI Protocol
 
-Choose Open GenUI Protocol when a stream sends small edits to a form and each revision must succeed or fail as a unit. The DOM renderer for nested surfaces has 13 components, from fields and buttons to tables and charts. The flat renderer has headings, text, fields and buttons.
+Choose Open GenUI Protocol when a stream sends small edits to a form or interactive answer and each revision must succeed or fail as a unit. The DOM renderer for nested surfaces has 25 components, from fields and buttons to tables, charts, diagrams, sliders, tabs and metrics. The flat renderer has headings, text, fields and buttons.
 
 ## When to choose another approach
 
@@ -56,9 +56,9 @@ Yes. The renderText function produces a plain-text view from a surface state. Us
 
 The MIT-licensed package has no runtime dependencies. React is an optional peer for the React adapter only. Use Node.js 22 or newer to build and test it. The DOM renderers need a DOM.
 
-### How do I install Open GenUI Protocol v0.3.0?
+### How do I install Open GenUI Protocol v0.4.0?
 
-Open GenUI Protocol is not published on the npm registry. Install v0.3.0 directly from its pinned GitHub tarball URL with npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/163b6ede6b1846b60569ec67088f7bcc6c41b313. It requires Node.js 22+ for tooling and ships ES2022 modules with zero runtime dependencies.
+Open GenUI Protocol is not published on the npm registry. Install v0.4.0 directly from its pinned GitHub tarball URL with npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/163b6ede6b1846b60569ec67088f7bcc6c41b313. It requires Node.js 22+ for tooling and ships ES2022 modules with zero runtime dependencies.
 
 ### Which browsers, frameworks, and protocol versions are compatible?
 

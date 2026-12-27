@@ -1,6 +1,6 @@
 # Set up Open GenUI Protocol
 
-Run the checkout example from source (`v0.3.0`). It uses synthetic events and does not need a model, API key, account or live order.
+Run the checkout example from source (`v0.4.0`). It uses synthetic events and does not need a model, API key, account or live order.
 
 ## 1. Check prerequisites
 
@@ -8,7 +8,7 @@ Use Git, npm and Node.js 22 or newer (22, 24 and 26 in CI). Check `git --version
 
 ## 2. Install as a dependency or build from source
 
-Install `@phil8-li/open-genui-protocol@0.3.0` from its pinned GitHub tarball (not published to the npm registry):
+Install `@phil8-li/open-genui-protocol@0.4.0` from its pinned GitHub tarball (not published to the npm registry):
 
 ```sh
 npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/163b6ede6b1846b60569ec67088f7bcc6c41b313

@@ -34,6 +34,7 @@ type SurfaceStore = {
   nodeListeners: Map<string, Set<Listener>>
   childListeners: Map<string, Set<Listener>>
   prevChildren: Map<string, readonly string[]>
+  parentOf: Map<string, string>
   total: number
   unsubscribe: (() => void) | null
 }
@@ -58,12 +59,36 @@ function getStore(session: SurfaceSession, surfaceId: string): SurfaceStore {
       nodeListeners: new Map(),
       childListeners: new Map(),
       prevChildren: new Map(),
+      parentOf: new Map(),
       total: 0,
       unsubscribe: null,
     }
     bySurface.set(surfaceId, store)
   }
   return store
+}
+
+function trackChildren(store: SurfaceStore, pid: string, kids: readonly string[]): void {
+  store.prevChildren.set(pid, kids)
+  for (let i = 0; i < kids.length; i++) store.parentOf.set(kids[i], pid)
+}
+
+function untrackChildren(store: SurfaceStore, pid: string): void {
+  const prev = store.prevChildren.get(pid)
+  if (!prev) return
+  for (let i = 0; i < prev.length; i++) {
+    if (store.parentOf.get(prev[i]) === pid) store.parentOf.delete(prev[i])
+  }
+}
+
+function emitAllChildren(store: SurfaceStore, view: SurfaceView | undefined): void {
+  store.parentOf.clear()
+  for (const [pid, set] of [...store.childListeners.entries()]) {
+    const prev = store.prevChildren.get(pid)
+    const next = view?.getChildIds(pid) ?? EMPTY_IDS
+    trackChildren(store, pid, next)
+    if (prev !== next) emitSet(set)
+  }
 }
 
 function ensureSubscribed(session: SurfaceSession, surfaceId: string, store: SurfaceStore): void {
@@ -75,13 +100,7 @@ function ensureSubscribed(session: SurfaceSession, surfaceId: string, store: Sur
     if (change.cause === "opened" || change.cause === "closed") {
       emitSet(store.infoListeners)
       for (const set of [...store.nodeListeners.values()]) emitSet(set)
-      for (const [pid, set] of [...store.childListeners.entries()]) {
-        const next = view?.getChildIds(pid) ?? EMPTY_IDS
-        if (store.prevChildren.get(pid) !== next) {
-          store.prevChildren.set(pid, next)
-          emitSet(set)
-        }
-      }
+      emitAllChildren(store, view)
       return
     }
 
@@ -109,14 +128,38 @@ function ensureSubscribed(session: SurfaceSession, surfaceId: string, store: Sur
       }
     }
 
-    if (change.placed.length > 0 || change.removed.length > 0 || change.cause === "snapshot") {
-      for (const [pid, set] of [...store.childListeners.entries()]) {
+    if (store.childListeners.size === 0) return
+    if (change.cause === "snapshot") {
+      emitAllChildren(store, view)
+    } else if (change.placed.length > 0 || change.removed.length > 0) {
+      const dirty = new Set<string>()
+      for (let i = 0; i < change.placed.length; i++) {
+        const id = change.placed[i]
+        if (store.childListeners.has(id)) dirty.add(id)
+        const oldPid = store.parentOf.get(id)
+        if (oldPid && store.childListeners.has(oldPid)) dirty.add(oldPid)
+        const nextPid = view?.getParentId(id)
+        if (nextPid && store.childListeners.has(nextPid)) dirty.add(nextPid)
+      }
+      for (let i = 0; i < change.removed.length; i++) {
+        const id = change.removed[i]
+        if (store.childListeners.has(id)) dirty.add(id)
+        const oldPid = store.parentOf.get(id)
+        if (oldPid && store.childListeners.has(oldPid)) dirty.add(oldPid)
+      }
+      if (dirty.size === 0) return
+      const changed: Set<Listener>[] = []
+      for (const pid of dirty) untrackChildren(store, pid)
+      for (const pid of dirty) {
+        const prev = store.prevChildren.get(pid)
         const next = view?.getChildIds(pid) ?? EMPTY_IDS
-        if (store.prevChildren.get(pid) !== next) {
-          store.prevChildren.set(pid, next)
-          emitSet(set)
+        trackChildren(store, pid, next)
+        if (prev !== next) {
+          const set = store.childListeners.get(pid)
+          if (set) changed.push(set)
         }
       }
+      for (let i = 0; i < changed.length; i++) emitSet(changed[i])
     }
   })
 }
@@ -196,13 +239,14 @@ export function useSurfaceChildren(
     (onChange: Listener) => {
       const store = getStore(session, surfaceId)
       if (!store.prevChildren.has(nodeId)) {
-        store.prevChildren.set(nodeId, session.surface(surfaceId)?.getChildIds(nodeId) ?? EMPTY_IDS)
+        trackChildren(store, nodeId, session.surface(surfaceId)?.getChildIds(nodeId) ?? EMPTY_IDS)
       }
       addToMap(store.childListeners, nodeId, onChange)
       store.total += 1
       ensureSubscribed(session, surfaceId, store)
       return () => {
         if (removeFromMap(store.childListeners, nodeId, onChange)) {
+          untrackChildren(store, nodeId)
           store.prevChildren.delete(nodeId)
         }
         store.total -= 1
