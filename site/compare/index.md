@@ -58,7 +58,7 @@ The MIT-licensed package has no runtime dependencies. React is an optional peer 
 
 ### How do I install Open GenUI Protocol v0.4.0?
 
-Open GenUI Protocol is not published on the npm registry. Install v0.4.0 directly from its pinned GitHub tarball URL with npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/163b6ede6b1846b60569ec67088f7bcc6c41b313. It requires Node.js 22+ for tooling and ships ES2022 modules with zero runtime dependencies.
+Open GenUI Protocol is not published on the npm registry. Install v0.4.0 directly from its pinned GitHub tarball URL with npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/2f11b02368ab244474cd1826bd587dfcc13309a2. It requires Node.js 22+ for tooling and ships ES2022 modules with zero runtime dependencies.
 
 ### Which browsers, frameworks, and protocol versions are compatible?
 
