@@ -115,8 +115,9 @@ For a second example, open the [standalone replay](${url}replay.html).
 For nested interfaces with tables, charts, user values and actions:
 
 - \`${pkg.name}/surface\`: the headless session. It puts events in order, keeps what the user typed, gives each action an id and a result, and saves a checkpoint.
-- \`${pkg.name}/dom\` and \`${pkg.name}/react\`: draw a session with 13 built-in DOM components, or with your React components.
-- \`${pkg.name}/inspect\`: record, redact and replay a stream. Try the [inspector](${url}inspector.html).
+- \`${pkg.name}/compile\`: the streaming compiler from Markdown, declarative tags, and safe reactive state to protocol 2 events.
+- \`${pkg.name}/dom\`, \`${pkg.name}/theme\`, and \`${pkg.name}/react\`: draw a session with 25 built-in DOM components (plus an optional zero-specificity stylesheet), or with your React components.
+- \`${pkg.name}/inspect\`: record, redact, replay, and describe a stream. Try the [inspector](${url}inspector.html).
 
 For flat surfaces, as in the studio on this site:
 

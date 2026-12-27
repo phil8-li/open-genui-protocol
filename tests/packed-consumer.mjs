@@ -14,7 +14,7 @@ function flag(name, fallback = null) {
 }
 
 const rootDir = resolve(new URL("..", import.meta.url).pathname.replaceAll("%20", " "))
-const entriesFlag = flag("entries", "surface,dom,react,inspect")
+const entriesFlag = flag("entries", "surface,compile,dom,theme,react,inspect")
 const extraEntries = entriesFlag.split(",").map((s) => s.trim()).filter(Boolean)
 
 const baseTmp = flag("tmp", tmpdir())
@@ -76,6 +76,14 @@ try {
     run(process.execPath, [tscNoReact], noReactDir)
     run(process.execPath, ["consumer-session.mjs"], noReactDir)
     console.log("consumer-session.mts: typecheck + run passed without React")
+  }
+
+  if (["surface", "compile", "theme", "inspect"].every((entry) => extraEntries.includes(entry))) {
+    cpSync(join(rootDir, "fixtures/consumer-v04.mts"), join(noReactDir, "consumer-v04.mts"))
+    writeFileSync(join(noReactDir, "tsconfig.json"), readFileSync(join(noReactDir, "tsconfig.json"), "utf8").replace('"consumer-session.mts"', '"consumer-v04.mts"'))
+    run(process.execPath, [tscNoReact], noReactDir)
+    run(process.execPath, ["consumer-v04.mjs"], noReactDir)
+    console.log("consumer-v04.mts: typecheck + run passed without React")
   }
 
   // Import every non-React entry without React

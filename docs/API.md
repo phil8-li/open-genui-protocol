@@ -7,8 +7,9 @@ Every public name of every entry point. The declaration files in `dist/` have th
 | [`./surface`](#surface) | `createSurfaceSession`, `readProtocolEvent`, `toFlatState`, `coreCatalog`, `commonProps`, `DEFAULT_LIMITS` |
 | [`./compile`](#compile) | `createStreamCompiler`, `compileStream`, `compileDocument`, `parseExpr`, `parseTemplate`, `evaluateExpr`, `COMPILE_LIMITS`, `EXPR_LIMITS` |
 | [`./dom`](#dom) | `mountSurface` |
+| [`./theme`](#theme) | `themeTokens`, `GENUI_THEME_TOKENS`, `GENUI_THEME_CSS`, `createThemeCss`, `getSandboxThemeCss`, `installGenUITheme` |
 | [`./react`](#react) | `Surface`, `useSurface`, `useSurfaceNode`, `useSurfaceChildren` |
-| [`./inspect`](#inspect) | `createRecorder`, `createInspector`, `replayInto`, `redactEvent`, `outline` |
+| [`./inspect`](#inspect) | `createRecorder`, `createInspector`, `replayInto`, `redactEvent`, `outline`, `describeSurface`, `createNativeAdapter` |
 | [`.`](#main-entry) | `apply`, `replay`, `replaySurfaces`, `render`, `renderKeyed`, `disposeKeyed`, `renderText`, `readFields`, `announce`, `createDraftScope`, `createHistoryBuffer`, `createSelector`, `createSurfaceObserver`, `classifyResyncReason`, `SurfaceError`, limits; also everything of `./events`, and `createTreeSession` |
 | [`./events`](#events) | `parseSurfaceEvent`, `parseSurfaceEventResult`, `encodeSurfaceEventBatch`, `decodeSurfaceEventBatch`, `isSurfaceEventType`, `isNodeId`, `isJsonValue`, `isTransition`, limits |
 | [`./tree`](#tree) | `createTreeSession`, `patchTree`, `nodeMap`, limits |
@@ -198,12 +199,28 @@ With `PipeOptions` `{ schedule: (run) => requestAnimationFrame(run) }`, chunks o
 
 | `MountOptions` | Meaning |
 | --- | --- |
-| `components` | Your `DomComponent` functions by component name. They add to the 13 built-in ones or replace them. |
+| `components` | Your `DomComponent` functions by component name. They add to the 25 built-in ones or replace them. |
 | `resolveAsset(asset)` | Returns the URL to load for an `AssetRef`, or `null`. Without it nothing is requested. |
+| `allowSandbox` | Lets a `sandbox` node draw its HTML in an isolated `<iframe sandbox="" inert>` without scripts. Default: `false`. |
 | `onError(error, nodeId)` | An exception of a custom component or of `resolveAsset`. |
 
 A `MountedSurface` has `surfaceId`, `element(nodeId)`, `stats()` with `MountStats` (`nodes`, `created`, `updated`, `moved`, `removed`, `listeners`), and `dispose()`.
 A `DomComponent` gets a `DomContext` and returns a `DomInstance`.
+
+## `./theme`
+
+Optional zero-specificity (`:where(...)`) stylesheet and semantic token set for all 25 built-in DOM components across light and dark modes. Importing `./dom` never loads styles unless the host opts in here.
+
+| Name | Meaning |
+| --- | --- |
+| `themeTokens` | Semantic CSS custom properties (`ThemeTokenSet`: `light`, `dark`, `shared`, each a `ThemeTokens` map of `--genui-*` names). |
+| `GENUI_THEME_TOKENS` | Alias of `themeTokens`. |
+| `GENUI_THEME_CSS` | Complete generated stylesheet covering all 25 components, light/dark media and attribute cascade, focus rings, disabled/error/pending/empty states, and reduced motion. |
+| `createThemeCss(overrides?)` | Generates theme CSS with sanitized `ThemeOverrides` (`light`, `dark`, `shared`). Unsafe CSS values are ignored. |
+| `getSandboxThemeCss(overrides?)` | Generates the closed-list `:root` token stylesheet injected into an isolated `sandbox` iframe. |
+| `installGenUITheme(target?, options?)` | Installs one reference-counted `<style data-genui-theme="true">` into `document` or a `ShadowRoot` (with optional `{ nonce }`). Returns an idempotent uninstall function. |
+
+Types: `ThemeTokens`, `ThemeTokenSet`, `ThemeOverrides`.
 
 ## `./react`
 
@@ -228,6 +245,10 @@ It imports only types, so it adds no session code. [DEBUGGING.md](DEBUGGING.md) 
 | `createInspector({ limit? })` | `onTrace`, `entries(filter?)`, `counts()`, `explain(entry)`, `clear()` |
 | `redactEvent(event)` | One event with its content replaced. It has no limit of depth. A cycle, which is not JSON, throws `RangeError` at once. More than 1.5 million objects and lists throw it too. |
 | `outline(view)` | A surface as text, one line for each node |
+| `describeSurface(view)` | Plain-JSON tree of `NativeNode` descriptors (`role`, `label`, `value`, `hint`, `traits`, `range`, `children`) for native hosts (guidance only; secret values are never included). |
+| `createNativeAdapter(session, surfaceId, emit)` | Subscribes to a `SurfaceSession` and emits `NativeInstruction` values (`reset`, `upsert`, `remove`, `close`) with `NativeViewDescriptor` payloads. Returns a `NativeAdapter` with `dispose()`. |
+
+Types: `Recording`, `NativeNode`, `NativeTrait`, `NativeRange`, `NativeViewDescriptor`, `NativeInstruction`, `NativeAdapter`.
 
 ## Main entry
 

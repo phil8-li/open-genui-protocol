@@ -155,3 +155,13 @@ export function outline(view: SurfaceView): string {
   }
   return lines.join("\n")
 }
+
+export { describeSurface, createNativeAdapter } from "./native-adapter.ts"
+export type {
+  NativeAdapter,
+  NativeInstruction,
+  NativeNode,
+  NativeRange,
+  NativeTrait,
+  NativeViewDescriptor,
+} from "./native-adapter.ts"

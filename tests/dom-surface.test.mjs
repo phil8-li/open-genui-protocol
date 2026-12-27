@@ -5,6 +5,7 @@ import test from "node:test"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { coreCatalog } from "../dist/catalog.js"
+import { createStreamCompiler } from "../dist/compile.js"
 import { mountSurface } from "../dist/dom.js"
 import { Surface } from "../dist/react.js"
 import { createSurfaceSession } from "../dist/surface.js"
@@ -1035,4 +1036,129 @@ test("every control with an action shows its answer in a status element that is 
   input.dispatchEvent("change")
   assert.deepEqual([session.surface("s").getNode("c").input.value, findDeep(root, (e) => e.getAttribute("role") === "status")], [true, null])
   mounted.dispose()
+})
+
+test("all 12 new primitives render, update in place, preserve user state (RT-16), and gate sandbox via ./dom", () => {
+  const { root } = enhanceSyntheticDom()
+  const session = createSurfaceSession({ onAction() {} })
+  const compiler = createStreamCompiler({ surfaceId: "v04" })
+  compiler.pipe(session)
+  const mounted = mountSurface(root, session, "v04")
+
+  compiler.write(`<state count={3} tab="a" />
+<card id="card1" title="Overview" tone="positive">
+  <row>
+    <metric id="met1" label="Total" value={count * 2} unit="USD" delta="+2" tone="positive" />
+    <badge id="bdg1" text="Live" tone="info" />
+  </row>
+  <slider id="sld1" label="Count" bind="count" min={1} max={10} step={1} unit="items" />
+  <stepper id="stp1" label="Step count" bind="count" min={1} max={10} step={1} />
+  <tabs id="tabs1" label="Views" bind="tab">
+    <tab id="tabA" label="First" value="a"><text id="tA">Panel A</text></tab>
+    <tab id="tabB" label="Second" value="b"><text id="tB">Panel B</text></tab>
+  </tabs>
+  <diff id="dif1" label="Draft" before="old copy" after="new copy" kind="words" />
+  <timeline id="tml1" label="Steps" items={[{ label: "Build", detail: "OK", time: "10:00", status: "done" }, { label: "Ship", status: "waiting" }]} />
+  <markdown id="md1">Hello **world** and [safe](https://example.com) and [bad](javascript:alert(1)).</markdown>
+  <diagram id="dgm1" label="Bars" kind="bar" values={{ alpha: count, beta: 5 }} width={320} height={180} />
+  <sandbox id="sbx1" label="Preview" html="<p>Isolated</p>" height={160} />
+</card>`)
+
+  for (const id of ["card1", "met1", "bdg1", "sld1", "stp1", "tabs1", "tabA", "tabB", "dif1", "tml1", "md1", "dgm1", "sbx1"]) {
+    assert.ok(mounted.element(id), `Expected mounted element for ${id}`)
+    assert.equal(mounted.element(id).getAttribute("data-fallback"), null, `${id} should not render as fallback`)
+  }
+  const metricVal = () => findDeep(mounted.element("met1"), (e) => e.getAttribute?.("data-part") === "value").textContent
+  assert.ok(metricVal().includes("6"), "metric shows derived count * 2")
+  assert.equal(findDeep(mounted.element("sbx1"), (e) => e.tagName === "IFRAME"), null, "sandbox disabled by default")
+  assert.equal(findDeep(mounted.element("md1"), (e) => e.tagName === "A" && e.getAttribute?.("href") === "javascript:alert(1)"), null)
+
+  // Move slider while stream is open; verify same element identity and derived metric update
+  const sliderEl = mounted.element("sld1")
+  const rangeInput = findDeep(sliderEl, (e) => e.tagName === "INPUT" && e.getAttribute?.("type") === "range")
+  rangeInput.value = "7"
+  rangeInput.dispatchEvent("input")
+  assert.equal(session.getState("v04").count, 7)
+  assert.ok(metricVal().includes("14"))
+
+  // RT-16: late streamed chunk tries to re-declare default; user choice and element identity stay
+  compiler.write("\n<state count={1} />\n<text id=\"late\">More prose</text>")
+  compiler.end()
+  assert.equal(session.getState("v04").count, 7)
+  assert.equal(mounted.element("sld1"), sliderEl)
+  assert.equal(findDeep(mounted.element("sld1"), (e) => e.tagName === "INPUT" && e.getAttribute?.("type") === "range"), rangeInput)
+
+  // Switch tab via delegated tablist click
+  const tablist = findDeep(mounted.element("tabs1"), (e) => e.getAttribute?.("role") === "tablist")
+  const secondTabBtn = allDeep(tablist, (e) => e.getAttribute?.("role") === "tab")[1]
+  tablist.dispatchEvent("click", { target: secondTabBtn })
+  assert.equal(session.getState("v04").tab, "b")
+  assert.equal(findDeep(mounted.element("tabA"), (e) => e.getAttribute?.("role") === "tabpanel").hidden, true)
+  assert.equal(findDeep(mounted.element("tabB"), (e) => e.getAttribute?.("role") === "tabpanel").hidden, false)
+
+  mounted.dispose()
+
+  // Explicit allowSandbox opt-in renders isolated iframe with sandbox="" and CSP
+  const { root: root2 } = enhanceSyntheticDom()
+  const mounted2 = mountSurface(root2, session, "v04", { allowSandbox: true })
+  const iframe = findDeep(mounted2.element("sbx1"), (e) => e.tagName === "IFRAME")
+  assert.ok(iframe, "sandbox iframe rendered when allowSandbox: true")
+  assert.equal(iframe.getAttribute("sandbox"), "")
+  assert.ok((iframe.getAttribute("srcdoc") ?? "").includes("default-src 'none'"))
+  mounted2.dispose()
+  compiler.dispose()
+})
+
+test("React Surface SSR renders all 12 new primitives cleanly with host components and default fallback", () => {
+  const session = createSurfaceSession({ onAction() {} })
+  const compiler = createStreamCompiler({ surfaceId: "ssr" })
+  compiler.pipe(session)
+  compiler.write(`<state n={4} tab="one" />
+<card id="c" title="Card Title">
+  <metric id="m" label="Metric Label" value={n * 3} unit="kg" />
+  <badge id="b" text="Badge Text" tone="positive" />
+  <slider id="sl" label="Slider Label" bind="n" min={0} max={10} />
+  <stepper id="st" label="Stepper Label" bind="n" />
+  <tabs id="ts" label="Tabs Label" bind="tab">
+    <tab id="t1" label="Tab One" value="one"><text id="x1">Inside One</text></tab>
+  </tabs>
+  <diff id="df" label="Diff Label" before="a" after="b" />
+  <timeline id="tl" label="Timeline Label" items={[{ label: "Done step", status: "done" }]} />
+  <markdown id="md">Markdown body</markdown>
+  <diagram id="dg" label="Diagram Label" kind="bar" values={{ a: 1, b: 2 }} />
+  <sandbox id="sb" label="Sandbox Label" html="<p>Hi</p>" />
+</card>`)
+  compiler.end()
+
+  // Default fallback SSR (zero host components) renders safe readable text without crashing
+  const fallbackHtml = renderToStaticMarkup(createElement(Surface, { session, surfaceId: "ssr", components: {} }))
+  for (const label of ["Card Title", "Metric Label", "Badge Text", "Slider Label", "Stepper Label", "Tabs Label", "Tab One", "Inside One", "Diff Label", "Timeline Label", "Markdown body", "Diagram Label", "Sandbox Label"]) {
+    assert.ok(fallbackHtml.includes(label), `Missing fallback SSR text: ${label}`)
+  }
+  assert.ok(!fallbackHtml.includes("<iframe"), "fallback SSR never emits raw iframe")
+
+  // Host-supplied React components render all 12 new primitives cleanly in SSR
+  const hostComponents = {
+    card: ({ node, children }) => createElement("section", { "data-card": node.props.title }, children),
+    metric: ({ node }) => createElement("dl", null, createElement("dt", null, node.props.label), createElement("dd", null, `${node.props.value} ${node.props.unit}`)),
+    badge: ({ node }) => createElement("span", { "data-badge": node.props.tone }, node.props.text),
+    slider: ({ node }) => createElement("input", { type: "range", "aria-label": node.props.label, defaultValue: String(node.input?.value ?? 0) }),
+    stepper: ({ node }) => createElement("input", { type: "number", "aria-label": node.props.label, defaultValue: String(node.input?.value ?? 0) }),
+    tabs: ({ node, children }) => createElement("div", { "data-tabs": node.props.label }, children),
+    tab: ({ node, children }) => createElement("div", { "data-tab": node.props.label }, children),
+    diff: ({ node }) => createElement("div", { "data-diff": node.props.label }, `${node.props.before}->${node.props.after}`),
+    timeline: ({ node }) => createElement("ol", { "aria-label": node.props.label }, (node.props.items ?? []).map((it, i) => createElement("li", { key: i }, it.label))),
+    markdown: ({ node }) => createElement("div", { "data-md": "true" }, node.props.text),
+    diagram: ({ node }) => createElement("figure", { "data-diagram": node.props.kind }, node.props.label),
+    sandbox: ({ node }) => createElement("div", { "data-sandbox": node.props.label }, node.props.label),
+    text: ({ node }) => createElement("p", null, node.props.text),
+  }
+  const ssrHtml = renderToStaticMarkup(createElement(Surface, { session, surfaceId: "ssr", components: hostComponents }))
+  assert.ok(ssrHtml.includes("<dd>12 kg</dd>"))
+  assert.ok(ssrHtml.includes('data-badge="positive">Badge Text'))
+  assert.ok(ssrHtml.includes('type="range" aria-label="Slider Label" value="4"'))
+  assert.ok(ssrHtml.includes('data-diff="Diff Label">a-&gt;b'))
+  assert.ok(ssrHtml.includes('<li>Done step</li>'))
+  assert.ok(ssrHtml.includes('data-diagram="bar">Diagram Label'))
+  compiler.dispose()
 })

@@ -39,3 +39,5 @@ export declare function createInspector(options?: {
     clear(): void;
 };
 export declare function outline(view: SurfaceView): string;
+export { describeSurface, createNativeAdapter } from "./native-adapter.ts";
+export type { NativeAdapter, NativeInstruction, NativeNode, NativeRange, NativeTrait, NativeViewDescriptor, } from "./native-adapter.ts";

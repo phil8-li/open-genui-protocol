@@ -28,6 +28,8 @@ export type MountOptions = Readonly<{
     components?: Readonly<Record<string, DomComponent>>;
     /** Gives the URL to load. Without it nothing is requested and the asset shows its label. */
     resolveAsset?: (asset: AssetRef) => string | null;
+    /** Lets a sandbox draw its HTML in a frame without scripts. Default: off. */
+    allowSandbox?: boolean;
     onError?: (error: unknown, nodeId: string) => void;
 }>;
 export type MountStats = Readonly<{

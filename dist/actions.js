@@ -1,5 +1,6 @@
-import { isBinding, isInputRef } from "./live-tree.js";
-import { cut, isOutcomeStatus, isRecord, lookup, OUTCOMES, put } from "./protocol.js";
+import { follow, isContent } from "./components.js";
+import { isInputRef } from "./live-tree.js";
+import { cut, deepFreeze, isOutcomeStatus, isRecord, OUTCOMES, put } from "./protocol.js";
 export function intentOf(nodeId, action, emits) {
     const { name, args, key, repeat } = action ?? { name: nodeId };
     return { name: name, args: isRecord(args) ? args : {}, ...(typeof key === "string" ? { key } : {}),
@@ -101,15 +102,15 @@ export class Ledger {
             entry.controller?.abort();
     }
 }
-export function resolveArguments(args, data, read) {
+export function resolveArguments(args, scope, read) {
     const out = {};
     let missing;
     for (const key of Object.keys(args)) {
-        const raw = args[key], value = isInputRef(raw) ? read(raw.$input) : isBinding(raw) ? lookup(data, raw.$bind) : raw;
+        const raw = args[key], found = isInputRef(raw) ? read(raw.$input) : follow(raw, scope), value = isContent(found) ? raw : found;
         if (value === undefined)
             missing ??= key;
         else
             put(out, key, value);
     }
-    return { args: Object.freeze(out), missing };
+    return { args: deepFreeze(out), missing };
 }

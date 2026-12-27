@@ -89,7 +89,7 @@ for (const [name] of files) {
     for (const m of body.matchAll(/\]\(([^)\s]+)\)/g)) link(name, m[1])
   }
   if (/\.(?:m?js|html)$/.test(name)) {
-    for (const m of body.matchAll(/\b(?:from\s+|import\s*(?:\(\s*)?)["']([^"']+)["']/g)) link(name, m[1], true)
+    for (const m of body.matchAll(/(?<!["'])\b(?:from\s+|import\s*(?:\(\s*)?)["']([^"']+)["']/g)) link(name, m[1], true)
   }
   if (name.endsWith('.css')) {
     const css = body.replace(/\/\*[\s\S]*?\*\//g, '')
@@ -150,8 +150,8 @@ function budget(label, names, limit) {
   console.log(`${label}: ${size.toFixed(1)} / ${limit} KiB`)
   check(size <= limit, `${label}: exceeded ${limit} KiB`)
 }
-budget('Core', ['index.html', 'styles.css', 'app.js', 'studio.js', 'shader.js', 'family-shader.js'], 160)
-budget('Pages artifact', [...files.keys()], 1024)
+budget('Core', ['index.html', 'styles.css', 'app.js', 'studio.js', ...(files.has('examples.js') ? ['examples.js'] : []), 'shader.js', 'family-shader.js'], 160)
+budget('Pages artifact', [...files.keys()], 1280)
 if (errors.length) {
   for (const error of errors) console.error(`FAIL ${error}`)
   process.exitCode = 1

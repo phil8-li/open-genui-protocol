@@ -15,7 +15,7 @@ Version 0.2 closes the first list of requirements, except for the size targets a
 | --- | --- |
 | Merging of concurrent edits, undo scopes, change proposals | No case here needs more than a conflict on one value |
 | Templates that repeat a part of the tree | `table` with rows covers the cases that we have |
-| Regular expressions and formulas | A pattern of a producer can hang the page |
+| Regular expressions from a producer | A pattern of a producer can hang the page. Closed, step-bounded arithmetic expressions live in the opt-in `./compile` entry, never in `./surface` events. |
 | Expiry of a surface or an action, for example an approval that ends at noon | The clock of a device is not proof, so only the service can decide. It gets `action.revision` with each request and refuses an old one with `rejected`. The producer sets `disabled` or removes the button when the time is over. The host calls `close(id)` for a surface that nobody needs. |
 | Virtual scrolling | A custom component of the host can do it |
 | A compact frame for protocol 2 | `set` and `append` already remove most of the bytes |

@@ -1,14 +1,15 @@
-import type { Json, JsonObject, SurfaceLimits, SurfaceOp, ViewNode, WireNode } from "./surface-types.ts";
-/** What a node reads: pointers into the data, and the user's values that its action sends. */
+import type { Json, JsonObject, SurfaceLimits, SurfaceOp, ViewNode, WireNode, WireRoot } from "./surface-types.ts";
+/** What a node reads: pointers into the data, names of local values, and the user's values that its action sends. */
 type Links = {
-    paths: string[];
+    paths: (readonly string[])[];
+    names: string[];
     inputs: string[];
+    /** The only thing that the node reads is this property, and nothing else decides how the node looks. */
+    quick: string | undefined;
 };
-export type Entry = {
+export declare class Entry {
     readonly id: string;
     type: string;
-    /** Frozen. Without id, type and children. */
-    props: JsonObject;
     parent: Entry | null;
     kids: Entry[] | undefined;
     /** Last known position. Never renumbered: `position` corrects it when somebody asks. */
@@ -17,17 +18,51 @@ export type Entry = {
     snap: WireNode | undefined;
     /** The session's cached view of this node. */
     view: ViewNode | undefined;
+    /** In place of `view` after a change of the one value that the node reads: that value as it is shown now. The next reader makes the view. */
+    shown: Json | undefined;
     links: Links | undefined;
-    /** The transactions that created it, last changed its properties, and last listed it as placed. */
-    born: number;
+    /** The transactions that created it, last changed its properties, last listed it as placed and as updated, and last updated `shown`. */
+    readonly born: number;
     changed: number;
     placed: number;
-};
+    listed: number;
+    settled: number;
+    /** The node as it came, until somebody needs its properties. Most nodes of a long list are never read. */
+    private wire;
+    private made;
+    constructor(id: string, type: string, wire: WireNode | undefined, props: JsonObject | undefined, parent: Entry | null, at: number, born: number);
+    /** Without id, type and children. Private to the session until a view or a snapshot freezes it, so change only a copy. */
+    get props(): JsonObject;
+    set props(props: JsonObject);
+    /** The properties, and maybe id, type and children beside them. */
+    get source(): JsonObject;
+}
+/** One local value. Replaced and never changed. */
+export type Cell = Readonly<{
+    /** A producer, the host or the compiler named it. The user's value of a name that is gone waits here. */
+    declared: boolean;
+    initial: Json | undefined;
+    /** What everybody sees. */
+    value: Json | undefined;
+    /** The user chose it, so no event changes it. */
+    touched: boolean;
+    /** What the user typed for a number, for example "1.", and the control that wrote it. */
+    text?: string | undefined;
+    by?: string | undefined;
+}>;
+/** Calculated by the compiler. No event can write such a name. */
+export declare const isDerived: (name: string) => boolean;
 /** What the store must know about components. */
 export type StoreRules = {
     container(type: string): boolean;
     acts(type: string): boolean;
     accepts(type: string, prop: string, value: Json): boolean;
+    /** The component has a control that writes a local value. */
+    keyed(type: string): boolean;
+    /** Only the value of this one property can change how the node looks. */
+    quick(type: string, props: JsonObject, prop: string): boolean;
+    /** The value as it is shown, or undefined when the component cannot use it. */
+    fit(type: string, prop: string, value: Json | undefined): Json | undefined;
 };
 export type Commit = {
     placed: readonly string[];
@@ -46,6 +81,8 @@ export declare const isBinding: (value: unknown) => value is {
 export declare const isInputRef: (value: unknown) => value is {
     $input: string;
 };
+/** The name in `{ $state: name }`. It is a reference only while the name is declared. Otherwise the object is ordinary content. */
+export declare function stateRef(value: unknown): string | undefined;
 export declare class LiveTree {
     readonly root: Entry;
     data: Json | undefined;
@@ -57,6 +94,13 @@ export declare class LiveTree {
     private readonly bound;
     private readonly limits;
     private readonly rules;
+    /** Local values by name. Derived ones too. */
+    private cells;
+    private readonly named;
+    /** How many names producers and the host declared, and a number that changes with each local value that is not derived. */
+    private names;
+    stateVersion: number;
+    private stateBytes;
     private dataBytes;
     private stamp;
     private log;
@@ -64,6 +108,8 @@ export declare class LiveTree {
     private pool;
     private fresh;
     private paths;
+    /** Neighbouring inserts of one parent. They enter its child list with one splice, before any other operation looks at a list. */
+    private batch;
     private invalid;
     private longest;
     constructor(id: string, limits: SurfaceLimits, rules: StoreRules);
@@ -74,10 +120,17 @@ export declare class LiveTree {
     position(entry: Entry, kids?: Entry[]): number;
     childIds(entry: Entry): readonly string[];
     snapshot(entry?: Entry): WireNode;
+    /** The view of a node whose only read value changed since the last one. */
+    viewOf(entry: Entry): ViewNode;
+    cell(name: string): Cell | undefined;
+    /** The value behind `{ $state: name }`. */
+    local(name: string): Cell | undefined;
+    allCells(): Iterable<[string, Cell]>;
+    get hasState(): boolean;
     /** Applies every operation or none. Throws a Fault after it restored the state. */
     apply(patch: readonly SurfaceOp[], longest?: number): Commit;
     /** Takes a full snapshot. Nodes are matched by id, and what did not change stays the same object. */
-    reset(children: readonly WireNode[], data: Json | undefined, longest?: number): Commit;
+    reset({ children, data, state }: WireRoot, longest?: number): Commit;
     private run;
     private note;
     /** Puts lists, properties and data back. A later operation can have given the entry another parent, so each record names its list.
@@ -86,6 +139,9 @@ export declare class LiveTree {
     private adopt;
     private each;
     private step;
+    private insert;
+    /** Ends the run of inserts. */
+    private place;
     private container;
     private depth;
     private move;
@@ -100,9 +156,19 @@ export declare class LiveTree {
     private renew;
     private arrange;
     private write;
-    private place;
+    private put;
     private mark;
     private checkData;
+    /** A producer writes the default. The user's value stays. */
+    private declare;
+    private define;
+    private get maxState();
+    /** A new start declares every name again. Derived values belong to the run that ended. */
+    private redeclare;
+    /** Writes outside of an event: the user, the host or the compiler. `null` gives a name back to its default. The caller checked names and
+     * types. Returns the nodes that can look different, or undefined when the store is full and nothing changed. */
+    assign(values: ReadonlyMap<string, Pick<Cell, "value" | "touched" | "text" | "by"> | null>): Entry[] | undefined;
+    private restate;
     private attached;
     private link;
     private unlink;
@@ -116,6 +182,9 @@ export declare class LiveTree {
     private refresh;
     /** A whole child list was replaced: only nodes outside the longest run in the old order move. */
     private settle;
-    private rebind;
+    /** These nodes read a value that was `before` and is `after`. Lists those that can look different. `other`: more than the value changed. */
+    private touch;
+    /** The last transaction already gave this node its new look. */
+    isSettled(entry: Entry): boolean;
 }
 export {};

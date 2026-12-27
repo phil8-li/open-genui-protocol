@@ -1,6 +1,6 @@
 # Open GenUI Protocol
 
-Open GenUI Protocol (`v0.3.0`, active 0.x release) is an MIT-licensed TypeScript library by [Phil Li (Haoyang Li)](https://www.haoyangli.com) ([`@phil8-li`](https://github.com/phil8-li)) that turns a stream of JSON events into an interactive interface. A model, a tool or a server describes forms, tables, charts and buttons. Your application shows them, keeps what the user types while the stream goes on, and decides which actions run.
+Open GenUI Protocol (`v0.4.0`, active 0.x release) is an MIT-licensed TypeScript library by [Phil Li (Haoyang Li)](https://www.haoyangli.com) ([`@phil8-li`](https://github.com/phil8-li)) that turns a stream of JSON events or Markdown + declarative tags into an interactive interface. A model, a tool or a server describes forms, tables, charts, diagrams, metrics and controls. Your application shows them, keeps what the user types while the stream goes on, and decides which actions run.
 
 [Interactive demo](https://phil8-li.github.io/open-genui-protocol/) · [Setup guide](https://phil8-li.github.io/open-genui-protocol/setup.md) · [Compare approaches](https://phil8-li.github.io/open-genui-protocol/compare/) · [Agent index](https://phil8-li.github.io/open-genui-protocol/llms.txt)
 
@@ -15,8 +15,8 @@ Use it if an agent or a service changes an interface while a person works in it:
 | Checks each event and applies it whole, or not at all | Open a connection or reconnect |
 | Puts late, repeated and swapped events in order, and says when a snapshot is needed | Store anything. You save the checkpoint |
 | Keeps text, focus, selection and choices of the user while the interface changes | Authorize an action. Your service does |
-| Gives each action an id, a state, a result and a retry | Run code, HTML or expressions from a producer |
-| Shows unknown components as something known | Ship a stylesheet, a producer SDK or a native renderer |
+| Gives each action an id, a state, a result and a retry | Run arbitrary JS, `eval`, or scripts from a producer (`./compile` evaluates closed arithmetic; `sandbox` stays off unless `allowSandbox: true`) |
+| Shows unknown components as something known | Force a stylesheet (opt in via `./theme`), ship a producer SDK, or compile a native renderer |
 
 There is no runtime dependency. React is an optional peer, only for the `./react` entry.
 
@@ -93,8 +93,8 @@ Next: [connect your transport](docs/PROTOCOL.md), [style the elements or use Rea
 | Surface | One interface with an id. A session holds up to 64, and an error in one does not touch another. |
 | Event | One JSON message: started, updated, completed, failed, or the result of an action. |
 | Revision, epoch | The revision counts the updates of one run. The epoch names the run, so that a late copy of an old event cannot come back. |
-| Operation | One change in an update: `insert`, `replace`, `remove`, `move`, `set`, `append` or `data`. An update applies all of them or none. |
-| Catalog | The components that a producer may use. The core catalog has 13. You can pass your own. |
+| Operation | One change in an update: `insert`, `replace`, `remove`, `move`, `set`, `append`, `data` or `state`. An update applies all of them or none. |
+| Catalog | The components that a producer may use. The core catalog has 25. You can pass your own. |
 | User value | What the user typed or chose. The producer cannot replace it. A different proposal becomes a visible conflict. |
 | Action | A request that starts only when the user acts. Its id is the idempotency key for your service. |
 | Checkpoint | A surface, the user's values and the actions as plain JSON, for a reload. |
@@ -104,9 +104,11 @@ Next: [connect your transport](docs/PROTOCOL.md), [style the elements or use Rea
 | Entry point | Use it for |
 | --- | --- |
 | `@phil8-li/open-genui-protocol/surface` | The headless session for nested interfaces (protocol 2). Start here. |
-| `@phil8-li/open-genui-protocol/dom` | The DOM renderer for a session |
+| `@phil8-li/open-genui-protocol/compile` | Streaming compiler from Markdown, tags, and reactive state to protocol 2 events |
+| `@phil8-li/open-genui-protocol/dom` | The DOM renderer for a session (25 built-in components) |
+| `@phil8-li/open-genui-protocol/theme` | Optional zero-specificity light/dark semantic stylesheet for `./dom` |
 | `@phil8-li/open-genui-protocol/react` | Hooks and a component for a session, with your own React components |
-| `@phil8-li/open-genui-protocol/inspect` | Recording, redaction, replay and trace reading |
+| `@phil8-li/open-genui-protocol/inspect` | Recording, redaction, replay, trace reading, and native descriptors |
 | `@phil8-li/open-genui-protocol` | Version 0.1.0: flat surfaces with 4 item types, replay and a keyed renderer (protocol 1) |
 | `@phil8-li/open-genui-protocol/events` | The strict protocol 1 parser and the compact frame |
 | `@phil8-li/open-genui-protocol/tree` | An immutable tree with atomic patches, for your own node types |
