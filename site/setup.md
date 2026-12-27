@@ -11,7 +11,7 @@ Use Git, npm and Node.js 22 or newer (22, 24 and 26 in CI). Check `git --version
 Install `@phil8-li/open-genui-protocol@0.4.0` from its pinned GitHub tarball (not published to the npm registry):
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/8cce51dbeb6ecfab42e6cfbc628ac1eef0bfd03e
+npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/c2f72307b191a0f5074d6c1cf6e7e73f2a848c05
 ```
 
 Or clone, install dev tools, type-check, and run the test suite from source:
