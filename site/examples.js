@@ -100,7 +100,7 @@ The revision narrows the claim to keyed node patches and specifies caret preserv
       prompt: 'Teach me to clap three against two.',
       chunk: 28,
       note: 'Step through six even pulses to see when left (2) and right (3) hands align.',
-      source: `<state pulse={1} rightHit={pulse == 1 || pulse == 3 || pulse == 5} leftHit={pulse == 1 || pulse == 4} cue={pulse == 1 ? "Both hands — Nice" : pulse == 3 ? "Right hand — cup" : pulse == 4 ? "Left hand — of" : pulse == 5 ? "Right hand — tea" : "Rest"} />
+      source: `<state beat={0} pulse={beat % 6 + 1} rightHit={pulse == 1 || pulse == 3 || pulse == 5} leftHit={pulse == 1 || pulse == 4} cue={pulse == 1 ? "Both hands — Nice" : pulse == 3 ? "Right hand — cup" : pulse == 4 ? "Left hand — of" : pulse == 5 ? "Right hand — tea" : "Rest"} />
 
 Count six even pulses per bar. Clap **right** on 1, 3, 5 and **left** on 1 and 4 — *"Nice — cup of tea"*.
 
@@ -112,9 +112,9 @@ Count six even pulses per bar. Clap **right** on 1, 3, 5 and **left** on 1 and 4
   </row>
   <metric label="Active pulse" value={pulse + " / 6"} delta={cue} />
   <row>
-    <stepper label="Pulse" bind="pulse" min={1} max={6} step={1} />
-    <button onPress={$inc("pulse", 1, { min: 1, max: 6 })} tone="primary">Next pulse</button>
-    <button onPress={$set("pulse", 1)}>Beat 1</button>
+    <button onPress={$inc("beat", 1)} tone="primary">Next pulse</button>
+    <button onPress={$inc("beat", 5)}>Previous pulse</button>
+    <button onPress={$set("beat", 0)}>Beat 1</button>
   </row>
 </card>`,
     },
@@ -151,7 +151,7 @@ Scaled by **\${fixed(bagels / 3, 2)}×** from a 3-bagel base at 58% hydration �
       prompt: 'When are we both awake?',
       chunk: 30,
       note: 'Scrub San Francisco PDT against London BST with live Awake/Asleep badges and a 24-hour overlap bar.',
-      source: `<state sfMin={540} lonMin={(sfMin + 480) % 1440} sfAwake={420 <= sfMin && sfMin <= 1350} lonAwake={420 <= lonMin && lonMin <= 1350} bothAwake={sfAwake && lonAwake} cursorX={10 + round(sfMin * 300 / 1440)} />
+      source: `<state sfHour={9} sfMin={sfHour * 60} lonMin={(sfMin + 480) % 1440} sfAwake={420 <= sfMin && sfMin <= 1350} lonAwake={420 <= lonMin && lonMin <= 1350} bothAwake={sfAwake && lonAwake} cursorX={10 + round(sfMin * 300 / 1440)} />
 
 San Francisco (PDT) and London (BST) overlap for **7.5 hours** between **07:00–14:30 PDT** (15:00–22:30 BST).
 
@@ -169,7 +169,7 @@ San Francisco (PDT) and London (BST) overlap for **7.5 hours** between **07:00�
     <rect x={cursorX - 3} y={15} w={6} h={50} tone="neutral" />
     <line x={cursorX} y={17} x2={cursorX} y2={63} tone={bothAwake ? "positive" : "warning"} />
   </diagram>
-  <slider label="SF minutes after midnight" bind="sfMin" min={0} max={1410} step={30} unit="min" />
+  <slider label="San Francisco, hours after midnight" bind="sfHour" min={0} max={23.5} step={0.5} unit="h" />
   <row>
     <metric label="San Francisco (PDT)" value={time(sfMin)} />
     <metric label="London (BST)" value={time(lonMin)} />

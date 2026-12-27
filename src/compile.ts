@@ -89,7 +89,7 @@ const NEEDS_LABEL = words("metric slider stepper field checkbox disclosure progr
 const SHAPES = words("circle line rect arc label")
 const NUMBERS = words("min max step level columns width height maxLength bytes x y x2 y2 r w h from to")
 const FLAGS = words("disabled required hidden busy scroll open checked selectable liveAction visible")
-const STRINGS = words("label text title unit delta detail description placeholder beforeLabel afterLabel before after summary error selected time")
+const STRINGS = words("label text title subtitle footer caption unit delta detail description placeholder beforeLabel afterLabel before after summary error selected time")
 /** Attributes of habit from HTML and React. The interface has no place for them. */
 const REFUSED = words("children type style class className ref dangerouslySetInnerHTML innerHTML srcdoc srcDoc")
 /** Marks inside prose. In a plain text only the content stays. */
@@ -104,6 +104,8 @@ const MAX_TYPE = 128
 const MAX_URI = 8192
 const MAX_DIAGNOSTICS = 100
 const MAX_RUNNING = 8
+/** On a server: characters of calculated values that go out again whatever the length of the source is. */
+const MAX_REWRITTEN = 65_536
 /** Steps for one round of calculations after a change. */
 const MAX_ROUND = 10_000
 /** Data without a name in it is calculated once, and its limit of parts is its limit of work. */
@@ -271,8 +273,9 @@ class Compiler {
   private readonly ghosts = new Map<string, number>()
   private sink: Sink | undefined
   private table: Table | undefined
-  /** White space that waits: at the end of a text it is dropped. */
+  /** White space that waits: at the end of a text it is dropped. `space` belongs to the present line, `above` to the lines before it. */
   private space = ""
+  private above = ""
   private heading = ""
   private counter = 0
   private nodes = 0
@@ -292,6 +295,9 @@ class Compiler {
   private completed = false
   private batch = 1
   private ops: SurfaceOp[] = []
+  /** Without a session: the properties whose calculated value changed after they went out, and the characters that writing them again took. */
+  private readonly stale = new Map<string, readonly [Draft, string]>()
+  private rewritten = 0
   private firstState: Record<string, Json> | undefined
   private longest = 0
 
@@ -615,7 +621,9 @@ class Compiler {
           this.mode = Mode.Block
         } else if (sink.block) this.mode = Mode.Block
         else if (sink.markdown) {
-          this.space = `${this.space.replace(/[ \t]+$/, "")}\n`
+          // Only the present line is read here. Reading the lines before it again would cost the square of the number of empty lines.
+          this.above += `${this.space.replace(/[ \t]+$/, "")}\n`
+          this.space = ""
           sink.start = true
         } else this.space = " "
         return true
@@ -627,7 +635,7 @@ class Compiler {
           continue
         }
         // One space between two words stays in the text. More than one, and one at the end, wait in `space`.
-        if (c === 32 && at === from && (sink.empty || this.space)) {
+        if (c === 32 && at === from && (sink.empty || this.space || this.above)) {
           if (!sink.empty) this.space += " "
           from = at + 1
           continue
@@ -1024,7 +1032,7 @@ class Compiler {
   private openBlock(block: Sink["block"], props: { type: string } & Record<string, unknown>): void {
     const frame = this.insert({ ...props, text: "" }, props.type, "text", this.here)
     this.mode = Mode.Text
-    this.space = ""
+    this.takeSpace()
     if (!frame) return
     if (block === "heading") this.heading = ""
     this.stack.pop() // the block ends by itself, not by a tag
@@ -1036,19 +1044,20 @@ class Compiler {
   }
   private closeText(): void {
     this.sink = undefined
-    this.space = ""
+    this.takeSpace()
+  }
+  /** The white space that waits, in the order of the text. After this nothing waits. */
+  private takeSpace(): string {
+    const waiting = this.above + this.space
+    this.above = this.space = ""
+    return waiting
   }
 
   /** Adds text to the open sink. White space at its start and at its end is left out. */
   private put(text: string, exact = false): void {
     const { sink } = this
     if (!text || !sink) return
-    let whole = text
-    if (exact) this.space = ""
-    else if (this.space) {
-      if (!sink.empty) whole = (sink.markdown ? this.space : " ") + text
-      this.space = ""
-    }
+    const space = this.takeSpace(), whole = exact || sink.empty || !space ? text : (sink.markdown ? space : " ") + text
     sink.empty = false
     this.append(sink.frame, sink.prop, whole, sink)
     // It becomes the label of what follows, also in a later event.
@@ -1096,11 +1105,8 @@ class Compiler {
       draft[sink.prop] = ref
       if (this.live) this.assign(sink.frame, sink.prop, ref)
     }
-    if (this.space) {
-      const { space } = this
-      this.space = ""
-      if (!sink.empty) this.append(sink.frame, sink.prop, sink.markdown ? space : " ", sink)
-    }
+    const space = this.takeSpace()
+    if (space && !sink.empty) this.append(sink.frame, sink.prop, sink.markdown ? space : " ", sink)
     sink.empty = false
     const program = sink.program!, value = this.textOf(read, program)
     program.parts!.push(read)
@@ -1134,7 +1140,11 @@ class Compiler {
     if (!isTag || (this.inText && isWord(this.prior) && !isKnown(tag) && !Object.hasOwn(INLINE, tag) && !this.stack.some((frame) => frame.tag === tag) && !(closing && this.waiting(tag)))) return void this.notTag()
     if (unclosed) this.tell("unclosed_tag", at, `The tag has no ">" before the next one. It was read as if it had one.`)
     this.carry = ""
-    if (Object.hasOwn(INLINE, tag) && !this.stack.some((frame) => frame.tag === tag)) return this.inline(INLINE[tag])
+    if (Object.hasOwn(INLINE, tag) && !this.stack.some((frame) => frame.tag === tag)) {
+      const rest = raw.slice(size, -1).replace(/\/$/, "").trim()
+      if (rest) this.tell("unknown_attribute", at + size, `<${tag}> takes no attributes, so "${rest.slice(0, 40)}" is left out. Write \\< for a "<" in prose.`)
+      return this.inline(INLINE[tag])
+    }
     if (closing) this.close(tag, at)
     else {
       const self = raw.charCodeAt(raw.length - 2) === SLASH
@@ -1146,7 +1156,10 @@ class Compiler {
     if (!this.sink || !this.inText) this.continueProse(false)
     const { sink } = this
     if (!sink) return
-    if (mark === "\n") this.space = sink.markdown ? "  \n" : " "
+    if (mark === "\n") {
+      this.takeSpace()
+      this.space = sink.markdown ? "  \n" : " "
+    }
     else if (sink.markdown && mark) this.put(mark)
     this.mode = Mode.Text
   }
@@ -1400,7 +1413,7 @@ class Compiler {
     } else if (type === "sandbox") this.raw("</sandbox>", 0)
     else if (isText || inner) {
       this.sink = this.sinkOf(frame, isText ? "text" : "label", type === "markdown", "")
-      this.space = ""
+      this.takeSpace()
       this.mode = Mode.Text
     } else this.resume()
   }
@@ -1661,7 +1674,7 @@ class Compiler {
   private calculate(program: Program, budget: { left: number }): boolean {
     let value: Json | undefined
     if (program.parts) value = program.parts.map((part) => typeof part === "string" ? part : this.textOf(part, program, budget)).join("")
-    else if (program.each && program.node[0] === "list") {
+    else if (program.each && program.node[0] === "list" && budget.left > 0) {
       const items: Json[] = []
       for (const node of program.node[1]) {
         const result = evaluateNode(node, this.scope, Math.min(MAX_ROUND, budget.left))
@@ -1707,15 +1720,19 @@ class Compiler {
         if (program.value === undefined) delete this.scope[program.state]
         else this.scope[program.state] = program.value
       }
-      if (!this.live) for (const [draft, prop] of program.targets) this.rewrite(draft, prop)
+      if (!this.live) for (const target of program.targets) this.stale.set(`${target[0].id} ${target[1]}`, target)
     }
     waiting.forEach(visit)
   }
-  private rewrite(draft: Draft, prop: string): void {
-    const value = this.settle(draft[prop], prop)
-    this.ops.push(value === undefined ? { op: "set", nodeId: draft.id, unset: [prop] } : { op: "set", nodeId: draft.id, props: { [prop]: value as Json } })
-    // More text has to come after this operation, and not into the insert before it.
-    for (const frame of this.sink ? [...this.stack, this.sink.frame] : this.stack) if (frame.draft === draft) frame.batch = 0
+  /** Writes each property that is out of date once, after everything else of this step. When that took much more than the source has, the rest waits for the end, so many late states cannot send one long text again and again. */
+  private rewrite(finish: boolean): void {
+    for (const [key, [draft, prop]] of this.stale) {
+      if (!finish && this.rewritten > MAX_REWRITTEN + 4 * this.consumed) return
+      this.stale.delete(key)
+      const value = this.settle(draft[prop], prop)
+      this.rewritten += typeof value === "string" ? value.length : JSON.stringify(value ?? null).length
+      this.ops.push(value === undefined ? { op: "set", nodeId: draft.id, unset: [prop] } : { op: "set", nodeId: draft.id, props: { [prop]: value as Json } })
+    }
   }
 
   // ---------------------------------------------------------------- the end of the text
@@ -1760,6 +1777,7 @@ class Compiler {
 
   /** Turns the operations that wait into events. */
   private take(finish: boolean): ProtocolEvent[] {
+    if (this.stale.size) this.rewrite(finish)
     const made: ProtocolEvent[] = [], { ops, firstState } = this
     if (!this.started && (ops.length || firstState || finish)) {
       made.push(this.event("surface.started", { revision: 0, root: { children: [], ...(firstState ? { state: firstState } : {}) } }))

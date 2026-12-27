@@ -666,6 +666,7 @@ test("markdown: marks inside each other, links, entities and backslashes", () =>
     "[1] and [Docs](https://a.example)": "[1] and <a https://a.example>Docs</a>",
     "[a [b]](https://a.example)": "<a https://a.example>a [b]</a>",
     "[w](https://a.example/F_(b)_c?x=1&amp;y=2 \"Title\")": "<a https://a.example/F_(b)_c?x=1&y=2>w</a>",
+    "a\\\\![Chart](https://a.example/x.png) b\\![c](https://a.example)": "a\\<a https://a.example/x.png>Chart</a> b!<a https://a.example>c</a>",
     "![Chart](https://a.example/x.png) and Hi! [x](https://a.example)": "<a https://a.example/x.png>Chart</a> and Hi! <a https://a.example>x</a>",
     "**[bad](javascript:alert(1))** [spaces](https://a b)": "<strong>bad</strong> spaces",
     "[in [side](https://b.example)](https://a.example)": "[in <a https://b.example>side</a>](https://a.example)",

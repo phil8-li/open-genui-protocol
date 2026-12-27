@@ -161,10 +161,12 @@ compare("S3", "1,000 appended chunks in process, a listener reads", { gate: 5, g
   (lib) => { const session = open(lib, [leaf("t", "")]); follow(session); return () => appendOwn.every((event) => ok(session.receive(event))) })
 const steps = simpleSteps(chunks), stepsOwn = steps.map(own)
 const stepsJson = steps.map((event) => JSON.stringify(event)), replaySteps = (events) => (lib) => { const session = open(lib, []); follow(session); return () => events.every((event) => ok(session.receive(event))) && session.surface("root").size === 240 }
+// These runs are short. 40 rounds sometimes end before the last optimized code is there, and then the median shows the warm-up.
+const many = { warmup: 40, rounds: 200 }
 const sameSteps = `The same ${steps.length} events of small operations as H1 makes, a listener reads`
-compare("S4", `${sameSteps}; 0.4.0 gets them in the form of ./compile`, { gate: 4.5, group: "secondary", note: "Same operations, other input: ./compile hands its events over without a copy or a check of their form. S4b and S4c have the same input on both sides." }, replaySteps(steps), replaySteps(stepsOwn))
-compare("S4b", `${sameSteps}; host objects on both sides`, { gate: 1.4, group: "floor" }, replaySteps(steps))
-compare("S4c", `${sameSteps}; JSON text on both sides`, { gate: 1.2, group: "floor" }, replaySteps(stepsJson))
+compare("S4", `${sameSteps}; 0.4.0 gets them in the form of ./compile`, { ...many, gate: 4.5, group: "secondary", note: "Same operations, other input: ./compile hands its events over without a copy or a check of their form. S4b and S4c have the same input on both sides." }, replaySteps(steps), replaySteps(stepsOwn))
+compare("S4b", `${sameSteps}; host objects on both sides`, { ...many, gate: 1.4, group: "floor" }, replaySteps(steps))
+compare("S4c", `${sameSteps}; JSON text on both sides`, { ...many, gate: 1.2, group: "floor" }, replaySteps(stepsJson))
 compare("S5", "One data write, 1,000 readers, a listener reads each view", { gate: 4, group: "secondary", warmup: 100, rounds: 200 }, fan((session) => { readOnce(session); follow(session) }))
 
 console.log("\nPaths with a floor below 10x")

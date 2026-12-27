@@ -443,8 +443,10 @@ function appendInlineMarkdown(doc: Document, parent: HTMLElement, line: string, 
         else if (end > middle + 2) {
           const label = line.slice(i + 1, middle), raw = line.slice(middle + 2, end)
           const address = /^\s*(\S+)(?:\s+(?:"[^"]*"|'[^']*'))?\s*$/.exec(raw)?.[1] ?? raw, href = sanitizeMarkdownHref(address.replaceAll("&amp;", "&"))
-          // The renderer loads no picture by itself, so an image is a link to it.
-          if (line[i - 1] === "!" && line[i - 2] !== "\\") buf = buf.slice(0, -1)
+          // The renderer loads no picture by itself, so an image is a link to it. Two backslashes before the "!" are one character of the text.
+          let slash = i - 2
+          while (line[slash] === "\\") slash--
+          if (line[i - 1] === "!" && (i - slash) % 2 === 0) buf = buf.slice(0, -1)
           add({ text: "", draw(into) {
             if (!href) return appendInlineMarkdown(doc, into, label, true)
             const a = into.appendChild(doc.createElement("a"))

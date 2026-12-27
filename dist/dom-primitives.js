@@ -402,7 +402,10 @@ function appendInlineMarkdown(doc, parent, line, inLink = false) {
                 else if (end > middle + 2) {
                     const label = line.slice(i + 1, middle), raw = line.slice(middle + 2, end);
                     const address = /^\s*(\S+)(?:\s+(?:"[^"]*"|'[^']*'))?\s*$/.exec(raw)?.[1] ?? raw, href = sanitizeMarkdownHref(address.replaceAll("&amp;", "&"));
-                    if (line[i - 1] === "!" && line[i - 2] !== "\\")
+                    let slash = i - 2;
+                    while (line[slash] === "\\")
+                        slash--;
+                    if (line[i - 1] === "!" && (i - slash) % 2 === 0)
                         buf = buf.slice(0, -1);
                     add({ text: "", draw(into) {
                             if (!href)

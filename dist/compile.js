@@ -14,7 +14,7 @@ const NEEDS_LABEL = words("metric slider stepper field checkbox disclosure progr
 const SHAPES = words("circle line rect arc label");
 const NUMBERS = words("min max step level columns width height maxLength bytes x y x2 y2 r w h from to");
 const FLAGS = words("disabled required hidden busy scroll open checked selectable liveAction visible");
-const STRINGS = words("label text title unit delta detail description placeholder beforeLabel afterLabel before after summary error selected time");
+const STRINGS = words("label text title subtitle footer caption unit delta detail description placeholder beforeLabel afterLabel before after summary error selected time");
 const REFUSED = words("children type style class className ref dangerouslySetInnerHTML innerHTML srcdoc srcDoc");
 const INLINE = { b: "**", strong: "**", i: "*", em: "*", code: "`", br: "\n", span: "", u: "", small: "", sub: "", sup: "", mark: "", kbd: "" };
 const isKnown = (tag) => Object.hasOwn(LAYOUT, tag) || CONTAINERS.has(tag) || TEXTS.has(tag) || LEAVES.has(tag) || tag === "state";
@@ -24,6 +24,7 @@ const MAX_TYPE = 128;
 const MAX_URI = 8192;
 const MAX_DIAGNOSTICS = 100;
 const MAX_RUNNING = 8;
+const MAX_REWRITTEN = 65_536;
 const MAX_ROUND = 10_000;
 const MAX_DATA_STEPS = 50_000;
 const isLetter = (c) => (c >= 97 && c <= 122) || (c >= 65 && c <= 90);
@@ -105,6 +106,7 @@ class Compiler {
     sink;
     table;
     space = "";
+    above = "";
     heading = "";
     counter = 0;
     nodes = 0;
@@ -121,6 +123,8 @@ class Compiler {
     completed = false;
     batch = 1;
     ops = [];
+    stale = new Map();
+    rewritten = 0;
     firstState;
     longest = 0;
     session;
@@ -481,7 +485,8 @@ class Compiler {
                 else if (sink.block)
                     this.mode = 0;
                 else if (sink.markdown) {
-                    this.space = `${this.space.replace(/[ \t]+$/, "")}\n`;
+                    this.above += `${this.space.replace(/[ \t]+$/, "")}\n`;
+                    this.space = "";
                     sink.start = true;
                 }
                 else
@@ -494,7 +499,7 @@ class Compiler {
                     from = at + 1;
                     continue;
                 }
-                if (c === 32 && at === from && (sink.empty || this.space)) {
+                if (c === 32 && at === from && (sink.empty || this.space || this.above)) {
                     if (!sink.empty)
                         this.space += " ";
                     from = at + 1;
@@ -920,7 +925,7 @@ class Compiler {
     openBlock(block, props) {
         const frame = this.insert({ ...props, text: "" }, props.type, "text", this.here);
         this.mode = 1;
-        this.space = "";
+        this.takeSpace();
         if (!frame)
             return;
         if (block === "heading")
@@ -934,20 +939,18 @@ class Compiler {
     }
     closeText() {
         this.sink = undefined;
-        this.space = "";
+        this.takeSpace();
+    }
+    takeSpace() {
+        const waiting = this.above + this.space;
+        this.above = this.space = "";
+        return waiting;
     }
     put(text, exact = false) {
         const { sink } = this;
         if (!text || !sink)
             return;
-        let whole = text;
-        if (exact)
-            this.space = "";
-        else if (this.space) {
-            if (!sink.empty)
-                whole = (sink.markdown ? this.space : " ") + text;
-            this.space = "";
-        }
+        const space = this.takeSpace(), whole = exact || sink.empty || !space ? text : (sink.markdown ? space : " ") + text;
         sink.empty = false;
         this.append(sink.frame, sink.prop, whole, sink);
         if (sink.block === "heading" && this.heading.length < 120)
@@ -1003,12 +1006,9 @@ class Compiler {
             if (this.live)
                 this.assign(sink.frame, sink.prop, ref);
         }
-        if (this.space) {
-            const { space } = this;
-            this.space = "";
-            if (!sink.empty)
-                this.append(sink.frame, sink.prop, sink.markdown ? space : " ", sink);
-        }
+        const space = this.takeSpace();
+        if (space && !sink.empty)
+            this.append(sink.frame, sink.prop, sink.markdown ? space : " ", sink);
         sink.empty = false;
         const program = sink.program, value = this.textOf(read, program);
         program.parts.push(read);
@@ -1045,8 +1045,12 @@ class Compiler {
         if (unclosed)
             this.tell("unclosed_tag", at, `The tag has no ">" before the next one. It was read as if it had one.`);
         this.carry = "";
-        if (Object.hasOwn(INLINE, tag) && !this.stack.some((frame) => frame.tag === tag))
+        if (Object.hasOwn(INLINE, tag) && !this.stack.some((frame) => frame.tag === tag)) {
+            const rest = raw.slice(size, -1).replace(/\/$/, "").trim();
+            if (rest)
+                this.tell("unknown_attribute", at + size, `<${tag}> takes no attributes, so "${rest.slice(0, 40)}" is left out. Write \\< for a "<" in prose.`);
             return this.inline(INLINE[tag]);
+        }
         if (closing)
             this.close(tag, at);
         else {
@@ -1060,8 +1064,10 @@ class Compiler {
         const { sink } = this;
         if (!sink)
             return;
-        if (mark === "\n")
+        if (mark === "\n") {
+            this.takeSpace();
             this.space = sink.markdown ? "  \n" : " ";
+        }
         else if (sink.markdown && mark)
             this.put(mark);
         this.mode = 1;
@@ -1364,7 +1370,7 @@ class Compiler {
             this.raw("</sandbox>", 0);
         else if (isText || inner) {
             this.sink = this.sinkOf(frame, isText ? "text" : "label", type === "markdown", "");
-            this.space = "";
+            this.takeSpace();
             this.mode = 1;
         }
         else
@@ -1657,7 +1663,7 @@ class Compiler {
         let value;
         if (program.parts)
             value = program.parts.map((part) => typeof part === "string" ? part : this.textOf(part, program, budget)).join("");
-        else if (program.each && program.node[0] === "list") {
+        else if (program.each && program.node[0] === "list" && budget.left > 0) {
             const items = [];
             for (const node of program.node[1]) {
                 const result = evaluateNode(node, this.scope, Math.min(MAX_ROUND, budget.left));
@@ -1720,17 +1726,20 @@ class Compiler {
                     this.scope[program.state] = program.value;
             }
             if (!this.live)
-                for (const [draft, prop] of program.targets)
-                    this.rewrite(draft, prop);
+                for (const target of program.targets)
+                    this.stale.set(`${target[0].id} ${target[1]}`, target);
         };
         waiting.forEach(visit);
     }
-    rewrite(draft, prop) {
-        const value = this.settle(draft[prop], prop);
-        this.ops.push(value === undefined ? { op: "set", nodeId: draft.id, unset: [prop] } : { op: "set", nodeId: draft.id, props: { [prop]: value } });
-        for (const frame of this.sink ? [...this.stack, this.sink.frame] : this.stack)
-            if (frame.draft === draft)
-                frame.batch = 0;
+    rewrite(finish) {
+        for (const [key, [draft, prop]] of this.stale) {
+            if (!finish && this.rewritten > MAX_REWRITTEN + 4 * this.consumed)
+                return;
+            this.stale.delete(key);
+            const value = this.settle(draft[prop], prop);
+            this.rewritten += typeof value === "string" ? value.length : JSON.stringify(value ?? null).length;
+            this.ops.push(value === undefined ? { op: "set", nodeId: draft.id, unset: [prop] } : { op: "set", nodeId: draft.id, props: { [prop]: value } });
+        }
     }
     finishToken() {
         const raw = this.carry;
@@ -1771,6 +1780,8 @@ class Compiler {
         return { v: 2, type, data: { surfaceId: this.surfaceId, ...(epoch === undefined ? {} : { epoch }), ...data } };
     }
     take(finish) {
+        if (this.stale.size)
+            this.rewrite(finish);
         const made = [], { ops, firstState } = this;
         if (!this.started && (ops.length || firstState || finish)) {
             made.push(this.event("surface.started", { revision: 0, root: { children: [], ...(firstState ? { state: firstState } : {}) } }));

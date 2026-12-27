@@ -59,8 +59,8 @@ export const coreCatalog: Catalog = {
     asset: { props: {
       label, uri: label, mediaType: label, bytes: number, digest: string } },
     // Since 0.4.0. Each one works with the bold properties of the documentation alone.
-    card: { children: true, props: { title: string, tone } },
-    metric: { props: { label, value: { type: "any", required: true }, unit: string, delta: string, tone } },
+    card: { children: true, props: { title: string, subtitle: string, footer: string, tone } },
+    metric: { props: { label, value: { type: "any", required: true }, unit: string, delta: string, caption: string, tone } },
     badge: { props: { text: label, tone: choice("neutral", "positive", "negative", "warning", "info") } },
     tabs: { children: true, owns: "selected", emits: "change", props: { label: string, selected: string, stateKey, action } },
     tab: { children: true, props: { label, value: string } },

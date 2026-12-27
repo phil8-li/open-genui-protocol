@@ -234,7 +234,7 @@
         </div>
       </article>
       <article class="showcase-card" data-showcase="polyrhythm">
-        <div class="showcase-prompt"><h3>Teach me to clap three against two.</h3><span>rhythm · stepper · button</span></div>
+        <div class="showcase-prompt"><h3>Teach me to clap three against two.</h3><span>rhythm · badge · button</span></div>
         <div class="showcase-body genui-stage"><div class="showcase-mount"></div></div>
         <div class="showcase-foot">
           <span>Step through six even pulses to see when left (2) and right (3) hands align.</span>
@@ -305,7 +305,7 @@
             <td>Compact &amp; fast</td>
             <td>Low latency when matched</td>
             <td>Verbose CSS/JS boilerplate</td>
-            <td class="col-accent">Zero style props; 0.28 ms for 907 chunks</td>
+            <td class="col-accent">Zero style props; 0.286 ms for 907 chunks</td>
           </tr>
           <tr>
             <th scope="row">Coherent rendering</th>
@@ -561,10 +561,10 @@
       <p>Adding a compiler, reactive state graph, and 12 new primitives to the streaming hot path can easily double main-thread CPU if left unchecked. We profiled v0.3.0 end to end, eliminated negative-index property lookups, coalesced adjacent sibling splices, walked data-binding pointer tries side by side, and skipped unchanged DOM attribute writes — then gated every speedup in <code>bench-v04.mjs</code> by running v0.3.0 (<code>4c22d90</code>) and v0.4.0 in turn on the same Apple M5 Pro (Node v26.8.2, Chrome 160).</p>
     </div>
     <div class="bench-cards">
-      <div class="bench-card"><strong>96.9×</strong><span>H1 · Streaming 907 chunks (CPU)</span><small>146.25 ms → 1.51 ms · 0.3.0 host reads the text again per chunk · same small events on both sides: 1.8× as objects, 1.5× as JSON</small></div>
-      <div class="bench-card"><strong>10.8×</strong><span>H2 · Chrome layout per chunk</span><small>139.76 ms → 12.90 ms · same workload as H1 · 18.6× vs raw HTML</small></div>
-      <div class="bench-card"><strong>14.1×</strong><span>H3 · 256 front inserts</span><small>2.922 ms → 0.207 ms · 9,744 siblings</small></div>
-      <div class="bench-card"><strong>22.1×</strong><span>H4 · 1,000 bound readers</span><small>0.398 ms → 0.018 ms · 266.8× on H5 visible</small></div>
+      <div class="bench-card"><strong>99.3×</strong><span>H1 · Streaming 907 chunks (CPU)</span><small>137.72 ms → 1.39 ms · 0.3.0 host reads the text again per chunk · same small events on both sides: 2.3× as objects, 1.6× as JSON</small></div>
+      <div class="bench-card"><strong>11×</strong><span>H2 · Chrome layout per chunk</span><small>128.99 ms → 11.76 ms · same workload as H1 · 18.2× vs raw HTML</small></div>
+      <div class="bench-card"><strong>15.9×</strong><span>H3 · 256 front inserts</span><small>2.748 ms → 0.173 ms · 9,744 siblings</small></div>
+      <div class="bench-card"><strong>20.4×</strong><span>H4 · 1,000 bound readers</span><small>0.347 ms → 0.017 ms · 274.1× on H5 visible</small></div>
     </div>
     <div class="compat-wrap" tabindex="0" role="region" aria-labelledby="perf-heading">
       <table class="compat-table">
@@ -578,20 +578,20 @@
           </tr>
         </thead>
         <tbody>
-          <tr><th scope="row">H1 · Stream 907 chunks → 240 nodes (CPU)</th><td>Workload (<code>./compile</code> vs per-chunk snapshot)</td><td>146.255&nbsp;ms</td><td>1.510&nbsp;ms</td><td class="col-accent">96.9× (p95 1.958&nbsp;ms)</td></tr>
-          <tr><th scope="row">S4 · The same 597 small operations (CPU)</th><td>Same operations. 0.4.0 through its in-process path from <code>./compile</code></td><td>2.292&nbsp;ms</td><td>0.369&nbsp;ms</td><td class="col-accent">6.2× (p95 0.510&nbsp;ms)</td></tr>
-          <tr><th scope="row">S4b · The same, as host objects (CPU)</th><td>Like for like: same input on both</td><td>2.283&nbsp;ms</td><td>1.243&nbsp;ms</td><td>1.8× (p95 1.598&nbsp;ms)</td></tr>
-          <tr><th scope="row">S4c · The same, as JSON text (CPU)</th><td>Like for like: same input on both</td><td>1.283&nbsp;ms</td><td>0.884&nbsp;ms</td><td>1.5× (p95 1.400&nbsp;ms)</td></tr>
-          <tr><th scope="row">H2 · Stream 907 chunks to <code>./dom</code> (Chrome)</th><td>Wall time with layout forced after every chunk</td><td>139.765&nbsp;ms</td><td>12.905&nbsp;ms</td><td class="col-accent">10.8× (18.6× vs raw HTML)</td></tr>
-          <tr><th scope="row">H3 · 256 inserts at front of 9,744 siblings</th><td>JSON wire text, CPU median (n=40)</td><td>2.922&nbsp;ms</td><td>0.207&nbsp;ms</td><td class="col-accent">14.1× (p95 0.240&nbsp;ms)</td></tr>
-          <tr><th scope="row">H4 · One data write with 1,000 readers</th><td>Trie-guided binding invalidation, CPU (n=200)</td><td>0.398&nbsp;ms</td><td>0.018&nbsp;ms</td><td class="col-accent">22.1× (p95 0.034&nbsp;ms)</td></tr>
-          <tr><th scope="row">H5 · 100 events beside 1,000 buttons</th><td><code>inputRetention: "visible"</code>, CPU (n=20)</td><td>60.830&nbsp;ms</td><td>0.228&nbsp;ms</td><td class="col-accent">266.8× (p95 0.269&nbsp;ms)</td></tr>
-          <tr><th scope="row">F1 · Cold start 10,000 nodes from JSON</th><td>Honest floor: dominated by V8 <code>JSON.parse</code></td><td>5.499&nbsp;ms</td><td>2.481&nbsp;ms</td><td>2.2× (p95 3.984&nbsp;ms)</td></tr>
-          <tr><th scope="row">F6 · Mount 10,000 text nodes (Chrome)</th><td>Honest floor: initial browser DOM creation</td><td>24.985&nbsp;ms</td><td>24.140&nbsp;ms</td><td>1× (p95 25.260&nbsp;ms)</td></tr>
+          <tr><th scope="row">H1 · Stream 907 chunks → 240 nodes (CPU)</th><td>Workload (<code>./compile</code> vs per-chunk snapshot)</td><td>137.717&nbsp;ms</td><td>1.387&nbsp;ms</td><td class="col-accent">99.3× (p95 1.765&nbsp;ms)</td></tr>
+          <tr><th scope="row">S4 · The same 597 small operations (CPU)</th><td>Same operations. 0.4.0 through its in-process path from <code>./compile</code></td><td>2.107&nbsp;ms</td><td>0.334&nbsp;ms</td><td class="col-accent">6.3× (p95 0.676&nbsp;ms)</td></tr>
+          <tr><th scope="row">S4b · The same, as host objects (CPU)</th><td>Like for like: same input on both</td><td>2.110&nbsp;ms</td><td>0.932&nbsp;ms</td><td>2.3× (p95 1.226&nbsp;ms)</td></tr>
+          <tr><th scope="row">S4c · The same, as JSON text (CPU)</th><td>Like for like: same input on both</td><td>1.213&nbsp;ms</td><td>0.782&nbsp;ms</td><td>1.6× (p95 1.258&nbsp;ms)</td></tr>
+          <tr><th scope="row">H2 · Stream 907 chunks to <code>./dom</code> (Chrome)</th><td>Wall time with layout forced after every chunk</td><td>128.985&nbsp;ms</td><td>11.760&nbsp;ms</td><td class="col-accent">11× (18.2× vs raw HTML)</td></tr>
+          <tr><th scope="row">H3 · 256 inserts at front of 9,744 siblings</th><td>JSON wire text, CPU median (n=40)</td><td>2.748&nbsp;ms</td><td>0.173&nbsp;ms</td><td class="col-accent">15.9× (p95 0.202&nbsp;ms)</td></tr>
+          <tr><th scope="row">H4 · One data write with 1,000 readers</th><td>Trie-guided binding invalidation, CPU (n=200)</td><td>0.347&nbsp;ms</td><td>0.017&nbsp;ms</td><td class="col-accent">20.4× (p95 0.036&nbsp;ms)</td></tr>
+          <tr><th scope="row">H5 · 100 events beside 1,000 buttons</th><td><code>inputRetention: "visible"</code>, CPU (n=20)</td><td>56.732&nbsp;ms</td><td>0.207&nbsp;ms</td><td class="col-accent">274.1× (p95 0.258&nbsp;ms)</td></tr>
+          <tr><th scope="row">F1 · Cold start 10,000 nodes from JSON</th><td>Honest floor: dominated by V8 <code>JSON.parse</code></td><td>5.023&nbsp;ms</td><td>2.288&nbsp;ms</td><td>2.2× (p95 3.593&nbsp;ms)</td></tr>
+          <tr><th scope="row">F6 · Mount 10,000 text nodes (Chrome)</th><td>Honest floor: initial browser DOM creation</td><td>23.125&nbsp;ms</td><td>21.805&nbsp;ms</td><td>1.1× (p95 22.360&nbsp;ms)</td></tr>
         </tbody>
       </table>
     </div>
-    <p class="bench-note">The middle one of three runs. Compiler alone without a session: 225 chunks in 0.086 ms, 907 chunks in 0.295 ms, 3,657 chunks in 1.126 ms. Wide-list gate (<code>bench-wide.mjs</code>): <code>./tree</code> p50 0.658 ms (p95 0.959 ms); <code>./surface</code> p50 0.157 ms (p95 0.191 ms). See <a href="https://github.com/phil8-li/open-genui-protocol/blob/main/docs/PERFORMANCE.md">docs/PERFORMANCE.md</a> for full methodology.</p>
+    <p class="bench-note">The middle one of three runs. Compiler alone without a session: 225 chunks in 0.084 ms, 907 chunks in 0.286 ms, 3,657 chunks in 1.039 ms. Wide-list gate (<code>bench-wide.mjs</code>): <code>./tree</code> p50 0.657 ms (p95 1.050 ms); <code>./surface</code> p50 0.163 ms (p95 0.193 ms). See <a href="https://github.com/phil8-li/open-genui-protocol/blob/main/docs/PERFORMANCE.md">docs/PERFORMANCE.md</a> for full methodology.</p>
   </section>
 
   <section id="security" class="wrap section" aria-labelledby="security-heading">
@@ -728,7 +728,7 @@ node site/serve.mjs</code><button data-copy aria-label="Copy test commands"><svg
       <div><strong>Project</strong><a href="https://github.com/phil8-li/open-genui-protocol">GitHub</a><a href="https://github.com/phil8-li/open-genui-protocol/blob/main/CONTRIBUTING.md">Contributing</a><a href="https://github.com/phil8-li/open-genui-protocol/issues">Issues</a></div>
       <div><strong>Help</strong><a href="https://github.com/phil8-li/open-genui-protocol/blob/main/docs/TESTING.md">Testing</a><a href="https://phil8-li.github.io/open-illustration/">Open Illustration</a><a href="https://phil8-li.github.io/open-icon-library/">Open Icon Library</a><a href="https://phil8-li.github.io/open-design-system/">Open Design System</a><a href="https://phil8-li.github.io/open-note-editor/">Open Note Editor</a></div>
     </nav>
-    <details class="footer-notices"><summary>Licenses and credits</summary>Open GenUI Protocol and original shaders by <a href="https://www.haoyangli.com">Phil Li (Haoyang Li)</a> · <a href="./LICENSE">MIT</a>. Instrument Sans and Inter · SIL OFL 1.1: <a href="./fonts/LICENSE-OFL.txt">Instrument Sans</a>, <a href="./fonts/LICENSE-Inter.txt">Inter</a>.</details>
+    <details class="footer-notices"><summary>Licenses and credits</summary>Open GenUI Protocol and original shaders by <a href="https://www.haoyangli.com">Phil Li (Haoyang Li)</a> · <a href="./LICENSE">MIT</a>. Instrument Sans and Inter · SIL OFL 1.1: <a href="./fonts/LICENSE-OFL.txt">Instrument Sans</a>, <a href="./fonts/LICENSE-Inter.txt">Inter</a>. The outline of this page follows <a href="https://openai.com/index/how-we-built-intelligent-ui/">How we built Intelligent UI in ChatGPT</a> by OpenAI. This project is independent of OpenAI.</details>
   </div>
 </footer>
 </body>

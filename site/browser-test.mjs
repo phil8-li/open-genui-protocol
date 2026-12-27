@@ -68,8 +68,9 @@ async function themes() {
 /** In the drawing of the time zones no bar hides another one, and the cursor touches no text, wherever it stands. */
 async function timeZones(page) {
   const card = page.locator('[data-showcase="time-zones"]'), slider = card.locator('input[type="range"]')
-  for (const minutes of [0, 30, 420, 540, 870, 1410]) {
-    await slider.evaluate((input, value) => { input.value = value; input.dispatchEvent(new Event('input', { bubbles: true })) }, minutes)
+  for (const hours of [0, 0.5, 7, 9, 14.5, 23.5]) {
+    await slider.evaluate((input, value) => { input.value = value; input.dispatchEvent(new Event('input', { bubbles: true })) }, hours)
+    assert.equal(await slider.getAttribute('aria-valuetext'), `${hours} h`)
     const hits = await card.locator('svg').first().evaluate(svg => {
       const all = [...svg.children], box = shape => shape.getBBox()
       const touch = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
@@ -81,8 +82,18 @@ async function timeZones(page) {
         inside: box(halo).x < box(line).x && box(line).x < box(halo).x + box(halo).width,
       }
     })
-    assert.deepEqual(hits, { order: ['line', 'rect'], texts: [], hidden: 0, inside: true }, `${minutes} minutes`)
+    assert.deepEqual(hits, { order: ['line', 'rect'], texts: [], hidden: 0, inside: true }, `${hours} hours`)
   }
+}
+
+/** The rhythm goes around: after pulse 6 comes pulse 1, in both directions. */
+async function pulses(page) {
+  const card = page.locator('[data-showcase="polyrhythm"]'), value = card.locator('[data-part="value-row"] [data-part="value"]').first(), seen = []
+  for (const name of ['Beat 1', ...Array(6).fill('Next pulse'), 'Previous pulse']) {
+    await card.getByRole('button', { name }).click()
+    seen.push((await value.textContent())[0])
+  }
+  assert.equal(seen.join(''), '12345616')
 }
 
 async function checkout(panel) {
@@ -159,6 +170,7 @@ try {
   })), [true, true, true])
   assert((await page.locator('#scrub').boundingBox()).height >= 44)
   await timeZones(page)
+  await pulses(page)
   await checkout(page.locator('#sample'))
   await checkout(page.locator('#studio'))
   await studio(page)

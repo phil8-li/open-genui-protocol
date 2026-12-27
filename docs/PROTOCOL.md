@@ -111,8 +111,8 @@ A component says what the interface means. The renderer decides how it looks. `c
 | `row` | **`cells`**: an object with a value for each column key | |
 | `chart` | **`label`**, **`series`** (each with **`name`** and **`values`**, a list of numbers), `kind` (`bar`, `line`), `points` (labels), `summary`, `selected` (a point index as text), `action` | `selected` |
 | `asset` | **`label`**, **`uri`**, **`mediaType`**, `bytes`, `digest`. The file itself never enters an event. | |
-| `card` | `title`, `tone` (`neutral`, `positive`, `negative`, `warning`). Takes children. | |
-| `metric` | **`label`**, **`value`** (a text, a number or a boolean), `unit`, `delta`, `tone` (`neutral`, `positive`, `negative`, `warning`) | |
+| `card` | `title`, `subtitle`, `footer`, `tone` (`neutral`, `positive`, `negative`, `warning`). Takes children. | |
+| `metric` | **`label`**, **`value`** (a text, a number or a boolean), `unit`, `delta`, `caption`, `tone` (`neutral`, `positive`, `negative`, `warning`) | |
 | `badge` | **`text`**, `tone` (`neutral`, `positive`, `negative`, `warning`, `info`) | |
 | `tabs` | `label`, `selected` (the `value` or the id of a tab), `stateKey`, `action`. Takes `tab` children. | `selected` |
 | `tab` | **`label`**, `value` (its id by default). Takes children. | |

@@ -495,6 +495,38 @@ test("userState: what the user chose before a reload counts as chosen", () => {
   assert.equal(session.getState("answer").people, 9)
 })
 
+test("compileStream: many late states send a few times the source and not one long text for each of them", async () => {
+  const names = Array.from({ length: 250 }, (_, i) => `x${i}`), text = `${names.map((name) => `\${${name}}`).join(" ")} ${"word ".repeat(50_000)}`
+  const source = `${text}\n\n<table label="T" rows={[[x1, x2, x3]]} />\n${names.map((name, i) => `<state ${name}={${i}} />\n`).join("")}`
+  for (const size of [64, 1024, source.length]) {
+    const session = createSurfaceSession()
+    let again = 0, largest = 0
+    for await (const event of compileStream(split(source, size))) {
+      const json = JSON.stringify(event)
+      for (const op of event.data.patch ?? []) if (op.op === "set") again += JSON.stringify(op).length
+      largest = Math.max(largest, json.length)
+      assert.equal(session.receive(json).outcome, "applied")
+    }
+    // Four times the source, the free part, one that passed the limit and one at the end.
+    assert.ok(again < 6.5 * source.length && largest < 2.5 * source.length, `chunks of ${size}: ${(again / source.length).toFixed(1)} times the source again, largest event ${largest}`)
+    // Whatever waited is right at the end.
+    const view = session.surface("answer"), [first, table] = view.getChildIds("answer")
+    assert.equal(view.getNode(first).props.text, `${names.map((_, i) => i).join(" ")} ${"word ".repeat(50_000)}`.trim())
+    assert.deepEqual(Object.values(view.getNode(view.getChildIds(table)[0]).props.cells), [1, 2, 3])
+  }
+  // A short text is right after each chunk, and one chunk writes a property once.
+  const events = []
+  for await (const event of compileStream(["${a} and ${b}\n\n", "<state a={1} />\n<state b={2} />\n", "end"])) events.push(event)
+  assert.deepEqual(events.flatMap(({ data }) => data.patch ?? []).filter(({ op }) => op === "set"), [{ op: "set", nodeId: "c-1", props: { text: "1 and 2" } }])
+})
+
+test("a mark with attributes tells which words it leaves out", () => {
+  const { compiler, view } = compileAll(["a<b then c>d and <b>bold</b> <br /> line"])
+  assert.deepEqual(compiler.diagnostics().map(({ code, at }) => [code, at]), [["unknown_attribute", 3]])
+  assert.match(compiler.diagnostics()[0].message, /"then c"/)
+  assert.ok(find(view, "markdown"))
+})
+
 test("compileStream: fixed values, a repair when a later declaration changes one, and late files at the end", async () => {
   const events = []
   const chunks = (async function* () { for (const chunk of split("<metric label=\"T\" value={a * b} />Sum ${a + b}!\n<state a={2} />\n<asset label=\"x\" query=\"y\" />\n<state b={5} />Done", 6)) yield chunk })()

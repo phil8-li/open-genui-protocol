@@ -104,6 +104,15 @@ test("RT-10: no text makes the compiler read twice: 30 shapes grow linearly, and
     assert.ok(performance.now() - from < 1000 && worst < 100, `${quote}: ${(performance.now() - from).toFixed(0)} ms, slowest write ${worst.toFixed(0)} ms`)
     assert.equal(session.surface("answer").size, 16)
   }
+  // Empty lines inside a Markdown element: 262,000 of them blocked a page for 3 seconds when each one read all the lines before it again.
+  for (const piece of ["\n", "\r\n", " \n", "\n ", "\t \n", "  \n"]) for (const first of ["<markdown>a", "<markdown>```\na", "<markdown>a<br>"]) {
+    const make = (size) => `${first}${piece.repeat(size / piece.length)}b</markdown>`, name = JSON.stringify(first + piece)
+    growsLinearly(name, (size) => { const { compiler } = connect(); compiler.write(make(size)); compiler.end() })
+    const { compiler, session } = connect(), from = performance.now()
+    for (const chunk of [make(1_000_000)]) compiler.write(chunk)
+    assert.ok(performance.now() - from < 1000, `${name}: 1 MB in one write took ${(performance.now() - from).toFixed(0)} ms`)
+    assert.ok(session.surface("answer"))
+  }
   for (const name of ["pipes", "names", "glued", "braces", "values", "lines"]) {
     growsLinearly(`${name} in small chunks`, (size) => { const { compiler } = connect(); for (const chunk of split(shapes[name].repeat(Math.ceil(size / shapes[name].length)), 9)) compiler.write(chunk); compiler.end() }, [15_000, 30_000])
   }

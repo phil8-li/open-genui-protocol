@@ -40,31 +40,31 @@ The paths of 0.1.0 were also compared in one process, old and new in turn, 60 ro
 
 ## v0.4.0 vs v0.3.0
 
-Measured in one process in turn (`node bench-v04.mjs <0.3.0-checkout> --browser`) on Node.js v26.8.2, Apple M5 Pro, Chrome 160.0.8195.45. The table is the middle one of three runs. Primary paths H1, H2, and H2b compare end-to-end streaming workloads: 0.3.0 has no streaming compiler, so its host re-parses and sends a snapshot per chunk. S4, S4b and S4c compare the same incremental operations. Only S4b and S4c also have the **same input** on both sides, so they are the like-for-like numbers of the session: 1.8x to 2.2x for host objects and 1.3x to 1.5x for JSON text in the three runs. S4 (4.7x to 6.4x) shows what the direct way from `./compile` to a session in the same page adds. S1, S2 and S3 use that direct way too, and F1, F2 and F3 are the same paths with the same input on both sides.
+Measured in one process in turn (`node bench-v04.mjs <0.3.0-checkout> --browser`) on Node.js v26.8.2, Apple M5 Pro, Chrome 160.0.8195.45. The table is the middle one of three runs, in the order of H1. Primary paths H1, H2, and H2b compare end-to-end streaming workloads: 0.3.0 has no streaming compiler, so its host re-parses and sends a snapshot per chunk. S4, S4b and S4c compare the same incremental operations. Only S4b and S4c also have the **same input** on both sides, so they are the like-for-like numbers of the session: 2.3x to 2.3x for host objects and 1.5x to 1.6x for JSON text in the three runs. S4 (6.3x to 6.6x) shows what the direct way from `./compile` to a session in the same page adds. S1, S2 and S3 use that direct way too, and F1, F2 and F3 are the same paths with the same input on both sides.
 
 | Path | What | n | 0.3.0 median | 0.4.0 median | 0.4.0 p95 | Speedup |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| H1 | Stream 907 chunks to 240 nodes (`./compile` vs per-chunk snapshot, CPU) | 12 | 146.255 ms | 1.510 ms | 1.958 ms | **96.9x** |
-| H2 | Stream 907 chunks to `./dom` in Chrome, layout after each chunk (wall) | 9 | 139.765 ms | 12.905 ms | 15.945 ms | **10.8x** |
-| H2b | Stream 907 chunks to `./dom` vs raw HTML rewritten per chunk in Chrome (wall) | 9 | 213.490 ms | 11.495 ms | 13.605 ms | **18.6x** |
-| H3 | 256 inserts at the front of 9,744 siblings, JSON text (CPU) | 40 | 2.922 ms | 0.207 ms | 0.240 ms | **14.1x** |
-| H4 | One data write with 1,000 readers (CPU) | 200 | 0.398 ms | 0.018 ms | 0.034 ms | **22.1x** |
-| H5 | 100 events beside 1,000 buttons, `inputRetention: "visible"` (CPU) | 20 | 60.830 ms | 0.228 ms | 0.269 ms | **266.8x** |
-| S1 | Start with 10,000 nodes, in process (CPU) | 40 | 9.829 ms | 1.002 ms | 1.768 ms | **9.8x** |
-| S2 | 1,000 events with one `set`, in process (CPU) | 40 | 3.247 ms | 0.292 ms | 0.517 ms | **11.1x** |
-| S3 | 1,000 appended chunks in process, listener reads (CPU) | 40 | 3.204 ms | 0.492 ms | 0.725 ms | **6.5x** |
-| S4 | The same 597 small operations as H1 makes, listener reads. 0.4.0 gets them in the form in which `./compile` hands them over, which needs no copy and no check of the form (CPU) | 40 | 2.292 ms | 0.369 ms | 0.510 ms | **6.2x** |
-| S4b | The same operations as S4, as host objects on both sides (CPU) | 40 | 2.283 ms | 1.243 ms | 1.598 ms | 1.8x |
-| S4c | The same operations as S4, as JSON text on both sides (CPU) | 40 | 1.283 ms | 0.884 ms | 1.400 ms | 1.5x |
-| S5 | One data write, 1,000 readers, listener reads each view (CPU) | 200 | 0.447 ms | 0.095 ms | 0.112 ms | **4.7x** |
-| F1 | Start with 10,000 nodes from JSON text (CPU) | 40 | 5.499 ms | 2.481 ms | 3.984 ms | 2.2x |
-| F2 | 1,000 events with one `set`, JSON text (CPU) | 40 | 1.799 ms | 1.031 ms | 1.264 ms | 1.7x |
-| F3 | 1,000 events with one `set` as host objects (CPU) | 40 | 3.176 ms | 1.272 ms | 1.406 ms | 2.5x |
-| F4 | 100 writes to one item of an array of 10,000 (CPU) | 20 | 17.938 ms | 0.299 ms | 0.490 ms | 60x |
-| F5 | First event after `completed`, 1,000 buttons (CPU) | 30 | 0.653 ms | 0.136 ms | 0.188 ms | 4.8x |
-| F6 | Mount 10,000 text nodes in Chrome (wall) | 9 | 24.985 ms | 24.140 ms | 25.260 ms | 1x |
+| H1 | Stream 907 chunks to 240 nodes (`./compile` vs per-chunk snapshot, CPU) | 12 | 137.717 ms | 1.387 ms | 1.765 ms | **99.3x** |
+| H2 | Stream 907 chunks to `./dom` in Chrome, layout after each chunk (wall) | 9 | 128.985 ms | 11.760 ms | 14.420 ms | **11x** |
+| H2b | Stream 907 chunks to `./dom` vs raw HTML rewritten per chunk in Chrome (wall) | 9 | 197.900 ms | 10.865 ms | 12.420 ms | **18.2x** |
+| H3 | 256 inserts at the front of 9,744 siblings, JSON text (CPU) | 40 | 2.748 ms | 0.173 ms | 0.202 ms | **15.9x** |
+| H4 | One data write with 1,000 readers (CPU) | 200 | 0.347 ms | 0.017 ms | 0.036 ms | **20.4x** |
+| H5 | 100 events beside 1,000 buttons, `inputRetention: "visible"` (CPU) | 20 | 56.732 ms | 0.207 ms | 0.258 ms | **274.1x** |
+| S1 | Start with 10,000 nodes, in process (CPU) | 40 | 9.087 ms | 0.937 ms | 1.707 ms | **9.7x** |
+| S2 | 1,000 events with one `set`, in process (CPU) | 40 | 2.999 ms | 0.265 ms | 0.467 ms | **11.3x** |
+| S3 | 1,000 appended chunks in process, listener reads (CPU) | 40 | 3.015 ms | 0.446 ms | 0.530 ms | **6.8x** |
+| S4 | The same 597 small operations as H1 makes, listener reads. 0.4.0 gets them in the form in which `./compile` hands them over, which needs no copy and no check of the form (CPU) | 200 | 2.107 ms | 0.334 ms | 0.676 ms | **6.3x** |
+| S4b | The same operations as S4, as host objects on both sides (CPU) | 200 | 2.110 ms | 0.932 ms | 1.226 ms | 2.3x |
+| S4c | The same operations as S4, as JSON text on both sides (CPU) | 200 | 1.213 ms | 0.782 ms | 1.258 ms | 1.6x |
+| S5 | One data write, 1,000 readers, listener reads each view (CPU) | 200 | 0.383 ms | 0.087 ms | 0.094 ms | **4.4x** |
+| F1 | Start with 10,000 nodes from JSON text (CPU) | 40 | 5.023 ms | 2.288 ms | 3.593 ms | 2.2x |
+| F2 | 1,000 events with one `set`, JSON text (CPU) | 40 | 1.687 ms | 0.982 ms | 1.148 ms | 1.7x |
+| F3 | 1,000 events with one `set` as host objects (CPU) | 40 | 3.081 ms | 1.204 ms | 1.341 ms | 2.6x |
+| F4 | 100 writes to one item of an array of 10,000 (CPU) | 20 | 16.198 ms | 0.273 ms | 0.438 ms | 59.3x |
+| F5 | First event after `completed`, 1,000 buttons (CPU) | 30 | 0.502 ms | 0.126 ms | 0.143 ms | 4x |
+| F6 | Mount 10,000 text nodes in Chrome (wall) | 9 | 23.125 ms | 21.805 ms | 22.360 ms | 1.1x |
 
-`node bench-wide.mjs` on 0.4.0: `./tree` 256 front inserts p50 0.658 ms / p95 0.959 ms; `./surface` 256 front inserts p50 0.157 ms / p95 0.191 ms; `./surface` 100 single-text events p50 0.124 ms / p95 0.141 ms.
+`node bench-wide.mjs` on 0.4.0: `./tree` 256 front inserts p50 0.657 ms / p95 1.050 ms; `./surface` 256 front inserts p50 0.163 ms / p95 0.193 ms; `./surface` 100 single-text events p50 0.126 ms / p95 0.147 ms.
 
 The 240-node answer of H1 has 10,880 bytes as tags and Markdown (707 after gzip), 19,306 as protocol JSON (1,504), and 8,770 as bare HTML (556). The HTML has the same words and tags, and no style, state or behavior.
 
@@ -100,9 +100,9 @@ Bytes after gzip. "Shipped" is the entry with every file that it imports, measur
 
 | Entry | Shipped, 0.1.0 | Shipped, 0.2.1 | Shipped, 0.3.0 | Shipped, 0.4.0 | Minified, 0.2.1 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `./surface` | – | 32,433 | 33,363 | 41,477 | 23,572 |
-| `./compile` | – | – | – | 37,122 | – |
-| `./dom` | – | 15,309 | 15,502 | 31,200 | 10,844 |
+| `./surface` | – | 32,433 | 33,363 | 41,492 | 23,572 |
+| `./compile` | – | – | – | 37,344 | – |
+| `./dom` | – | 15,309 | 15,502 | 31,306 | 10,844 |
 | `./theme` | – | – | – | 6,663 | – |
 | `./react` | – | 1,868 | 1,937 | 2,281 | 1,402 |
 | `./inspect` | – | 3,143 | 3,191 | 6,364 | 2,600 |
@@ -119,7 +119,7 @@ Bytes after gzip. "Shipped" is the entry with every file that it imports, measur
 
 We wanted `./surface` at 18,432 bytes, `./dom` at 14,336 bytes, `./inspect` at 3,072 bytes and the file `tree.js` at 9,216 bytes (it has 11,115). All four targets are missed: checkpoints, the action list, recovery, the checks of what the user sees, the redaction by position and the new tree operations need the code.
 `tests/size.test.mjs` fails when an entry grows by more than 3%. Version 0.2.1 added 285 bytes to `./surface`, 353 to `./dom` and 16 to `./react` and kept the limits of 0.2.0 (`./surface` had 22 bytes left and `./dom` 70). Version 0.3.0 added 930 bytes (+2.9%) to `./surface` (budget raised to 34,364), 193 bytes (+1.3%) to `./dom` (budget raised to 15,967), 69 bytes (+3.7%) to `./react` (budget raised to 1,995), and 48 bytes (+1.5%) to `./inspect` (budget kept at 3,237); `.`, `./events`, and `./tree` are unchanged. The limits rose because host-controlled scope isolation (`scope`, `setScope`, scoped action ids, checkpoint scope checks, and `missing_epoch`), `inputRetention: "visible"`, password and metadata redaction, and the `./dom` and `./react` focus, IME composition, and view-keyed remount fixes operate on internal session and renderer state and cannot be built safely outside the library.
-Version 0.4.0 adds local values, 12 components, and the faster store to `./surface` (41,477 bytes, +24.3%, budget 42,702), the streaming compiler and expression engine in `./compile` (37,122 bytes, budget 37,822), the 12 new DOM primitives plus cached attribute/focus checks in `./dom` (31,200 bytes, +101.3%, budget 32,136), the opt-in semantic stylesheet in `./theme` (6,663 bytes, budget 6,767), child-to-parent incremental listener dispatch in `./react` (2,281 bytes, +17.8%, budget 2,350), and `describeSurface`/`createNativeAdapter` plus new enum redaction in `./inspect` (6,364 bytes, +99.4%, budget 6,555). `.`, `./events`, and `./tree` remain within their existing budgets.
+Version 0.4.0 adds local values, 12 components, and the faster store to `./surface` (41,492 bytes, +24.4%, budget 42,702), the streaming compiler and expression engine in `./compile` (37,344 bytes, budget 37,822), the 12 new DOM primitives plus cached attribute/focus checks in `./dom` (31,306 bytes, +101.9%, budget 32,136), the opt-in semantic stylesheet in `./theme` (6,663 bytes, budget 6,767), child-to-parent incremental listener dispatch in `./react` (2,281 bytes, +17.8%, budget 2,350), and `describeSurface`/`createNativeAdapter` plus new enum redaction in `./inspect` (6,364 bytes, +99.4%, budget 6,555). `.`, `./events`, and `./tree` remain within their existing budgets.
 
 ## What to expect at scale
 

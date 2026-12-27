@@ -10,13 +10,14 @@ There are no tags and no npm releases. A version is a commit on `main`.
 - `./theme`: optional zero-specificity (`:where(...)`) stylesheet and WCAG AA semantic light/dark design tokens covering all 25 core components, plus `installGenUITheme`, `createThemeCss`, and `getSandboxThemeCss`. [API](docs/API.md#theme)
 - `./surface`: local values with `root.state`, the operation `state`, `{ $state }`, `stateKey` and `localAction`, and `getState` and `setState` on `ReactiveSurfaceSession`. [Local values](docs/PROTOCOL.md#local-values)
 - `./surface` & `./dom`: 12 new built-in components (`card`, `metric`, `badge`, `tabs`, `tab`, `slider`, `stepper`, `diff`, `timeline`, `markdown`, `diagram`, `sandbox`) rendered via `dom-primitives.ts` with surgical updates, drag/focus/tab-panel preservation during streaming, and strict opt-in `allowSandbox` (`<iframe sandbox="" inert>` with CSP).
+- The catalog lists `subtitle` and `footer` of `card` and `caption` of `metric`, which `./dom` draws.
 - `./inspect`: `describeSurface` and `createNativeAdapter` for plain-JSON native host descriptors (guidance only, secret values redacted), plus enum and local-state redaction for all new components.
 
 ### Changed
 
-- `./surface`, `./dom`, and `./react` ship targeted hot-path optimizations (P1–P13): batched sibling splices, trie-guided data binding invalidation, lazy view invalidation, scoped `inputRetention: "visible"` rebuilds, single-pass event parsing and `OwnedEvent` in-process delivery, cached common DOM attribute sync, allocation-free focus ancestor checks, and child-to-parent incremental listener dispatch in `./react`. `bench-v04.mjs` measures 10.8x–266.8x speedups across all primary paths against 0.3.0, and 1.8x (host objects) and 1.5x (JSON text) for a stream of small events with the same input on both sides. [Performance](docs/PERFORMANCE.md#v040-vs-v030)
+- `./surface`, `./dom`, and `./react` ship targeted hot-path optimizations (P1–P13): batched sibling splices, trie-guided data binding invalidation, lazy view invalidation, scoped `inputRetention: "visible"` rebuilds, single-pass event parsing and `OwnedEvent` in-process delivery, cached common DOM attribute sync, allocation-free focus ancestor checks, and child-to-parent incremental listener dispatch in `./react`. `bench-v04.mjs` measures 11x–274.1x speedups across all primary paths against 0.3.0, and 2.3x (host objects) and 1.6x (JSON text) for a stream of small events with the same input on both sides. [Performance](docs/PERFORMANCE.md#v040-vs-v030)
 - `updated` of a change no longer lists a node that nobody read when only the raw value differs and the shown value is the same, such as `5` and `"5"` in a text.
-- Shipped gzip size budgets were updated for 0.4.0: `./surface` 41,477 B (budget 42,702), `./compile` 37,122 B (budget 37,822), `./dom` 31,200 B (budget 32,136), `./theme` 6,663 B (budget 6,767), `./react` 2,281 B (budget 2,350), and `./inspect` 6,364 B (budget 6,555). [Sizes](docs/PERFORMANCE.md#size)
+- Shipped gzip size budgets were updated for 0.4.0: `./surface` 41,492 B (budget 42,702), `./compile` 37,344 B (budget 37,822), `./dom` 31,306 B (budget 32,136), `./theme` 6,663 B (budget 6,767), `./react` 2,281 B (budget 2,350), and `./inspect` 6,364 B (budget 6,555). [Sizes](docs/PERFORMANCE.md#size)
 
 ### Limits and guarantees
 
@@ -26,7 +27,9 @@ There are no tags and no npm releases. A version is a commit on `main`.
 - A growing `markdown` keeps its links and text nodes, so focus and selection stay.
 - A line that begins with `#tag` or `>quote` is prose or a quote. The drawing of a `markdown` ends for every text, and one kind of mark is open once at most, so neither its time nor its depth grows faster than the text.
 - `markdown` reads links, code and marks inside each other, `_italic_`, `__bold__`, `~~struck~~`, backslashes and entities. [The part of Markdown that is read](docs/API.md#the-markdown-that-is-read)
-- The time for one tag follows its length, also when braces in it have no end.
+- The time for one tag follows its length, also when braces in it have no end. The time for empty lines inside `<markdown>` follows their number.
+- `compileStream` writes a property that a late `state` changed once for each chunk. When that took more than 65,536 characters and four times the source, the rest waits for the end. The last events always bring the right values.
+- An attribute on a mark such as `<b>` is left out with the diagnostic `unknown_attribute`, so prose like `a<b then c>d` does not lose words in silence.
 - A shape of a `diagram` without a value is left out alone. The other shapes stay.
 - After a restore a calculated value is empty, and no reference shows. Compile the text again with a new epoch to bring it back. [After a reload](docs/API.md#after-a-reload)
 

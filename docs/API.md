@@ -181,7 +181,7 @@ Everything else is shown as it is typed: addresses without brackets, references 
 | Name | Meaning |
 | --- | --- |
 | `createStreamCompiler(options?)` | A `StreamCompiler`. `write(chunk)` and `end()` return a `CompileStep` with the `events` of that step. `pipe(session, options?)` sends everything made so far and each new event, keeps the expressions alive, and returns the stop function. It works with one session at a time. `diagnostics()` has the first 100 problems, `dispose()` stops. |
-| `compileStream(source, options?)` | For a server: an async iterable of events from an iterable of texts. Expressions become the values that they have, so for live ones send the text and compile in the page. |
+| `compileStream(source, options?)` | For a server: an async iterable of events from an iterable of texts. Expressions become the values that they have, so for live ones send the text and compile in the page. A `state` that comes after its readers sends each changed property once for each chunk. When these repeats took more than 65,536 characters and four times the source, the rest waits for the end, so many late states cannot send a long text again and again. Declare the state first to avoid them. |
 | `compileDocument(source, options?)` | One finished text as `{ root, diagnostics }`. Also takes nodes that are built in code, with `{ $expr: "count * 2" }`, `{ $state: "count" }` and `"${count} items"`, and `state` nodes that declare names. |
 | `parseExpr(text)`, `parseTemplate(text)`, `evaluateExpr(expr, scope, { maxSteps? })` | The expression language alone. `ParseExprResult` has an `Expr` or an `ExprCode` with its place. `EvalResult` has a value or `budget`, `type`, `not_finite` or `missing`. None of them throws. |
 
