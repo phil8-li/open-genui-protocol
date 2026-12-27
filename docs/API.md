@@ -155,13 +155,26 @@ console.log(view.getNode("c-3").input.value, view.getNode("c-4").props.text) // 
 
 | Part | Form |
 | --- | --- |
-| Prose | Markdown. One `markdown` node for each block, and it grows. `# ` to `###### ` gives a `heading`. Lines with pipes and a rule give a `table`, and each later line one `row`. |
+| Prose | [A part of Markdown](#the-markdown-that-is-read). One `markdown` node for each block, and it grows. `# ` to `###### ` gives a `heading`. Lines with pipes and a rule give a `table`, and each later line one `row`. |
 | Tags | The components by name. `stack`, `box`, `row` and `grid` are a `group` with that layout; inside a `table`, or with `cells`, `row` is a table row. Any other name is a node of that type, for a catalog of the host. |
 | Attributes | `label="text"`, `value={expression}`, `args={{ data }}`, or a name alone for `true`. `${…}` works in quotes and in prose, and `{…}` between the tags of a plain text. |
 | State | `<state people={4} total={people * price} />`, or lines of `name: value` between `:::state` and `:::`. A literal can change. An expression is calculated again when a name in it changes, and nobody can write it. The first declaration of a name stays. |
 | Controls | `bind="people"` connects a control. `onPress={$inc("people", 1, { max: 12 })}` changes local values, also with `$set`, `$dec`, `$toggle` and `$select`, or a list of them. `action="reserve" args={{ people: people }}` is an action of the host. `visible={people > 2}` hides without removing. |
 
 Ids are `c-1`, `c-2` and so on, in the order of opening, or the `id` of the author. The same text always gives the same nodes, whatever its pieces are. The content of `script` and `style` is left out. A missing `label` comes from the name in `bind`, the last heading or the type.
+
+### The Markdown that is read
+
+`./compile` finds the blocks, and `./dom` draws the text of a `markdown` node.
+
+| Part | Read |
+| --- | --- |
+| Blocks | Paragraphs, `#` to `######`, lists with `-`, `*`, `+`, `1.` or `1)` (one level, and a list goes on counting after a break), `>` quotes, fences of three or more backticks or `~`, `---` as a rule, tables with pipes. Two spaces at the end of a line, or `<br />`, break the line. |
+| Marks, also inside each other | `**bold**`, `__bold__`, `*italic*`, `_italic_`, `~~struck~~`, `` `code` `` and links as `[label](https://example.com)`, with an optional title. A bold mark or code without its end goes on to the end of the line, so a text looks right while it streams. |
+| Characters | A backslash before a punctuation mark makes it text. `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&#39;` and `&nbsp;` are their characters, except in code. |
+| Links | `http:`, `https:` and `mailto:` only. Of any other address the label stays. An image is a link to it, because nothing loads by itself. |
+
+Everything else is shown as it is typed: addresses without brackets, references such as `[a][1]`, footnotes, task lists and HTML. An item of an inner list stands on the level of the outer one. A heading, a cell and a plain tag such as `<text>` show plain text: a heading and a cell lose `**` and backticks, a cell also the address of a link, and other marks and backslashes stay, except one backslash right before `<`, `{` or `${`.
 
 **Expressions** have numbers, text, `true`, `false`, `null`, names of state, `.name` of data, `? :`, `??`, `||`, `&&`, comparisons, `+ - * / %` and `!`. `+` joins when one side is a text. Nothing else converts. The functions are `min`, `max`, `clamp`, `abs`, `sign`, `round`, `floor`, `ceil`, `sqrt`, `pow`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan2` (in degrees), `sum`, `avg`, `len`, `fixed`, `percent`, `money`, `pad`, `time` (minutes to `14:30`), `day` (day of the year to `Jun 21`) and `text`. There is no access to objects of the page, to time or to chance.
 
@@ -177,9 +190,23 @@ Ids are `c-1`, `c-2` and so on, in the order of opening, or the `id` of the auth
 | `surfaceId`, `epoch` | The surface of the events. `"answer"` and none by default. |
 | `onResolveAsset(request, { signal })` | Called when an `asset` tag ends, with an `AssetRequest`. Return an `AssetResult`, `null`, or a promise. The node is there with its label and `busy: true`, and the answer changes only that node. At most 8 run at a time. The renderer still decides whether the address loads. |
 | `assetTimeoutMs` | 10,000 |
-| `userState` | What the user chose before a reload, from `getState` or a checkpoint. It counts as chosen. |
+| `userState` | What the user chose before a reload, from `getState` or a checkpoint. It counts as chosen. A session that was [restored](#after-a-reload) has these values already. |
 | `limits` | Any subset of `CompileLimits`, by default `COMPILE_LIMITS`. |
 | `onDiagnostic(diagnostic)` | Each `Diagnostic` when it is found: a `CompileCode`, the place, the line and a message. |
+
+### After a reload
+
+A checkpoint has the nodes, the defaults and what the user chose. It does not have calculated values, because only the compiler can calculate them again. After `restore` a text or a number that was calculated is **empty**, and a button that sends one refuses the press. Store the text of the model beside the checkpoint, and compile it again **with a new epoch**. With the old epoch, or without one, the session takes it for a late copy and refuses it (`rejected`).
+
+```js
+session.restore(stored.checkpoint)
+const compiler = createStreamCompiler({ surfaceId: "answer", epoch: crypto.randomUUID() })
+compiler.pipe(session)
+compiler.write(stored.text)
+compiler.end()
+```
+
+The slider stands where the user left it, and each calculated value follows it. Without a checkpoint, `userState` does the same for the local values.
 
 With `PipeOptions` `{ schedule: (run) => requestAnimationFrame(run) }`, chunks of one frame go out together. Then `events` of a step is empty, and `end` still sends at once.
 
@@ -191,6 +218,8 @@ With `PipeOptions` `{ schedule: (run) => requestAnimationFrame(run) }`, chunks o
 | `maxState`, `maxPrograms` | 256 names, 500 expressions | More of them are left out. |
 | `maxAssets` | 64 | More of them stay without a file. |
 
+Two more limits are fixed. A tag whose name has more than 128 characters is left out, and its content stays (`dropped_element`), because no event can carry such a type. A list or an object may hold other ones: each copy costs a step for every part and for every 64 characters in it, up to 10,000 steps for one attribute or state and 32 levels. Above that the value has no result (`budget`).
+
 `EXPR_LIMITS` are 2,048 characters, 256 parts and 32 levels for an expression, 1,000 steps for one result, 10,000 for one round after a change, and 4,096 characters for a result. An expression past a limit has no result, and the node shows its empty form.
 
 ## `./dom`
@@ -201,7 +230,7 @@ With `PipeOptions` `{ schedule: (run) => requestAnimationFrame(run) }`, chunks o
 | --- | --- |
 | `components` | Your `DomComponent` functions by component name. They add to the 25 built-in ones or replace them. |
 | `resolveAsset(asset)` | Returns the URL to load for an `AssetRef`, or `null`. Without it nothing is requested. |
-| `allowSandbox` | Lets a `sandbox` node draw its HTML in an isolated `<iframe sandbox="" inert>` without scripts. Default: `false`. |
+| `allowSandbox` | Lets a `sandbox` node draw its HTML in an isolated `<iframe sandbox="" inert>` without scripts. Default: `false`. The frame gets the `--genui-*` tokens of its place in the page, and gets them again when the color scheme or an attribute of an element around it changes. Nobody can scroll or read inside an inert frame, and a screen reader gets the `label` only. So make it high enough, and say in the text beside it what it shows. |
 | `onError(error, nodeId)` | An exception of a custom component or of `resolveAsset`. |
 
 A `MountedSurface` has `surfaceId`, `element(nodeId)`, `stats()` with `MountStats` (`nodes`, `created`, `updated`, `moved`, `removed`, `listeners`), and `dispose()`.
@@ -217,7 +246,7 @@ Optional zero-specificity (`:where(...)`) stylesheet and semantic token set for 
 | `GENUI_THEME_TOKENS` | Alias of `themeTokens`. |
 | `GENUI_THEME_CSS` | Complete generated stylesheet covering all 25 components, light/dark media and attribute cascade, focus rings, disabled/error/pending/empty states, and reduced motion. |
 | `createThemeCss(overrides?)` | Generates theme CSS with sanitized `ThemeOverrides` (`light`, `dark`, `shared`). Unsafe CSS values are ignored. |
-| `getSandboxThemeCss(overrides?)` | Generates the closed-list `:root` token stylesheet injected into an isolated `sandbox` iframe. |
+| `getSandboxThemeCss(overrides?)` | The `:root` token stylesheet of a `sandbox` frame, for a renderer of your own. `./dom` does not call it: it writes the same rules with the values that it reads from the page. |
 | `installGenUITheme(target?, options?)` | Installs one reference-counted `<style data-genui-theme="true">` into `document` or a `ShadowRoot` (with optional `{ nonce }`). Returns an idempotent uninstall function. |
 
 Types: `ThemeTokens`, `ThemeTokenSet`, `ThemeOverrides`.

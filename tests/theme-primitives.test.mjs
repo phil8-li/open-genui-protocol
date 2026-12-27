@@ -20,6 +20,7 @@ import {
   syncPrimitive,
   updatePrimitive,
 } from "../dist/dom-primitives.js"
+import { SANDBOX_TOKENS } from "../dist/sandbox-css.js"
 import { createNativeAdapter, describeSurface } from "../dist/native-adapter.js"
 import { createSurfaceSession } from "../dist/surface.js"
 
@@ -238,6 +239,14 @@ test("createThemeCss and getSandboxThemeCss sanitize overrides (RT-21)", () => {
   assert.ok(!sandboxCss.includes("<script>"))
   assert.ok(!sandboxCss.includes("--genui-accent:"))
   assert.ok(!sandboxCss.includes("--evil-token"))
+  // The space around the content stands on one element only, or it counts twice.
+  assert.equal(sandboxCss.match(/padding/g).length, 1)
+  assert.match(sandboxCss, /}body\{margin:0;padding:/)
+})
+
+test("the fallbacks of a sandbox are the light tokens of the theme", () => {
+  const known = { ...themeTokens.shared, ...themeTokens.light }
+  for (const [name, value] of SANDBOX_TOKENS) assert.equal(value, known[name], name)
 })
 
 test("installGenUITheme is ref-counted, sets nonce, and cleans up idempotently", () => {
@@ -272,7 +281,7 @@ test("source files have zero innerHTML, zero eval, and zero forbidden terms", ()
     "phils-" + "design-skills", "phils-" + "video-skills", "jet" + "ski", "cloud" + "code",
     "design" + " layer", "as" + "tra", "mid" + "day", "g" + "m-", "google" + "3", "/" + "home/", "/" + "users/",
   ]
-  for (const rel of ["src/theme.ts", "src/dom-primitives.ts", "src/native-adapter.ts"]) {
+  for (const rel of ["src/sandbox-css.ts", "src/theme.ts", "src/dom-primitives.ts", "src/native-adapter.ts"]) {
     const body = readFileSync(new URL(`../${rel}`, import.meta.url), "utf8")
     assert.ok(!/\binnerHTML\b/.test(body), `${rel}: innerHTML found`)
     assert.ok(!/\beval\s*\(/.test(body), `${rel}: eval() found`)
@@ -618,7 +627,7 @@ test("markdown blocks unsafe links (RT-02), handles partial streaming syntax, an
   assert.ok(!links.some((a) => /javascript:|data:|evil/i.test(a.getAttribute("href") || "")))
 
   // Unclosed bold and unclosed code fence rendered cleanly
-  assert.ok(findAll(inst.element, (e) => e.tagName === "STRONG").some((e) => e.textContent === "Streaming bold"))
+  assert.ok(findAll(inst.element, (e) => e.tagName === "STRONG").some((e) => collectText(e) === "Streaming bold"))
   assert.ok(findAll(inst.element, (e) => e.tagName === "PRE").length === 1)
 
   // RT-10: adversarial pathological characters stay linear
@@ -626,6 +635,62 @@ test("markdown blocks unsafe links (RT-02), handles partial streaming syntax, an
   updatePrimitive(inst, { id: "md1", type: "markdown", props: { text: "*".repeat(50_000) + "[".repeat(50_000) } })
   const elapsed = performance.now() - t0
   assert.ok(elapsed < 100, `Expected linear markdown parse, took ${elapsed.toFixed(2)}ms`)
+})
+
+/** The drawing of one text, as HTML without the attributes that are always the same. */
+function drawn(text) {
+  const { doc } = createSyntheticDom(), inst = renderPrimitive({ id: "m", type: "markdown", props: { text } }, makeTools(doc, makeFakeView({}).view, "m").tools)
+  const html = (el) => {
+    const inside = el.children.length ? el.children.map(html).join("") : el.textContent, tag = el.tagName.toLowerCase()
+    if (tag === "span" || tag === "#text") return inside
+    const more = tag === "a" ? ` ${el.getAttribute("href")}` : el.getAttribute("start") ? ` ${el.getAttribute("start")}` : ""
+    return `<${tag}${more}>${inside}</${tag}>`
+  }
+  return inst.element.children.map(html).join("")
+}
+
+test("markdown: marks inside each other, links, entities and backslashes", () => {
+  const cases = {
+    "**[Docs](https://a.example/x)** now": "<strong><a https://a.example/x>Docs</a></strong> now",
+    "[**Docs** and `code`](https://a.example)": "<a https://a.example><strong>Docs</strong> and <code>code</code></a>",
+    "AT&amp;T &lt;b&gt; &quot;x&quot; &#39;y&#39; &unknown; & &amp;lt;": `AT&T <b> "x" 'y' &unknown; & &lt;`,
+    "_a_ __b__ *c* **d** ~~e~~ ***f***": "<em>a</em> <strong>b</strong> <em>c</em> <strong>d</strong> <del>e</del> <strong><em>f</em></strong>",
+    "snake_case_name, 2 * 3 * 4, a ~ b, ~5": "snake_case_name, 2 * 3 * 4, a ~ b, ~5",
+    "**bold _and italic_ here**": "<strong>bold <em>and italic</em> here</strong>",
+    "\\*not italic\\* \\[no](https://a.example) \\_x\\_ C:\\dir \\\\ \\&amp;": "*not italic* [no](https://a.example) _x_ C:\\dir \\ &amp;",
+    "`**a** &amp; \\*`": "<code>**a** &amp; \\*</code>",
+    "*Note: *this* one": "*Note: <em>this</em> one",
+    "*a **b* c": "<em>a **b</em> c",
+    "Total** and 2**3": "Total** and 2**3",
+    "** a ** b": "<strong> a </strong> b",
+    "[1] and [Docs](https://a.example)": "[1] and <a https://a.example>Docs</a>",
+    "[a [b]](https://a.example)": "<a https://a.example>a [b]</a>",
+    "[w](https://a.example/F_(b)_c?x=1&amp;y=2 \"Title\")": "<a https://a.example/F_(b)_c?x=1&y=2>w</a>",
+    "![Chart](https://a.example/x.png) and Hi! [x](https://a.example)": "<a https://a.example/x.png>Chart</a> and Hi! <a https://a.example>x</a>",
+    "**[bad](javascript:alert(1))** [spaces](https://a b)": "<strong>bad</strong> spaces",
+    "[in [side](https://b.example)](https://a.example)": "[in <a https://b.example>side</a>](https://a.example)",
+    "open **bold and [half](https://a.exa": "open <strong>bold and [half](https://a.exa</strong>",
+    "one  \ntwo\nthree": "one<br></br>two three",
+  }
+  for (const [text, html] of Object.entries(cases)) assert.equal(drawn(text), `<p>${html}</p>`, text)
+  assert.equal(drawn("1. a\n\ntext\n\n2. b\n3) c"), "<ol><li>a</li></ol><p>text</p><ol 2><li>b</li><li>c</li></ol>")
+  assert.equal(drawn("#tag and ####### x\n>quote"), "<p>#tag and ####### x</p><blockquote><p>quote</p></blockquote>")
+  assert.equal(drawn("````md\n```js\nx\n```\n````\nafter\n~~~\n**a**"), "<pre><code>```js\nx\n```</code></pre><p>after</p><pre><code>**a**</code></pre>")
+  // Marks without an end make neither a deep tree nor much work.
+  for (const piece of ["*a ", "**a ", "_a *b ", "**a *b _c ~~d ", "[", "[a](", "[a](b", "![", "a*", "***", "&", "\\", "`", "~~", "[a](https://a.example/(", "*a **b* c** "]) {
+    let best = Infinity
+    for (let i = 0; i < 5 && best > 40; i++) { const from = performance.now(); drawn(piece.repeat(Math.ceil(90_000 / piece.length))); best = Math.min(best, performance.now() - from) }
+    assert.ok(best < 200, `${piece}: ${best.toFixed(0)} ms`)
+  }
+  const { doc } = createSyntheticDom(), deep = renderPrimitive({ id: "m", type: "markdown", props: { text: "*a **b _c ~~d __e ".repeat(3000) + "*".repeat(99) } }, makeTools(doc, makeFakeView({}).view, "m").tools)
+  const depth = (el) => 1 + Math.max(0, ...el.children.map(depth))
+  assert.ok(depth(deep.element) < 12)
+})
+
+test("metric: no gap before a degree or a percent sign", () => {
+  const { doc } = createSyntheticDom(), tight = (unit) => findAll(renderPrimitive({ id: "m", type: "metric", props: { label: "x", value: 6, ...(unit ? { unit } : {}) } }, makeTools(doc, makeFakeView({}).view, "m").tools).element, (e) => e.getAttribute("data-part") === "value-row")[0].getAttribute("data-tight")
+  assert.deepEqual(["°", "%", "km", undefined].map(tight), ["true", "true", null, null])
+  assert.match(GENUI_THEME_CSS, /data-tight="true"\]\)\{gap:0;\}/)
 })
 
 test("diagram renders all 5 kinds and enforces finite clamping & 200-shape limit (RT-22)", () => {

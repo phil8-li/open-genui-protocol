@@ -1,11 +1,10 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#fafafc">
-  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0c0d12">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#fafafc">
   <title>Open GenUI Protocol — Streaming intelligent UI without losing focus</title>
   <meta name="description" content="Stream Markdown, declarative JSX primitives, reactive state, and keyed JSON into coherent browser UI with Open GenUI Protocol v0.4.0 — MIT TypeScript, zero runtime dependencies.">
   <meta name="robots" content="index,follow,max-image-preview:large">
@@ -35,7 +34,12 @@
     html.classList.add('js-ready');
     if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
     if (!location.hash) window.scrollTo(0, 0);
-    try { if (localStorage.getItem('genui-theme') === 'dark') html.dataset.theme = 'dark'; } catch {}
+    try {
+      if (localStorage.getItem('genui-theme') === 'dark') {
+        html.dataset.theme = 'dark';
+        document.querySelector('meta[name="color-scheme"]').content = 'dark';
+      }
+    } catch {}
     setTimeout(() => {
       html.classList.add('ready');
       if (!html.classList.contains('interactive')) html.classList.add('unavailable');
@@ -158,7 +162,7 @@
     <a class="wide" href="#demo">Studio</a>
     <a class="wide" href="#architecture">Architecture</a>
     <a class="wide" href="#performance">Performance</a>
-    <button id="theme-toggle" aria-label="Dark mode" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/></svg></button>
+    <button id="theme-toggle" data-theme-toggle aria-label="Dark mode" aria-pressed="false"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18Z" fill="currentColor"/></svg></button>
     <a class="btn secondary" href="https://github.com/phil8-li/open-genui-protocol">GitHub</a>
     <a class="btn primary" href="#start">Get started</a>
   </nav>
@@ -196,7 +200,8 @@
           </div>
           <div class="stage-live genui-stage">
             <div id="hero-live"></div>
-            <div class="stage-meta" id="hero-meta" role="status">Streaming compiler ready.</div>
+            <span class="visually-hidden" role="status" id="hero-done"></span>
+            <div class="stage-meta" id="hero-meta">Streaming compiler ready.</div>
           </div>
         </div>
       </div>
@@ -300,7 +305,7 @@
             <td>Compact &amp; fast</td>
             <td>Low latency when matched</td>
             <td>Verbose CSS/JS boilerplate</td>
-            <td class="col-accent">Zero style props; 0.29 ms for 907 chunks</td>
+            <td class="col-accent">Zero style props; 0.28 ms for 907 chunks</td>
           </tr>
           <tr>
             <th scope="row">Coherent rendering</th>
@@ -319,7 +324,7 @@
         </tbody>
       </table>
     </div>
-    <div class="essay" style="margin-top: var(--head-gap);">
+    <div class="essay">
       <h3>Before vs after: “Compare Sunday’s weather in Seattle and Portland.”</h3>
       <p>Two rigid city templates repeat every label and hide the actual takeaway. Open GenUI composes the exact comparison the question asked for: a headline verdict, winner badge, aligned table, and morning/afternoon/evening guidance.</p>
     </div>
@@ -340,13 +345,13 @@
   <section id="format-minimal" class="wrap section" aria-labelledby="format-heading">
     <div class="essay">
       <h2 id="format-heading">Creating a new response format</h2>
-      <p>A model produces better interfaces when the format feels like things it already knows: Markdown for prose, a tiny <code>&lt;state&gt;</code> declaration for reactive numbers and strings, and clean JSX tags that need zero styling attributes. Here is a complete working counter in nine lines.</p>
+      <p>A model produces better interfaces when the format feels like things it already knows: Markdown for prose, a tiny <code>&lt;state&gt;</code> declaration for reactive numbers and strings, and clean JSX tags that need zero styling attributes. Here is a complete working counter in ten lines.</p>
     </div>
     <div class="format-split" id="bake-sale-split">
       <div class="ba-col">
         <div class="ba-label">
-          <span>Bake sale · 9-line source</span>
-          <button type="button" id="bake-sale-structure" aria-pressed="false" style="min-height: 36px; font-size: .8125rem;">Show structure</button>
+          <span>Bake sale · 10-line source</span>
+          <button type="button" id="bake-sale-structure" aria-pressed="false">Show structure</button>
         </div>
         <div class="source-blocks" id="bake-sale-source">
           <div class="source-block" data-block="state"><span class="source-label">Reactive State</span><pre></pre></div>
@@ -369,12 +374,12 @@
         </div>
         <div class="deep-grid">
           <article class="showcase-card">
-            <div class="showcase-prompt"><span>Wristwatch dimensions guide</span><span>36 · 40 · 44 mm</span></div>
+            <div class="showcase-prompt"><h4>Wristwatch dimensions guide</h4><span>36 · 40 · 44 mm</span></div>
             <div class="showcase-body genui-stage" id="wristwatch-live"></div>
             <div class="showcase-foot"><span>Switch case diameter to resize the SVG callouts, four tabular metrics, fit badge, and reference table in lockstep.</span></div>
           </article>
           <article class="showcase-card">
-            <div class="showcase-prompt"><span>Coastal sunset simulator (38°N)</span><span>240°–300° azimuth</span></div>
+            <div class="showcase-prompt"><h4>Coastal sunset simulator (38°N)</h4><span>240°–300° azimuth</span></div>
             <div class="showcase-body genui-stage" id="sunset-live"></div>
             <div class="showcase-foot"><span>Scrub any day of the year (1–365) or jump to solstices and equinoxes to shift the sun along the Pacific horizon.</span></div>
           </article>
@@ -390,15 +395,15 @@
 
       <div class="sub-block">
         <div class="sub-head">
-          <h3>3. Good defaults give the model fewer decisions to get right</h3>
+          <h3>3. Defaults carry the craft, so the model does not have to</h3>
           <p>Every one of the 25 core components looks composed with <strong>zero style properties set</strong>, both alone and beside siblings. The rule is simple: <strong>consistent when it is the same component</strong> (every metric uses tabular numerals; every touch control holds 44 px; every nested card steps down to a quiet sunken surface), and <strong>coherent across the overall UX</strong> when a model invents a layout for an unanticipated question.</p>
         </div>
       </div>
 
       <div class="sub-block">
         <div class="sub-head">
-          <h3>4. Rich answers can be token-efficient</h3>
-          <p>Leaving layout rules, CSS tokens, and interaction plumbing inside the runtime cuts emitted payload size dramatically. On the 240-node streaming answer in <code>bench-v04.mjs</code>, the declarative format is <strong>44% smaller raw</strong> and <strong>53% smaller gzipped</strong> than raw protocol JSON — and smaller still than equivalent hand-coded HTML + CSS + JavaScript.</p>
+          <h3>4. An interactive answer can still be a short text</h3>
+          <p>Layout rules, design tokens, and interaction plumbing stay inside the runtime, so the model does not write them. On the 240-node answer in <code>bench-v04.mjs</code>, the declarative format is <strong>44% smaller raw</strong> and <strong>53% smaller gzipped</strong> than the same answer as protocol JSON. Bare HTML of the same words is smaller again, but it has no layout, no local state, and buttons that do nothing.</p>
         </div>
         <div class="byte-compare">
           <div class="byte-card" data-highlight="true">
@@ -411,15 +416,36 @@
             <span>Equivalent protocol 2 JSON (1,504 B gzip)</span>
             <small>Same 240-node answer emitted as raw wire JSON</small>
           </div>
+          <div class="byte-card">
+            <strong>8,770 B</strong>
+            <span>Bare HTML (556 B gzip)</span>
+            <small>Same words and tags · no styles, state, or behavior</small>
+          </div>
         </div>
       </div>
 
       <div class="sub-block">
         <div class="sub-head">
-          <h3>5. Answers can be useful while incomplete</h3>
-          <p>The streaming compiler tracks a single forward cursor with zero rereads. As chunks arrive, it auto-closes open tags and Markdown blocks on the fly, emits atomic protocol 2 patches, fires async <code>onResolveAsset</code> hooks the instant an asset tag closes, and keeps user-owned slider, tab, and text values intact while later tokens stream in below.</p>
+          <h3>5. A half-finished answer already works</h3>
+          <p>The streaming compiler moves one cursor forward and reads no character more than twice. As chunks arrive, it auto-closes open tags and Markdown blocks on the fly, emits atomic protocol 2 patches, fires async <code>onResolveAsset</code> hooks the instant an asset tag closes, and keeps user-owned slider, tab, and text values intact while later tokens stream in. In this demo the text stops in the middle of a tag: move the slider first, then send the next chunk.</p>
         </div>
-        <div class="stream-wrap genui-stage" id="stream-timeline-live"></div>
+        <div class="sandbox-stage" id="stream-stage">
+          <div class="stage-bar">
+            <span class="stage-title">Stopped in the middle of a tag</span>
+            <div class="stage-controls">
+              <button type="button" id="stream-next">Send next chunk</button>
+              <button type="button" id="stream-rest">Send the rest</button>
+              <button type="button" id="stream-again">Start again</button>
+            </div>
+          </div>
+          <div class="sandbox-split">
+            <div class="sandbox-pane"><pre id="stream-source"></pre></div>
+            <div class="sandbox-pane genui-stage">
+              <div id="stream-live"></div>
+              <div class="stage-meta" id="stream-status" role="status"></div>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div class="sub-block" id="sandbox-section">
@@ -518,10 +544,11 @@
         <div class="pipeline-pane">
           <div class="ba-label">
             <h3>Live pipeline: Launch tasks</h3>
-            <button type="button" id="pipeline-replay" style="min-height: 36px; font-size: .8125rem;"><svg aria-hidden="true"><use href="#signal"/></svg>Replay stream</button>
+            <button type="button" id="pipeline-replay"><svg aria-hidden="true"><use href="#signal"/></svg>Replay stream</button>
           </div>
           <pre id="pipeline-source"></pre>
-          <div class="pipeline-log" id="pipeline-log" role="status">Waiting for stream…</div>
+          <div class="pipeline-log" id="pipeline-log">Waiting for stream…</div>
+          <span class="visually-hidden" role="status" id="pipeline-done"></span>
         </div>
         <div class="pipeline-pane genui-stage" id="pipeline-live"></div>
       </div>
@@ -534,10 +561,10 @@
       <p>Adding a compiler, reactive state graph, and 12 new primitives to the streaming hot path can easily double main-thread CPU if left unchecked. We profiled v0.3.0 end to end, eliminated negative-index property lookups, coalesced adjacent sibling splices, walked data-binding pointer tries side by side, and skipped unchanged DOM attribute writes — then gated every speedup in <code>bench-v04.mjs</code> by running v0.3.0 (<code>4c22d90</code>) and v0.4.0 in turn on the same Apple M5 Pro (Node v26.8.2, Chrome 160).</p>
     </div>
     <div class="bench-cards">
-      <div class="bench-card"><strong>90.2×</strong><span>H1 · Streaming 907 chunks (CPU)</span><small>139.50 ms → 1.55 ms · workload vs 0.3.0 snapshots</small></div>
-      <div class="bench-card"><strong>10.5×</strong><span>H2 · Chrome layout per chunk</span><small>129.30 ms → 12.30 ms · 15.7× vs raw HTML</small></div>
-      <div class="bench-card"><strong>15.0×</strong><span>H3 · 256 front inserts</span><small>2.752 ms → 0.184 ms · 9,744 siblings</small></div>
-      <div class="bench-card"><strong>21.6×</strong><span>H4 · 1,000 bound readers</span><small>0.367 ms → 0.017 ms · 294.1× on H5 visible</small></div>
+      <div class="bench-card"><strong>96.9×</strong><span>H1 · Streaming 907 chunks (CPU)</span><small>146.25 ms → 1.51 ms · 0.3.0 host reads the text again per chunk · same small events on both sides: 1.8× as objects, 1.5× as JSON</small></div>
+      <div class="bench-card"><strong>10.8×</strong><span>H2 · Chrome layout per chunk</span><small>139.76 ms → 12.90 ms · same workload as H1 · 18.6× vs raw HTML</small></div>
+      <div class="bench-card"><strong>14.1×</strong><span>H3 · 256 front inserts</span><small>2.922 ms → 0.207 ms · 9,744 siblings</small></div>
+      <div class="bench-card"><strong>22.1×</strong><span>H4 · 1,000 bound readers</span><small>0.398 ms → 0.018 ms · 266.8× on H5 visible</small></div>
     </div>
     <div class="compat-wrap" tabindex="0" role="region" aria-labelledby="perf-heading">
       <table class="compat-table">
@@ -551,18 +578,20 @@
           </tr>
         </thead>
         <tbody>
-          <tr><th scope="row">H1 · Stream 907 chunks → 240 nodes (CPU)</th><td>Workload (<code>./compile</code> vs per-chunk snapshot)</td><td>139.497 ms</td><td>1.547 ms</td><td class="col-accent">90.2× (p95 1.982 ms)</td></tr>
-          <tr><th scope="row">S4 · Same 597 small-op events (CPU)</th><td>Like-for-like incremental ops on both versions</td><td>2.190 ms</td><td>0.334 ms</td><td class="col-accent">6.6× (p95 0.370 ms)</td></tr>
-          <tr><th scope="row">H2 · Stream 907 chunks to <code>./dom</code> (Chrome)</th><td>Wall time with layout forced after every chunk</td><td>129.300 ms</td><td>12.300 ms</td><td class="col-accent">10.5× (15.7× vs raw HTML)</td></tr>
-          <tr><th scope="row">H3 · 256 inserts at front of 9,744 siblings</th><td>JSON wire text, CPU median (n=40)</td><td>2.752 ms</td><td>0.184 ms</td><td class="col-accent">15.0× (p95 0.253 ms)</td></tr>
-          <tr><th scope="row">H4 · One data write with 1,000 readers</th><td>Trie-guided binding invalidation, CPU (n=200)</td><td>0.367 ms</td><td>0.017 ms</td><td class="col-accent">21.6× (p95 0.026 ms)</td></tr>
-          <tr><th scope="row">H5 · 100 events beside 1,000 buttons</th><td><code>inputRetention: "visible"</code>, CPU (n=20)</td><td>56.464 ms</td><td>0.192 ms</td><td class="col-accent">294.1× (p95 0.276 ms)</td></tr>
-          <tr><th scope="row">F1 · Cold start 10,000 nodes from JSON</th><td>Honest floor: dominated by V8 <code>JSON.parse</code></td><td>4.941 ms</td><td>2.297 ms</td><td>2.2× (p95 4.085 ms)</td></tr>
-          <tr><th scope="row">F6 · Mount 10,000 text nodes (Chrome)</th><td>Honest floor: initial browser DOM creation</td><td>24.735 ms</td><td>22.470 ms</td><td>1.1× (p95 28.250 ms)</td></tr>
+          <tr><th scope="row">H1 · Stream 907 chunks → 240 nodes (CPU)</th><td>Workload (<code>./compile</code> vs per-chunk snapshot)</td><td>146.255&nbsp;ms</td><td>1.510&nbsp;ms</td><td class="col-accent">96.9× (p95 1.958&nbsp;ms)</td></tr>
+          <tr><th scope="row">S4 · The same 597 small operations (CPU)</th><td>Same operations. 0.4.0 through its in-process path from <code>./compile</code></td><td>2.292&nbsp;ms</td><td>0.369&nbsp;ms</td><td class="col-accent">6.2× (p95 0.510&nbsp;ms)</td></tr>
+          <tr><th scope="row">S4b · The same, as host objects (CPU)</th><td>Like for like: same input on both</td><td>2.283&nbsp;ms</td><td>1.243&nbsp;ms</td><td>1.8× (p95 1.598&nbsp;ms)</td></tr>
+          <tr><th scope="row">S4c · The same, as JSON text (CPU)</th><td>Like for like: same input on both</td><td>1.283&nbsp;ms</td><td>0.884&nbsp;ms</td><td>1.5× (p95 1.400&nbsp;ms)</td></tr>
+          <tr><th scope="row">H2 · Stream 907 chunks to <code>./dom</code> (Chrome)</th><td>Wall time with layout forced after every chunk</td><td>139.765&nbsp;ms</td><td>12.905&nbsp;ms</td><td class="col-accent">10.8× (18.6× vs raw HTML)</td></tr>
+          <tr><th scope="row">H3 · 256 inserts at front of 9,744 siblings</th><td>JSON wire text, CPU median (n=40)</td><td>2.922&nbsp;ms</td><td>0.207&nbsp;ms</td><td class="col-accent">14.1× (p95 0.240&nbsp;ms)</td></tr>
+          <tr><th scope="row">H4 · One data write with 1,000 readers</th><td>Trie-guided binding invalidation, CPU (n=200)</td><td>0.398&nbsp;ms</td><td>0.018&nbsp;ms</td><td class="col-accent">22.1× (p95 0.034&nbsp;ms)</td></tr>
+          <tr><th scope="row">H5 · 100 events beside 1,000 buttons</th><td><code>inputRetention: "visible"</code>, CPU (n=20)</td><td>60.830&nbsp;ms</td><td>0.228&nbsp;ms</td><td class="col-accent">266.8× (p95 0.269&nbsp;ms)</td></tr>
+          <tr><th scope="row">F1 · Cold start 10,000 nodes from JSON</th><td>Honest floor: dominated by V8 <code>JSON.parse</code></td><td>5.499&nbsp;ms</td><td>2.481&nbsp;ms</td><td>2.2× (p95 3.984&nbsp;ms)</td></tr>
+          <tr><th scope="row">F6 · Mount 10,000 text nodes (Chrome)</th><td>Honest floor: initial browser DOM creation</td><td>24.985&nbsp;ms</td><td>24.140&nbsp;ms</td><td>1× (p95 25.260&nbsp;ms)</td></tr>
         </tbody>
       </table>
     </div>
-    <p class="bench-note">Compiler alone without a session: 225 chunks in 0.086 ms, 907 chunks in 0.29 ms, 3,657 chunks in 1.089 ms. Wide-list gate (<code>bench-wide.mjs</code>): <code>./tree</code> p50 0.651 ms (p95 1.001 ms); <code>./surface</code> p50 0.160 ms (p95 0.209 ms). See <a href="https://github.com/phil8-li/open-genui-protocol/blob/main/docs/PERFORMANCE.md">docs/PERFORMANCE.md</a> for full methodology.</p>
+    <p class="bench-note">The middle one of three runs. Compiler alone without a session: 225 chunks in 0.086 ms, 907 chunks in 0.295 ms, 3,657 chunks in 1.126 ms. Wide-list gate (<code>bench-wide.mjs</code>): <code>./tree</code> p50 0.658 ms (p95 0.959 ms); <code>./surface</code> p50 0.157 ms (p95 0.191 ms). See <a href="https://github.com/phil8-li/open-genui-protocol/blob/main/docs/PERFORMANCE.md">docs/PERFORMANCE.md</a> for full methodology.</p>
   </section>
 
   <section id="security" class="wrap section" aria-labelledby="security-heading">
@@ -594,7 +623,7 @@
     <dl class="facts">
       <div><dt>9</dt><dd>ES module entry points</dd></div>
       <div><dt>0</dt><dd>Runtime dependencies</dd></div>
-      <div><dt>450+</dt><dd>Node tests</dd></div>
+      <div><dt>470+</dt><dd>Node tests</dd></div>
       <div><dt>25</dt><dd>Core components</dd></div>
     </dl>
   </section>
@@ -606,7 +635,7 @@
       <table class="compat-table">
         <thead><tr><th scope="col">Environment</th><th scope="col">Status</th><th scope="col">What was tested</th></tr></thead>
         <tbody>
-          <tr><th scope="row">Node.js 22, 24, 26</th><td>Tested</td><td>Clean install, build, typecheck, 450+ Node tests, packed consumer with and without React</td></tr>
+          <tr><th scope="row">Node.js 22, 24, 26</th><td>Tested</td><td>Clean install, build, typecheck, 470+ Node tests, packed consumer with and without React</td></tr>
           <tr><th scope="row">Chromium 153 &amp; Chrome 159–160</th><td>Tested</td><td>93+ control/event combinations, CDP IME composition, scope switching, focus recovery, 5,000 random events, Chrome layout benchmarks</td></tr>
           <tr><th scope="row">TypeScript 5.9 &amp; React 19</th><td>Tested</td><td>Strict NodeNext &amp; bundler types; React 19 in browser/server, React 18 on server only</td></tr>
           <tr><th scope="row">Safari, Firefox &amp; mobile</th><td>Not verified</td><td>Not yet tested in Safari/Firefox apps, mobile touch keypads, system IMEs, or screen readers</td></tr>
@@ -682,7 +711,8 @@ node site/serve.mjs</code><button data-copy aria-label="Copy test commands"><svg
       <label>Transition hint<select id="hint"><option>none</option><option>fade</option><option>morph</option></select></label>
       <button id="tick"><svg aria-hidden="true"><use href="#signal"/></svg>Tick Price</button>
       <small>Page-wide</small>
-      <div class="swatches" role="group" aria-label="Accent swatch">Accent swatch<button aria-label="Violet" data-color="violet" aria-pressed="true"></button><button aria-label="Blue" data-color="blue" aria-pressed="false"></button><button aria-label="Teal" data-color="teal" aria-pressed="false"></button></div>
+      <button type="button" data-theme-toggle aria-pressed="false">Dark mode</button>
+      <div class="swatches" role="group" aria-label="Accent">Accent<button aria-label="Violet" data-color="violet" aria-pressed="true"></button><button aria-label="Blue" data-color="blue" aria-pressed="false"></button><button aria-label="Teal" data-color="teal" aria-pressed="false"></button></div>
     </aside>
     <div id="specimen">
       <span class="tag">rev #4 · COW</span><div class="art"></div>
@@ -692,7 +722,7 @@ node site/serve.mjs</code><button data-copy aria-label="Copy test commands"><svg
     <noscript>JavaScript is needed to scrub revisions. <a href="./index.md">Read about tree updates</a>.</noscript>
   </div>
   <div class="footer-band">
-    <div class="lead"><p class="promise">Keep drafts through every streamed chunk.</p><p>Start with 9 lines of Markdown and JSX, then test atomic rollback.</p><a class="btn primary" href="#start">Get started <svg aria-hidden="true"><use href="#arrow"/></svg></a><a class="btn secondary" href="https://github.com/phil8-li/open-genui-protocol"><svg aria-hidden="true"><use href="#icon-github"/></svg>GitHub</a></div>
+    <div class="lead"><p class="promise">Keep drafts through every streamed chunk.</p><p>Start with ten lines of Markdown and JSX, then test atomic rollback.</p><a class="btn primary" href="#start">Get started <svg aria-hidden="true"><use href="#arrow"/></svg></a><a class="btn secondary" href="https://github.com/phil8-li/open-genui-protocol"><svg aria-hidden="true"><use href="#icon-github"/></svg>GitHub</a></div>
     <nav class="cols" aria-label="Footer">
       <div><strong>Use it</strong><a href="#showcases">Examples</a><a href="#demo">Studio</a><a href="./replay.html">Replay</a><a href="./inspector.html">Inspector</a><a href="./compare/">Compare</a><a href="./setup.md">Setup guide</a><a href="./llms.txt">llms.txt</a><a href="./index.md">Markdown</a></div>
       <div><strong>Project</strong><a href="https://github.com/phil8-li/open-genui-protocol">GitHub</a><a href="https://github.com/phil8-li/open-genui-protocol/blob/main/CONTRIBUTING.md">Contributing</a><a href="https://github.com/phil8-li/open-genui-protocol/issues">Issues</a></div>

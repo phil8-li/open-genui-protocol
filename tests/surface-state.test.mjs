@@ -25,8 +25,9 @@ test("a start declares names, a reference reads them, and a later default reache
 })
 
 test("an object with $state is content without a declared name, with other keys, or deeper than a binding", () => {
+  // Only a name that the compiler calculates is empty without a value.
   const { view } = open([{ id: "r", type: "row", cells: { a: { $state: "none" }, b: { $state: "x", more: 1 }, c: [{ $state: "x" }], d: { deep: { $state: "x" } }, e: { $state: 5 }, f: { $state: "=1" } } }, { id: "a", type: "field", label: "State", state: "CA" }], {}, { state: { x: 1 } })
-  assert.deepEqual(props(view, "r").cells, { a: { $state: "none" }, b: { $state: "x", more: 1 }, c: [{ $state: "x" }], d: { deep: { $state: "x" } }, e: { $state: 5 }, f: { $state: "=1" } })
+  assert.deepEqual(props(view, "r").cells, { a: { $state: "none" }, b: { $state: "x", more: 1 }, c: [{ $state: "x" }], d: { deep: { $state: "x" } }, e: { $state: 5 } })
   assert.equal(props(view, "a").state, "CA")
 })
 
@@ -77,6 +78,44 @@ test("invariant 5: no event changes what the user chose; a new default waits bel
   assert.deepEqual([session.getState("s"), changes.at(-1).cause], [{ n: 8 }, "snapshot"])
   view.clearInput("a")
   assert.equal(session.getState("s").n, 0)
+})
+
+test("invariant 5: a name that comes after the user's value takes the newest one, and no other name does", () => {
+  const { session, view, send, changes } = open([slider("a", "n"), slider("b", "n"), slider("c", "other"), text("t", { $state: "n" })], {}, {})
+  view.setInput("a", "3"); view.setInput("b", "5"); view.setInput("a", "4"); view.setInput("c", "9")
+  assert.deepEqual(["a", "b", "c"].map((id) => view.getNode(id).input.value), ["4", "5", "9"])
+  send({ op: "state", name: "n", value: 1 })
+  assert.deepEqual([["a", "b", "c"].map((id) => view.getNode(id).input.value), session.getState("s"), props(view, "t").text, view.inputs().length], [["4", "4", "9"], { n: 4 }, "4", 3])
+  // The view of "a" is what it was.
+  assert.deepEqual([...changes.at(-1).updated].sort(), ["b", "t"])
+  // A default that comes with a new start counts as a declaration, too.
+  session.receive(start([slider("c", "other")], { state: { other: 1 } }, 5))
+  assert.deepEqual([view.getNode("c").input, session.getState("s")], [{ value: "9", source: "user" }, { other: 9 }])
+})
+
+test("a control that gets its name later keeps its value, unless the user chose one for the name", () => {
+  const { session, view, send } = open([{ id: "a", type: "slider", label: "A" }, { id: "b", type: "slider", label: "B" }, slider("c", "m"), { id: "p", type: "field", label: "P", kind: "password" }], {}, { state: { n: 1, m: 1, secret: "none" } })
+  view.setInput("a", "6"); view.setInput("b", "7"); view.setInput("c", "8"); view.setInput("p", "hunter2")
+  send({ op: "set", nodeId: "a", props: { stateKey: "n" } }, { op: "set", nodeId: "b", props: { stateKey: "m" } }, { op: "set", nodeId: "p", props: { stateKey: "secret", kind: "text" } })
+  assert.deepEqual([["a", "b", "c", "p"].map((id) => view.getNode(id).input.value), session.getState("s")], [["6", "8", "8", "none"], { n: 6, m: 8, secret: "none" }])
+  assert.equal(JSON.stringify(session.checkpoint()).includes("hunter2"), false)
+})
+
+test("a value that the service has gives way to the default of its new name", () => {
+  const { session, view, send } = open([slider("a", "n"), { id: "go", type: "button", text: "Go", liveAction: true, action: { name: "go", args: { n: { $input: "a" } } } }], { onAction: () => ({ status: "succeeded" }) }, {})
+  view.setInput("a", "6")
+  assert.equal(view.act("go").ok, true)
+  send({ op: "state", name: "n", value: 1 })
+  assert.deepEqual([view.getNode("a").input, session.getState("s")], [{ value: "1", source: "server" }, { n: 1 }])
+})
+
+test("a calculated value without a result is absent on the fast way and on the general one", () => {
+  const { session, view } = open([{ id: "one", type: "metric", label: "M", value: { $state: "=1" } }, { id: "two", type: "metric", label: { $state: "=2" }, value: { $state: "=1" } }], {}, {})
+  for (const value of [2, null, 3, null]) {
+    assert.equal(session.setState("s", { "=1": value, "=2": "M" }, "derived"), true)
+    assert.deepEqual(props(view, "one"), props(view, "two"))
+    assert.equal(Object.hasOwn(props(view, "one"), "value"), value !== null)
+  }
 })
 
 test("local verbs change values at once, while the surface streams, and never reach the host", () => {

@@ -14,9 +14,21 @@ There are no tags and no npm releases. A version is a commit on `main`.
 
 ### Changed
 
-- `./surface`, `./dom`, and `./react` ship targeted hot-path optimizations (P1–P13): batched sibling splices, trie-guided data binding invalidation, lazy view invalidation, scoped `inputRetention: "visible"` rebuilds, single-pass event parsing and `OwnedEvent` in-process delivery, cached common DOM attribute sync, allocation-free focus ancestor checks, and child-to-parent incremental listener dispatch in `./react`. `bench-v04.mjs` measures 10.5x–294.1x speedups across all primary paths against 0.3.0. [Performance](docs/PERFORMANCE.md#v040-vs-v030)
+- `./surface`, `./dom`, and `./react` ship targeted hot-path optimizations (P1–P13): batched sibling splices, trie-guided data binding invalidation, lazy view invalidation, scoped `inputRetention: "visible"` rebuilds, single-pass event parsing and `OwnedEvent` in-process delivery, cached common DOM attribute sync, allocation-free focus ancestor checks, and child-to-parent incremental listener dispatch in `./react`. `bench-v04.mjs` measures 10.8x–266.8x speedups across all primary paths against 0.3.0, and 1.8x (host objects) and 1.5x (JSON text) for a stream of small events with the same input on both sides. [Performance](docs/PERFORMANCE.md#v040-vs-v030)
 - `updated` of a change no longer lists a node that nobody read when only the raw value differs and the shown value is the same, such as `5` and `"5"` in a text.
-- Shipped gzip size budgets were updated for 0.4.0: `./surface` 40,991 B (budget 42,221), `./compile` 36,031 B (budget 37,112), `./dom` 29,207 B (budget 30,084), `./theme` 6,071 B (budget 6,254), `./react` 2,281 B (budget 2,350), and `./inspect` 6,364 B (budget 6,555). [Sizes](docs/PERFORMANCE.md#size)
+- Shipped gzip size budgets were updated for 0.4.0: `./surface` 41,477 B (budget 42,702), `./compile` 37,122 B (budget 37,822), `./dom` 31,200 B (budget 32,136), `./theme` 6,663 B (budget 6,767), `./react` 2,281 B (budget 2,350), and `./inspect` 6,364 B (budget 6,555). [Sizes](docs/PERFORMANCE.md#size)
+
+### Limits and guarantees
+
+- A control can come before the `state` that it is bound to. What the user gave it becomes the value of the state and is never replaced by the default.
+- A list or an object that holds others costs a step for each part of each copy, so a few short lines cannot make a value of a million parts. A tag whose name has more than 128 characters is left out, and its content stays. `maxTextLength` holds however the text is cut into chunks.
+- A `sandbox` frame has the tokens of its place in the page from the first draw on, follows a change of the color scheme or of an attribute around it, and loads at most once for changes within 100 ms.
+- A growing `markdown` keeps its links and text nodes, so focus and selection stay.
+- A line that begins with `#tag` or `>quote` is prose or a quote. The drawing of a `markdown` ends for every text, and one kind of mark is open once at most, so neither its time nor its depth grows faster than the text.
+- `markdown` reads links, code and marks inside each other, `_italic_`, `__bold__`, `~~struck~~`, backslashes and entities. [The part of Markdown that is read](docs/API.md#the-markdown-that-is-read)
+- The time for one tag follows its length, also when braces in it have no end.
+- A shape of a `diagram` without a value is left out alone. The other shapes stay.
+- After a restore a calculated value is empty, and no reference shows. Compile the text again with a new epoch to bring it back. [After a reload](docs/API.md#after-a-reload)
 
 ## 0.3.0
 

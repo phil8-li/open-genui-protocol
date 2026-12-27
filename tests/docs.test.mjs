@@ -35,6 +35,9 @@ const samples = {
     ["", "", /opened \[\][\s\S]*pending[\s\S]*Approved 40[\s\S]*already_done/],
     ["", "", /rating[\s\S]*unknown_component/],
     ["", "", /^We raised \*\*\$2\.00\*\*\.\n\{ cookies: 2 \} We raised \*\*\$4\.00\*\*\.\n2 Sell a cookie\n$/],
+    [`import { createSurfaceSession } from "@phil8-li/open-genui-protocol/surface"; import { createStreamCompiler } from "@phil8-li/open-genui-protocol/compile"
+      const text = "<state n={1} twice={n * 2} />\\n<slider label=\\"n\\" bind=\\"n\\" max={9} />\\n<metric label=\\"Twice\\" value={twice} />", first = createSurfaceSession(); { const compiler = createStreamCompiler(); compiler.pipe(first); compiler.write(text); compiler.end() }
+      first.surface("answer").setInput("c-1", "4"); const stored = { text, checkpoint: first.checkpoint() }, session = createSurfaceSession()`, `console.log(session.surface("answer").getNode("c-2").props.value)`, /^8\n$/],
     ["", "", /^4 completed 2[\s\S]*Leave at the door/],
     [`import { createSyntheticDom } from "./fixtures/dom.mjs"; import { checkoutEvents } from "./fixtures/checkout-replay.mjs"
       const dom = createSyntheticDom(), document = { querySelector: () => dom.root }`, `checkoutEvents.forEach(onEvent); console.log(root.children.length, state.status)`, /^\d+ completed/],

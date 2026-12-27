@@ -1,5 +1,5 @@
 import { commonProps } from "./catalog.js";
-import { isBinding, stateRef } from "./live-tree.js";
+import { isBinding, seen, stateRef } from "./live-tree.js";
 import { isRecord, isStateName, lookup, put } from "./protocol.js";
 const compiled = new WeakMap();
 export function readCatalog(catalog) {
@@ -57,7 +57,7 @@ export function follow(raw, scope) {
     if (isBinding(raw))
         return lookup(scope.data, raw.$bind);
     const name = stateRef(raw), cell = name === undefined ? undefined : scope.local(name);
-    return cell ? name[0] === "=" && cell.value === null ? undefined : cell.value : CONTENT;
+    return cell ? seen(name, cell) : name !== undefined && /^=\d+$/.test(name) ? undefined : CONTENT;
 }
 export const isContent = (value) => value === CONTENT;
 export function resolve(props, scope, rules) {

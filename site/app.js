@@ -4,7 +4,7 @@ const nav = $('.nav');
 const hero = $('#top');
 const footer = $('footer');
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-const theme = $('#theme-toggle');
+const themeToggles = document.querySelectorAll('[data-theme-toggle]');
 const shaders = import('./shader.js').catch(() => null);
 const fontsReady = document.fonts.ready;
 const visualReady = shaders.then(module => module?.visualReady);
@@ -35,15 +35,15 @@ for (const type of ['wheel', 'pointerdown']) {
 }
 function recolor() {
   const dark = root.dataset.theme === 'dark';
-  theme.setAttribute('aria-pressed', String(dark));
+  for (const toggle of themeToggles) toggle.setAttribute('aria-pressed', String(dark));
+  // The page is light until somebody chooses, whatever the system prefers, so one color for the browser follows the page.
   const bg = getComputedStyle(root).getPropertyValue('--bg').trim();
-  for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
-    if (bg) meta.setAttribute('content', bg);
-  }
+  if (bg) $('meta[name="theme-color"]').setAttribute('content', bg);
+  $('meta[name="color-scheme"]').setAttribute('content', dark ? 'dark' : 'light');
   shaders.then(module => module?.retint());
 }
 recolor();
-theme.onclick = () => {
+for (const toggle of themeToggles) toggle.onclick = () => {
   root.classList.add('theme-switching');
   root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
   try { localStorage.setItem('genui-theme', root.dataset.theme); } catch {}

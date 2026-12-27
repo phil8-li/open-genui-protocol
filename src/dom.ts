@@ -800,6 +800,8 @@ export function mountSurface(
             wasOver = true; return
           }
           overTables.delete(node.id); setText(capText, label)
+          // `./compile` gives this name to a table of Markdown that has no heading.
+          setAttr(capText, "data-part", label === "Table" ? "name" : null)
           const selectable = p.selectable === true && !!n.input, sel = fmt(valOf(n, "selected"))
           setAttr(table, "data-selectable", selectable ? "true" : null)
           const hKey = JSON.stringify([selectable, cols]), hChanged = hKey !== lastHKey || wasOver

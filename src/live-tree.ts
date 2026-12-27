@@ -1,6 +1,6 @@
 // The store of one surface: mutable child order, position hints, an undo log and lazy snapshots.
 // It runs no host code, so nobody can read it during a transaction. The cost of a change follows the change, not the list.
-import { arrayIndex, childOf, deepFreeze, freezeProps, entryBytes, equal, fail, Fault, isRecord, isStateName, jsonBytes, parsePointer, put, reuse } from "./protocol.ts"
+import { arrayIndex, childOf, deepFreeze, freezeProps, entryBytes, equal, fail, Fault, isRecord, isStateName, jsonBytes, jsonDepth, parsePointer, put, reuse, sharedBytes } from "./protocol.ts"
 import type { Json, JsonObject, SurfaceLimits, SurfaceOp, ViewNode, WireNode, WireRoot } from "./surface-types.ts"
 
 /** What a node reads: pointers into the data, names of local values, and the user's values that its action sends. */
@@ -81,12 +81,14 @@ export type Cell = Readonly<{
   by?: string | undefined
 }>
 const ABSENT: Cell = Object.freeze({ declared: false, initial: undefined, value: undefined, touched: false })
-const cellBytes = (name: string, cell: Cell | undefined): number =>
+const cellBytes = (name: string, cell: Cell | undefined, { maxDataBytes, maxDepth }: SurfaceLimits): number =>
   // The compiler writes a growing text again and again, so its size is not counted character by character.
-  isDerived(name) ? typeof cell?.value === "string" ? cell.value.length : jsonBytes(cell?.value)
+  isDerived(name) ? typeof cell?.value === "string" ? cell.value.length : sharedBytes(cell?.value, maxDataBytes, jsonDepth(maxDepth))
   : cell && (cell.declared || cell.touched) ? entryBytes(name, cell.initial) + (cell.touched ? jsonBytes(cell.value) : 0) : 0
 /** Calculated by the compiler. No event can write such a name. */
 export const isDerived = (name: string): boolean => name[0] === "="
+/** What a reader of `{ $state: name }` gets. A calculated value without a result is null in the store and absent for a reader. */
+export const seen = (name: string, cell: Cell | undefined): Json | undefined => !cell?.declared || (isDerived(name) && cell.value === null) ? undefined : cell.value
 
 /** What the store must know about components. */
 export type StoreRules = {
@@ -110,6 +112,8 @@ export type Commit = {
   fresh: readonly Entry[]
   /** Nodes whose `set` carried a value that their component does not accept. */
   invalid: readonly string[]
+  /** Local values that had no declaration before. */
+  declared?: ReadonlySet<string> | undefined
 }
 
 type Undo =
@@ -133,7 +137,7 @@ export const isBinding = (value: unknown): value is { $bind: string } =>
 export const isInputRef = (value: unknown): value is { $input: string } =>
   isRecord(value) && Object.hasOwn(value, "$input") && typeof value.$input === "string"
 
-/** The name in `{ $state: name }`. It is a reference only while the name is declared. Otherwise the object is ordinary content. */
+/** The name in `{ $state: name }`. It is a reference only while the name is declared. Otherwise the object is ordinary content, except for a calculated name: that one is empty. */
 export function stateRef(value: unknown): string | undefined {
   if (!isRecord(value) || typeof value.$state !== "string" || !Object.hasOwn(value, "$state")) return undefined
   for (const key in value) if (key !== "$state") return undefined
@@ -697,7 +701,7 @@ export class LiveTree {
   private define(name: string, initial: Json, old: Cell | undefined): void {
     if (!old?.declared) this.names++
     const cell: Cell = old?.touched ? { ...old, declared: true, initial } : { declared: true, initial, value: initial, touched: false }
-    this.stateBytes += cellBytes(name, cell) - cellBytes(name, old)
+    this.stateBytes += cellBytes(name, cell, this.limits) - cellBytes(name, old, this.limits)
     this.cells.set(name, cell)
     this.stateVersion++
     if (this.names > this.maxState) fail("max_data", `The surface declares more than ${this.maxState} local values`)
@@ -713,7 +717,7 @@ export class LiveTree {
     for (const [name, cell] of old) if (cell.touched) {
       const waiting: Cell = { ...cell, declared: false, initial: undefined }
       this.cells.set(name, waiting)
-      this.stateBytes += cellBytes(name, waiting)
+      this.stateBytes += cellBytes(name, waiting, this.limits)
     }
     for (const name in state) {
       const before = old.get(name), kept = this.cells.get(name)
@@ -732,7 +736,7 @@ export class LiveTree {
         : write.touched ? { declared: old.declared, initial: old.initial, value: write.value, touched: true, text: write.text, by: write.by } : { declared: true, initial: write.value, value: write.value, touched: false }
       if (old === ABSENT) size++
       if (!derived && cell.declared && !old.declared) names++
-      stateBytes += cellBytes(name, cell) - cellBytes(name, old)
+      stateBytes += cellBytes(name, cell, this.limits) - cellBytes(name, old, this.limits)
       next.push([name, old, cell])
     }
     // Names that producers no longer declare, and derived ones, have their own room.
@@ -753,7 +757,7 @@ export class LiveTree {
     const readers = this.named.get(name), now = this.cells.get(name)
     if (!readers || old === now) return
     const was = !!old?.declared, is = !!now?.declared
-    this.touch(readers, was ? old.value : undefined, is ? now.value : undefined, updated, was !== is || old?.text !== now?.text || old?.touched !== now?.touched)
+    this.touch(readers, seen(name, old), seen(name, now), updated, was !== is || old?.text !== now?.text || old?.touched !== now?.touched)
   }
 
   // ---------------------------------------------------------------- commit
@@ -869,7 +873,11 @@ export class LiveTree {
       const touch: Touch = (entries, was, is) => this.touch(entries, was, is, updated, false)
       for (const keys of this.paths ?? NONE) this.bound.visit(keys, before.data, this.data, touch)
     }
-    if (named) for (const [name, cell] of named) this.restate(name, cell, updated)
+    let declared: Set<string> | undefined
+    if (named) for (const [name, cell] of named) {
+      if (!cell?.declared && this.local(name)) (declared ??= new Set()).add(name)
+      this.restate(name, cell, updated)
+    }
     if (placed.length > 1 && inOrder(placed)) placed.reverse()
     else if (placed.length > 1) {
       const order = placed.map((entry) => ({ entry, depth: this.depth(entry), at: this.position(entry) }))
@@ -877,7 +885,7 @@ export class LiveTree {
       order.forEach(({ entry }, i) => { placed[i] = entry })
     }
     return { placed: placed.length ? Object.freeze(placed.map((entry) => entry.id)) : NONE, removed: removed ? Object.freeze(removed) : NONE,
-      updated, fresh: (pool ? fresh?.filter((entry) => this.attached(entry)) : fresh) ?? NONE, invalid: this.invalid ?? NONE }
+      updated, fresh: (pool ? fresh?.filter((entry) => this.attached(entry)) : fresh) ?? NONE, invalid: this.invalid ?? NONE, declared }
   }
 
   /** True when a node from before really has other properties now. */

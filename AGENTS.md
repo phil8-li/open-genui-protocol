@@ -13,7 +13,7 @@ If you only use the package, read [README.md](README.md) and [docs/PROTOCOL.md](
 | `src/protocol.ts`, `src/live-tree.ts`, `src/components.ts`, `src/actions.ts` | Reader, store, catalog rules, action list. Internal |
 | `src/catalog.ts` | The 25 core components |
 | `src/compile.ts`, `src/expr.ts` | Entry `./compile`: text of a model to events. They import `protocol.ts` and `events.ts`, never the session. |
-| `src/dom.ts`, `src/dom-primitives.ts`, `src/theme.ts`, `src/react.ts`, `src/inspect.ts`, `src/native-adapter.ts` | Entries `./dom`, `./theme`, `./react`, `./inspect`. They import only types from the session. |
+| `src/dom.ts`, `src/dom-primitives.ts`, `src/theme.ts`, `src/sandbox-css.ts`, `src/react.ts`, `src/inspect.ts`, `src/native-adapter.ts` | Entries `./dom`, `./theme`, `./react`, `./inspect`. They import only types from the session. |
 | `src/index.ts`, `src/events.ts` | Protocol 1. Entries `.` and `./events` |
 | `src/tree.ts` | Entry `./tree`. The session does not use it. |
 | `dist/` | Built and committed. Never edit it. |
@@ -71,8 +71,8 @@ There is no registered npm package. A release is a commit on `main` that the REA
 
 1. Set `version` in `package.json` and in `package-lock.json`, and write the section in `CHANGELOG.md`.
 2. Run the commands above on Node.js 22, 24 and 26, then `node site/aeo-gen.mjs` and the [site checks](docs/TESTING.md#project-site).
-3. Commit. Then put the full id of that commit into the install command of the README, and commit that alone. The README is the only place that has it.
-4. After the push, wait for both workflows. Install the new address in an empty folder and open the quick start.
+3. Commit. Then run `node site/pin.mjs <that commit>` and `node site/aeo-gen.mjs`, and commit that alone. It puts the full id into every install command. `node site/aeo-audit.mjs` fails while the pinned commit has another version. Keep the pinned commit in the history: merge without a squash, or pin again.
+4. Push both commits together, because the pages go out from `main`. After the push, wait for both workflows. Install the new address in an empty folder and open the quick start.
 
 ## Known traps
 

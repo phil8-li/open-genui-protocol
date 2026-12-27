@@ -98,6 +98,10 @@ const isKnown = (tag: string): boolean => Object.hasOwn(LAYOUT, tag) || CONTAINE
 
 const MAX_OPS = 256
 const MAX_HTML = 65_536
+/** The longest name of a component that an event can carry. */
+const MAX_TYPE = 128
+/** The longest address of a file that `readAsset` accepts. */
+const MAX_URI = 8192
 const MAX_DIAGNOSTICS = 100
 const MAX_RUNNING = 8
 /** Steps for one round of calculations after a change. */
@@ -111,7 +115,7 @@ const isLetter = (c: number): boolean => (c >= 97 && c <= 122) || (c >= 65 && c 
 const isDigit = (c: number): boolean => c >= 48 && c <= 57
 const isWord = (c: number): boolean => isLetter(c) || isDigit(c) || c === 95
 const isSpace = (c: number): boolean => c === 32 || c === 9
-const LF = 10, CR = 13, QUOTE = 34, DOLLAR = 36, AMPERSAND = 38, APOSTROPHE = 39, MINUS = 45, SLASH = 47, COLON = 58, LESS = 60, EQUALS = 61, MORE = 62, BACKSLASH = 92, TICK = 96, OPEN = 123, PIPE = 124, CLOSE = 125
+const LF = 10, CR = 13, QUOTE = 34, DOLLAR = 36, AMPERSAND = 38, APOSTROPHE = 39, STAR = 42, MINUS = 45, SLASH = 47, COLON = 58, LESS = 60, EQUALS = 61, MORE = 62, BACKSLASH = 92, TICK = 96, OPEN = 123, PIPE = 124, CLOSE = 125
 
 const ENTITIES: Readonly<Record<string, string>> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", "#39": "'", nbsp: "\u00a0" }
 const decode = (text: string): string => text.includes("&") ? text.replace(/&(amp|lt|gt|quot|apos|#39|nbsp);/g, (_, name: string) => ENTITIES[name]) : text
@@ -135,6 +139,8 @@ type Program = {
   reads: readonly string[]
   /** Prose has fixed text between its expressions. */
   parts?: (string | Read)[]
+  /** A list whose items stand alone: one without a value is left out, and the others stay. */
+  each: boolean
   value: Json | undefined
   state: string | undefined
   waits: boolean
@@ -245,6 +251,9 @@ class Compiler {
   private before = -1
   private quote = 0
   private depth = 0
+  /** Between backticks: the character before was a "$". The braces that were open outside of each expression between backticks. */
+  private dollar = false
+  private outer: number[] = []
   private sure = false
   private equals = false
   /** The character here is text, whatever it could begin. */
@@ -290,6 +299,8 @@ class Compiler {
   private unsubscribe: (() => void) | undefined
   private schedule: PipeOptions["schedule"]
   private scheduled = false
+  /** Counts pipes and stops, so a run that an earlier pipe scheduled does nothing. */
+  private pipes = 0
   private plainEvents = false
   private maxOps = MAX_OPS
   private seen: JsonObject | undefined
@@ -431,6 +442,8 @@ class Compiler {
     this.prior = this.i > 0 ? this.text.charCodeAt(this.i - 1) : this.before
     this.inText = inText
     this.quote = this.depth = 0
+    this.dollar = false
+    this.outer = []
     this.sure = this.equals = false
   }
   /** The text of the token up to `to`. */
@@ -535,7 +548,7 @@ class Compiler {
     this.plain = false
     this.closeTable()
     let list = false
-    if (c === MINUS || c === 42 || c === 43) {
+    if (c === MINUS || c === STAR || c === 43) {
       if (!has(2)) return false
       list = isSpace(text.charCodeAt(at + 1))
     } else if (isDigit(c)) {
@@ -620,7 +633,7 @@ class Compiler {
           continue
         }
         const next = at + 1 < end ? text.charCodeAt(at + 1) : 32
-        if (c === 32 && next !== 32 && next !== 9 && next !== CR && next !== LF && next !== LESS && next !== OPEN && next !== DOLLAR && next !== AMPERSAND && next !== BACKSLASH) continue
+        if (c === 32 && next !== 32 && next !== 9 && next !== CR && next !== LF && next !== LESS && next !== OPEN && next !== DOLLAR && next !== AMPERSAND && next !== BACKSLASH && !(sink.block === "heading" && (next === STAR || next === TICK))) continue
         this.put(text.slice(from, at))
         this.space += c === CR ? "" : text[at]
         from = at + 1
@@ -640,12 +653,16 @@ class Compiler {
       }
       if (sink.fenced) continue
       if (c === TICK) {
-        if (sink.markdown) sink.code = !sink.code
+        if (sink.markdown || sink.block) sink.code = !sink.code
+        if (sink.block === "heading") {
+          this.put(text.slice(from, at))
+          from = at + 1
+        }
         continue
       }
       if (sink.code) continue
       if (c === AMPERSAND && !sink.markdown) {
-        // Markdown has its own reader for these. A plain text has none.
+        // The renderer of `markdown` reads these. A plain text goes out as it is shown.
         const part = text.slice(at + 1, at + 7), semi = part.indexOf(";")
         if (semi < 0 && part.length < 6 && !final && !part.includes("\n")) {
           this.put(text.slice(from, at))
@@ -660,6 +677,18 @@ class Compiler {
         }
         continue
       }
+      if (c === STAR && sink.block === "heading") {
+        // A heading is a plain text that is bold already, so "## **Title**" loses its marks.
+        if (at + 1 >= end && !final) {
+          this.put(text.slice(from, at))
+          this.i = at
+          return false
+        }
+        if (text.charCodeAt(at + 1) !== STAR) continue
+        this.put(text.slice(from, at))
+        from = ++at + 1
+        continue
+      }
       if (c !== LESS && c !== DOLLAR && c !== BACKSLASH && c !== OPEN) continue
       // Each of these can begin something. A few characters decide, so wait for them.
       if (end - at < (c === LESS ? 4 : c === OPEN ? 3 : 2) && !final && text.indexOf("\n", at) < 0 && !(c === LESS && this.isShortTag(at))) {
@@ -670,7 +699,8 @@ class Compiler {
       const next = text.charCodeAt(at + 1)
       if (c === BACKSLASH) {
         if (next !== LESS && next !== DOLLAR && next !== OPEN) {
-          if (next === TICK) at++
+          // Two backslashes stand for one, so the second one hides nothing.
+          if (next === TICK || next === BACKSLASH) at++
           continue
         }
         this.put(text.slice(from, at))
@@ -719,17 +749,36 @@ class Compiler {
     sink.start = false
   }
 
+  /** One character inside quotes. A negative quote: this character is escaped. `${` between backticks begins an expression with quotes of its own. */
+  private quoted(c: number, escapes: boolean): void {
+    const { dollar } = this
+    this.dollar = false
+    if (this.quote < 0) this.quote = -this.quote
+    else if (c === BACKSLASH && escapes) this.quote = -this.quote
+    else if (c === this.quote) this.quote = 0
+    else if (this.quote === TICK) {
+      if (c === OPEN && dollar) {
+        this.outer.push(this.depth)
+        this.depth = 1
+        this.quote = 0
+      } else this.dollar = c === DOLLAR
+    }
+  }
+  /** A "}". The text between backticks goes on after its expression. */
+  private closeBrace(): void {
+    if (--this.depth || !this.outer.length) return
+    this.depth = this.outer.pop()!
+    this.quote = TICK
+  }
+
   /** Reads to the end of a tag. Quotes and braces hide a ">". */
   private readTag(): boolean {
     const { text } = this, end = text.length
     for (; this.i < end; this.i++) {
       const c = text.charCodeAt(this.i)
-      if (this.quote) {
-        // A negative quote: this character is escaped. JSX has no escapes in an attribute without braces.
-        if (this.quote < 0) this.quote = -this.quote
-        else if (c === BACKSLASH && this.depth) this.quote = -this.quote
-        else if (c === this.quote) this.quote = 0
-      } else if (c === QUOTE || c === APOSTROPHE || (c === TICK && this.depth)) {
+      // JSX has no escapes in an attribute without braces.
+      if (this.quote) this.quoted(c, this.depth > 0)
+      else if (c === QUOTE || c === APOSTROPHE || (c === TICK && this.depth)) {
         if (!this.sure && !this.equals) return this.notTag()
         this.quote = c
         this.sure = true
@@ -737,7 +786,7 @@ class Compiler {
         this.depth++
         this.sure = true
       } else if (this.depth) {
-        if (c === CLOSE) this.depth--
+        if (c === CLOSE) this.closeBrace()
       } else if (c === MORE) {
         this.i++
         this.handle(this.taken(this.i), this.from)
@@ -748,8 +797,7 @@ class Compiler {
         else if (c === LF && this.equals) this.equals = false
       } else if (c === LESS) {
         // The ">" of this tag is missing, and the next one begins.
-        this.tell("unclosed_tag", this.from, `The tag has no ">" before the next one. It was read as if it had one.`)
-        this.handle(`${this.taken(this.i)}>`, this.from)
+        this.handle(`${this.taken(this.i)}>`, this.from, true)
         return true
       }
       if (this.pending > this.limits.maxPending) {
@@ -828,13 +876,11 @@ class Compiler {
         this.put(raw)
         return true
       }
-      if (this.quote) {
-        if (this.quote < 0) this.quote = -this.quote
-        else if (c === BACKSLASH) this.quote = -this.quote
-        else if (c === this.quote) this.quote = 0
-      } else if (c === QUOTE || c === APOSTROPHE || c === TICK) this.quote = c
+      if (this.quote) this.quoted(c, true)
+      else if (c === QUOTE || c === APOSTROPHE || c === TICK) this.quote = c
       else if (c === OPEN) this.depth++
-      else if (c === CLOSE && !this.depth--) {
+      else if (c === CLOSE && this.depth) this.closeBrace()
+      else if (c === CLOSE) {
         this.i++
         const raw = this.taken(this.i), at = this.from, skip = this.jsx ? 1 : 2
         this.mode = Mode.Text
@@ -1005,13 +1051,17 @@ class Compiler {
     }
     sink.empty = false
     this.append(sink.frame, sink.prop, whole, sink)
-    if (sink.block === "heading" && this.heading.length < 120) this.heading += whole
+    // It becomes the label of what follows, also in a later event.
+    if (sink.block === "heading" && this.heading.length < 120) this.heading = (this.heading + whole).slice(0, EXPR_LIMITS.maxText)
   }
 
   private append(frame: Frame, prop: string, text: string, sink?: Sink): void {
     const { draft } = frame, program = sink?.program
     if (program) {
-      program.parts!.push(text)
+      const parts = program.parts!, last = parts[parts.length - 1]
+      // One part for all the text between two expressions, whatever the chunks were.
+      if (typeof last === "string") parts[parts.length - 1] = last + text
+      else parts.push(text)
       program.value = `${program.value as string}${text}`
       if (this.live) return void this.changedPrograms.set(program.name, program.value)
     } else draft[prop] = `${draft[prop] as string ?? ""}${text}`
@@ -1074,14 +1124,15 @@ class Compiler {
 
   // ---------------------------------------------------------------- tags
 
-  private handle(raw: string, at: number): void {
+  private handle(raw: string, at: number, unclosed = false): void {
     let size = raw.charCodeAt(1) === SLASH ? 2 : 1
     const closing = size === 2, first = size
     while (isWord(raw.charCodeAt(size)) || raw.charCodeAt(size) === MINUS) size++
     const name = raw.slice(first, size), next = raw.charCodeAt(size), lower = name.toLowerCase(), tag = isKnown(lower) || Object.hasOwn(INLINE, lower) ? lower : name
     const isTag = isSpace(next) || next === LF || next === CR || next === MORE || next === SLASH
     // `Array<string>` is prose. A tag that this package knows is a tag everywhere.
-    if (!isTag || (this.inText && isWord(this.prior) && !isKnown(tag) && !Object.hasOwn(INLINE, tag) && !this.stack.some((frame) => frame.tag === tag))) return void this.notTag()
+    if (!isTag || (this.inText && isWord(this.prior) && !isKnown(tag) && !Object.hasOwn(INLINE, tag) && !this.stack.some((frame) => frame.tag === tag) && !(closing && this.waiting(tag)))) return void this.notTag()
+    if (unclosed) this.tell("unclosed_tag", at, `The tag has no ">" before the next one. It was read as if it had one.`)
     this.carry = ""
     if (Object.hasOwn(INLINE, tag) && !this.stack.some((frame) => frame.tag === tag)) return this.inline(INLINE[tag])
     if (closing) this.close(tag, at)
@@ -1120,9 +1171,9 @@ class Compiler {
       this.resume()
       return
     }
-    if (top.kind === "text" && !isKnown(tag)) {
-      // An element inside a text has no place of its own. Its words stay.
-      this.tell("dropped_element", at, `<${tag}> cannot stand inside <${top.tag}>. Its text stays.`)
+    if (tag.length > MAX_TYPE || (top.kind === "text" && !isKnown(tag))) {
+      // No event can carry such a long name, and an element inside a text has no place of its own. The words inside stay.
+      this.tell("dropped_element", at, tag.length > MAX_TYPE ? `The name <${tag.slice(0, 40)}…> is longer than ${MAX_TYPE} characters. The text inside stays.` : `<${tag}> cannot stand inside <${top.tag}>. Its text stays.`)
       if (!self) skip(top, tag)
       this.resume()
       return
@@ -1141,15 +1192,18 @@ class Compiler {
     if (this.stack[this.stack.length - 1].kind === "leaf") this.pop()
   }
 
+  /** Where the closing tag of an element without a node is expected. */
+  private waiting(tag: string): Map<string, number> | undefined {
+    return [this.stack[this.stack.length - 1].skipped, this.ghosts].find((map) => map?.get(tag))
+  }
   private close(tag: string, at: number): void {
     const { stack } = this
     let depth = stack.length - 1
     while (depth > 0 && stack[depth].tag !== tag) depth--
     // The inner one ends first: an element that has no node is always inside the ones that have one.
-    for (const waiting of [stack[stack.length - 1].skipped, this.ghosts]) {
-      const count = waiting?.get(tag)
-      if (!count) continue
-      waiting!.set(tag, count - 1)
+    const waiting = this.waiting(tag)
+    if (waiting) {
+      waiting.set(tag, waiting.get(tag)! - 1)
       if (waiting === this.ghosts && this.sink?.block) this.closeText()
       return this.resume()
     }
@@ -1179,13 +1233,18 @@ class Compiler {
   /** The attributes of a tag. Text between them that is no attribute is reported and skipped. */
   private attributes(source: string, at: number): Attribute[] {
     const found: Attribute[] = [], end = source.length
-    let i = 0
+    /** A brace had no end. The search for it read the whole tag, so it happens once and not for each brace. */
+    let i = 0, unclosed = false
     while (i < end) {
       const c = source.charCodeAt(i)
       if (!isWord(c) || isDigit(c)) {
         if (!isSpace(c) && c !== LF && c !== CR && c !== SLASH) {
           const from = i
-          if (c === OPEN) i = Math.max(closingBrace(source, i + 1), i)
+          if (c === OPEN && !unclosed) {
+            const close = closingBrace(source, i + 1)
+            unclosed = close < 0
+            i = Math.max(close, i)
+          }
           while (i < end && !isSpace(source.charCodeAt(i)) && source.charCodeAt(i) !== LF) i++
           this.tell("bad_attribute", at + from, `"${source.slice(from, Math.min(i, from + 40))}" is no attribute. Write name="text" or name={value}.`)
         } else i++
@@ -1426,11 +1485,13 @@ class Compiler {
     }
     const shapes = frame.shapes!, node: Node = ["map", fields], names = [...reads]
     if (shapes.nodes.length >= 200) return this.tellLimit("max_nodes", at, "A diagram has at most 200 shapes. The rest is left out.")
+    const value = names.length ? undefined : this.fixed({ node, reads: names }, at)
+    // A shape without a value is left out alone. The others stay.
+    if (!names.length && value === undefined) return
     shapes.nodes.push(node)
     shapes.changed = true
-    if (!shapes.program && !names.length) {
-      const value = this.fixed({ node, reads: names }, at)
-      if (value !== undefined) shapes.list.push(value)
+    if (!shapes.program && value !== undefined) {
+      shapes.list.push(value)
       frame.draft.shapes = shapes.list
       return
     }
@@ -1441,7 +1502,7 @@ class Compiler {
       this.calculate(shapes.program, { left: MAX_ROUND })
       return
     }
-    shapes.program = this.program({ node: list, reads: names }, at)
+    shapes.program = this.program({ node: list, reads: names }, at, undefined, undefined, true)
     if (!shapes.program) return
     frame.draft.shapes = { $state: shapes.program.name }
     this.target(frame.draft, "shapes", frame.draft.shapes)
@@ -1555,9 +1616,9 @@ class Compiler {
     return false
   }
 
-  private program({ node, reads }: Read, at: number, state?: string, parts?: (string | Read)[]): Program | undefined {
+  private program({ node, reads }: Read, at: number, state?: string, parts?: (string | Read)[], each = false): Program | undefined {
     if (!parts && !this.countExpression(at)) return undefined
-    const program: Program = { name: `=${this.programs.size + 1}`, at, node, reads, value: undefined, state, waits: false, told: false, targets: [], ...(parts ? { parts } : {}) }
+    const program: Program = { name: `=${this.programs.size + 1}`, at, node, reads, each, value: undefined, state, waits: false, told: false, targets: [], ...(parts ? { parts } : {}) }
     this.programs.set(program.name, program)
     this.watch(program, reads)
     this.calculate(program, { left: MAX_ROUND })
@@ -1600,7 +1661,17 @@ class Compiler {
   private calculate(program: Program, budget: { left: number }): boolean {
     let value: Json | undefined
     if (program.parts) value = program.parts.map((part) => typeof part === "string" ? part : this.textOf(part, program, budget)).join("")
-    else if (budget.left > 0) {
+    else if (program.each && program.node[0] === "list") {
+      const items: Json[] = []
+      for (const node of program.node[1]) {
+        const result = evaluateNode(node, this.scope, Math.min(MAX_ROUND, budget.left))
+        if (result.ok) {
+          budget.left -= result.steps
+          items.push(result.value)
+        } else this.failed(program, result, budget)
+      }
+      value = items
+    } else if (budget.left > 0) {
       const result = evaluateNode(program.node, this.scope, Math.min(program.node[0] === "list" || program.node[0] === "map" ? MAX_ROUND : EXPR_LIMITS.maxSteps, budget.left))
       if (result.ok) {
         budget.left -= result.steps
@@ -1716,7 +1787,9 @@ class Compiler {
     if (this.session && this.schedule && !finish) {
       if (!this.scheduled && (this.ops.length || this.firstState || this.changedPrograms.size)) {
         this.scheduled = true
+        const pipe = this.pipes
         this.schedule(() => {
+          if (this.pipes !== pipe) return
           this.scheduled = false
           if (this.session && !this.completed) this.send(this.take(false))
         })
@@ -1738,10 +1811,13 @@ class Compiler {
       if (event.type === "surface.started") this.sendChoices()
     }
     this.sendPrograms()
-    this.longest = 0
+    // What waits for its end is in no event yet, and goes out as a whole later.
+    this.longest = this.carry.length + this.text.length
   }
+  /** At least the length of the longest text in the events that wait. The compiler makes a tab four spaces, and gives a node texts of its own. */
+  private get bound(): number { return 4 * this.longest + EXPR_LIMITS.maxText + MAX_URI }
   private deliver(event: ProtocolEvent): boolean {
-    const session = this.session!, wrapped = () => session.receive(this.plainEvents ? event : new OwnedEvent(event, this.longest + EXPR_LIMITS.maxText))
+    const session = this.session!, wrapped = () => session.receive(this.plainEvents ? event : new OwnedEvent(event, this.bound))
     let result = wrapped()
     if (!this.plainEvents && result.code === "invalid_event") {
       // The session comes from another copy of this package, and it does not know this class.
@@ -1787,6 +1863,7 @@ class Compiler {
     this.unsubscribe?.()
     this.unsubscribe = this.session = this.schedule = undefined
     this.scheduled = false
+    this.pipes++
     this.maxOps = MAX_OPS
   }
   /** The whole document for a session that joins now: a start without nodes, the calculated values, then the nodes. */
@@ -1977,11 +2054,11 @@ function readRule(line: string): ("start" | "end")[] | undefined {
   }
   return aligns.length ? aligns : undefined
 }
-/** A cell shows text, so the marks around words go. */
-const plainText = (text: string): string => text.replaceAll("**", "").replaceAll("`", "")
+/** A cell shows text, so the marks around words go, and of a link its label stays. */
+const plainText = (text: string): string => decode(text.replace(/\[([^[\]]*)\]\([^()\s]*\)/g, "$1").replaceAll("**", "").replaceAll("`", ""))
 
 function readAsset(value: unknown): AssetResult | undefined {
-  if (!isRecord(value) || typeof value.uri !== "string" || typeof value.mediaType !== "string" || !value.uri || !value.mediaType || value.uri.length > 8192 || value.mediaType.length > 256) return undefined
+  if (!isRecord(value) || typeof value.uri !== "string" || typeof value.mediaType !== "string" || !value.uri || !value.mediaType || value.uri.length > MAX_URI || value.mediaType.length > 256) return undefined
   // Browsers skip control characters and spaces in an address, so skip them here too.
   if (/^(javascript|vbscript|data:text\/html)/i.test(value.uri.replace(/[\u0000- ]/g, ""))) return undefined
   return { uri: value.uri, mediaType: value.mediaType, ...(typeof value.label === "string" && value.label ? { label: value.label.slice(0, 1024) } : {}) }

@@ -84,11 +84,25 @@ test("RT-09: cyclic state is refused at the declaration, and the others work", (
   assert.deepEqual([find(view, "metric").props.value, compiler.diagnostics().filter(({ code }) => code === "state_cycle").length], [4, 2])
 })
 
-test("RT-10: no text makes the compiler read twice: 30 shapes grow linearly", () => {
+test("RT-10: no text makes the compiler read twice: 30 shapes grow linearly, and so does the inside of one tag", () => {
   const shapes = { stars: "*", brackets: "[", pipes: "|", rows: "|a|\n", less: "<", names: "<a ", glued: "a<x>", broken: "a<x,", dollars: "${", values: "${x}", braces: "{", ticks: "`", fences: "```\n", hashes: "# ", colons: ":::\n", quotes: "<card title=\"", tags: "<card a={{", spaces: " ", lines: "a\n", items: "- a\n\n", entities: "<text>&", escapes: "\\", comments: "<!--", ends: "</card>", scripts: "<script></scrip", numbers: "1", emails: "a@a.", links: "[a](", code: "`a", state: "<state x={1} />" }
   for (const [name, piece] of Object.entries(shapes)) {
     const make = (size) => piece.repeat(Math.ceil(size / piece.length))
     growsLinearly(name, (size) => { const { compiler } = connect(); compiler.write(make(size)); compiler.end() })
+  }
+  // Text that is no attribute, inside one tag that is as long as a tag can be. A quote after a value hides braces that never end.
+  const insides = { "double quote": [`a=b"`, "{ ", `"`], "single quote": ["a=b'", "{ ", "'"], "no quote": ["", "{ ", "}".repeat(20_000)], "quotes in braces": [`a=b"`, `{ ' `, `"`], "braces in a value": ["a={", "{ ", "}"], "ticks": [`a=b"`, "{`${", `"`], "stray braces": ["", "{} ", ""], "open quote": [`a="`, "{ ", ""] }
+  for (const [name, [first, piece, last]] of Object.entries(insides)) for (const tag of ["card", "circle"]) {
+    growsLinearly(`${name} in <${tag}>`, (size) => { const { compiler } = connect(); compiler.write(`<diagram label="d" kind="shapes">`.slice(0, tag === "circle" ? undefined : 0) + `<${tag} ${first}${piece.repeat(size / piece.length)}${last} />`); compiler.end() }, [20_000, 40_000])
+  }
+  // The whole source, in small chunks: 16 such tags took 26 seconds before the search for the end of a brace ran once for each tag.
+  for (const quote of [`"`, "'"]) {
+    const { compiler, session } = connect(), from = performance.now()
+    let worst = 0
+    for (const chunk of split(`<card a=b${quote}${"{ ".repeat(32_000)}${quote} />\n`.repeat(16), 64)) { const at = performance.now(); compiler.write(chunk); worst = Math.max(worst, performance.now() - at) }
+    compiler.end()
+    assert.ok(performance.now() - from < 1000 && worst < 100, `${quote}: ${(performance.now() - from).toFixed(0)} ms, slowest write ${worst.toFixed(0)} ms`)
+    assert.equal(session.surface("answer").size, 16)
   }
   for (const name of ["pipes", "names", "glued", "braces", "values", "lines"]) {
     growsLinearly(`${name} in small chunks`, (size) => { const { compiler } = connect(); for (const chunk of split(shapes[name].repeat(Math.ceil(size / shapes[name].length)), 9)) compiler.write(chunk); compiler.end() }, [15_000, 30_000])
@@ -122,7 +136,8 @@ test("RT-14: no event can read or write a calculated name of its own choice", ()
   const at = session.surface("answer").info().revision, send = (op) => session.receive({ type: "surface.updated", data: { surfaceId: "answer", baseRevision: at, nextRevision: at + 1, patch: [op] } })
   assert.equal(send({ op: "state", name: "=1", value: 99 }).code, "invalid_event")
   const { view } = open([{ id: "r", type: "row", cells: { a: { $state: "=1" }, b: { $state: "=1; drop" } } }, text("t", { $state: "=1" })], {}, { state: { "=1": 5 } })
-  assert.deepEqual([view.getNode("r").props.cells, view.getNode("t").degraded.reason], [{ a: { $state: "=1" }, b: { $state: "=1; drop" } }, "missing_property"])
+  // It is empty, and not the value that somebody hoped for.
+  assert.deepEqual([view.getNode("r").props.cells, view.getNode("t").props, view.getNode("t").degraded], [{ b: { $state: "=1; drop" } }, {}, undefined])
   assert.equal(find(session.surface("answer"), "metric").props.value, 2)
 })
 
@@ -266,4 +281,92 @@ test("a finished surface ignores hostile events that follow it, and stays as it 
     assert.equal(JSON.stringify([view.snapshot(), session.getState("answer")]), before)
   }
   clean()
+})
+
+/** Ten copies of the list before it in each next state, so every line multiplies what a reader has to walk by ten. */
+const doubling = (levels, first, wrap = (name) => list(10, () => name).join(", ")) => `<state s0={${first}} />\n${list(levels - 1, (i) => `<state s${i + 1}={[${wrap(`s${i}`)}]} />`).join("\n")}\n<text>after</text>`
+
+test("RT-25: lists that hold lists many times have a bound, however they are written", () => {
+  const sources = {
+    lists: doubling(10, "[1, 2, 3, 4, 5, 6, 7, 8, 9, 0]"),
+    objects: `<state s0={{ a: 1 }} />\n${list(9, (i) => `<state s${i + 1}={{ ${[..."abcdefghij"].map((key) => `${key}: s${i}`).join(", ")} }} />`).join("\n")}\n<text>after</text>`,
+    conditions: doubling(10, "[1, 2, 3, 4, 5, 6, 7, 8, 9, 0]", (name) => list(10, () => `true ? ${name} : 0`).join(", ")),
+    "long texts": doubling(10, `"${"x".repeat(60_000)}"`),
+    "one after another": `<state d0={[1]} />${list(200, (i) => `<state d${i + 1}={[${"[".repeat(28)}d${i}${"]".repeat(28)}]} />`).join("")}<text>after</text>`,
+  }
+  for (const [name, source] of Object.entries(sources)) {
+    let best = Infinity, run
+    for (let attempt = 0; attempt < 5 && best > 10; attempt++) { const from = performance.now(); run = compileAll([source]); best = Math.min(best, performance.now() - from) }
+    assert.ok(best < 10, `${name}: ${best.toFixed(1)} ms for ${source.length} characters`)
+    assert.deepEqual([[...new Set(run.compiler.diagnostics().map(({ code }) => code))], find(run.view, "text").props.text, run.view.info().status], [["budget"], "after", "completed"], name)
+    // What goes over the wire has the same bound.
+    assert.ok(JSON.stringify(compileDocument(source).root).length < 200_000, name)
+  }
+  // Ordinary use of a list in another one works.
+  assert.deepEqual(find(compileAll([`<state a={[1, 2, 3]} k={2} b={[k, 5]} /><chart label="c" series={[{ name: "one", values: a }, { name: "two", values: b }]} />`]).view, "chart").props.series, [{ name: "one", values: [1, 2, 3] }, { name: "two", values: [2, 5] }])
+})
+
+test("RT-26: a value that a host calculated is counted before anybody walks all of it", () => {
+  const { session, view } = open([text("t", { $state: "=1" })]), ring = []
+  let shared = [1, 2, 3, 4, 5, 6, 7, 8, 9, 0]
+  for (let i = 0; i < 30; i++) shared = list(10, () => shared)
+  ring.push(ring)
+  const from = performance.now()
+  assert.deepEqual([session.setState("s", { "=1": shared }, "derived"), session.setState("s", { "=1": ring }, "derived"), session.setState("s", { "=1": "ok" }, "derived"), view.getNode("t").props.text], [false, false, true, "ok"])
+  assert.ok(performance.now() - from < 200)
+})
+
+test("RT-27: no name of a tag makes a session that cannot be restored", () => {
+  for (const name of ["x".repeat(128), "x".repeat(129), "x".repeat(20_000)]) {
+    const { session, view, compiler } = compileAll(split(`<${name} label="hi">inside</${name}>\n\nafter <${name}>words</${name}> end`, 97)), other = createSurfaceSession()
+    assert.deepEqual(other.restore(session.checkpoint()), { ok: true, surfaceIds: ["answer"] }, `${name.length} characters`)
+    assert.deepEqual(result({ session: other, compiler, view: other.surface("answer") }).nodes, nodesOf(view))
+    assert.ok(nodesOf(view).every(({ degraded }) => !degraded || degraded.type.length <= 128))
+    assert.equal(compiler.diagnostics().filter(({ code }) => code === "dropped_element").length, name.length > 128 ? 2 : 0)
+    assert.match(JSON.stringify(view.snapshot()), name.length > 128 ? /inside.*after words end/ : /inside.*after.*words.*end/)
+  }
+})
+
+test("RT-28: the limit of a text holds however the chunks cut it", () => {
+  const long = "a".repeat(12_000), sources = [`<text text="${long}" />`, `<text text={"${long}"} />`, `<text>${long}</text>`, long, `<sandbox label="s" html="${long}" />`, `| ${long} |\n| --- |\n`, `<table label="t" rows={[{ a: "${long}" }]} />`, `# ${long}\n\nmore\n\n<slider bind="x" />`, `<sandbox label="s">${long}</sandbox>`]
+  for (const source of sources) for (const size of [100, 4999, source.length]) {
+    const { compiler, session } = connect({}, { limits: { maxTextLength: 5000 } })
+    for (const chunk of split(source, size)) compiler.write(chunk)
+    compiler.end()
+    const longest = (value) => typeof value === "string" ? value.length : typeof value === "object" && value !== null ? Math.max(0, ...Object.values(value).map(longest)) : 0
+    assert.ok(longest(session.surface("answer")?.snapshot()) <= 5000, `${source.slice(0, 20)} in chunks of ${size}`)
+    assert.deepEqual(compiler.diagnostics().map(({ code }) => code), ["rejected"], `${source.slice(0, 20)} in chunks of ${size}`)
+  }
+})
+
+test("RT-29: 300 random hostile documents: what a session holds can always be stored and restored", () => {
+  for (let seed = 0; seed < 300; seed++) {
+    const next = random(seed + 77), pick = (n) => Math.floor(next() * n), source = list(5 + pick(80), () => next() < 0.45 ? NOISE[pick(NOISE.length)] : next() < 0.05 ? `<${"y".repeat(100 + pick(60))} a={1}>` : PIECES[pick(PIECES.length)]).join("")
+    const { session, view } = compileAll(split(source, 1 + pick(40))), other = createSurfaceSession({ onAction() {} })
+    assert.equal(other.restore(session.checkpoint()).ok, true, `seed ${seed}: ${JSON.stringify(source)}`)
+    assert.deepEqual(other.surface("answer").snapshot(), view.snapshot())
+  }
+})
+
+test("RT-30: whatever a text holds, drawing it ends", () => {
+  const BLOCKS = ["#", "#tag", "##", "####### x", "# ", ">", ">quote", "> ", "-", "- ", "* ", "+", "1.", "1. ", "1)", "1234567890. x", "```", "``", "---", "***", "| a |", "\\", "a  ", "  ", "", "<br />", "[a](", "[a](b)", "**", "*a **b*", "~~a", "_", "&amp", "&lt;"]
+  /** A loop that does not go on makes elements for ever. */
+  const draw = (source) => {
+    const { doc, root } = createSyntheticDom(), make = doc.createElement
+    let made = 0
+    doc.createElement = (tag) => { if (++made > 100 + 20 * source.length) throw Error(`Drawing does not end: ${JSON.stringify(source)}`); return make.call(doc, tag) }
+    const errors = [], { compiler, session } = connect(), mount = mountSurface(root, session, "answer", { onError: (error) => errors.push(error) })
+    for (const chunk of split(source, 7)) compiler.write(chunk)
+    compiler.end()
+    assert.deepEqual(errors, [], JSON.stringify(source))
+    mount.dispose()
+  }
+  for (const first of BLOCKS) {
+    draw(first)
+    for (const second of BLOCKS) draw(`${first}\n${second}\nend`)
+  }
+  for (let seed = 0; seed < 300; seed++) {
+    const next = random(seed + 30), pick = (from) => from[Math.floor(next() * from.length)]
+    draw(list(3 + Math.floor(next() * 40), () => next() < 0.5 ? `${pick(BLOCKS)}${next() < 0.5 ? "\n" : ""}` : next() < 0.5 ? pick(NOISE) : pick(PIECES)).join(""))
+  }
 })

@@ -52,7 +52,7 @@ Install `@phil8-li/open-genui-protocol@0.4.0` from its pinned GitHub tarball (no
 npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/163b6ede6b1846b60569ec67088f7bcc6c41b313
 ```
 
-Or clone and test from source with Git, npm and Node.js 22 or newer (CI uses Node.js 22, 24 and 26). The MIT-licensed library has no runtime dependencies and 9 ES module entry points. The suite has 450+ Node tests.
+Or clone and test from source with Git, npm and Node.js 22 or newer (CI uses Node.js 22, 24 and 26). The MIT-licensed library has no runtime dependencies and 9 ES module entry points. The suite has 470+ Node tests.
 
 ```sh
 git clone https://github.com/phil8-li/open-genui-protocol.git

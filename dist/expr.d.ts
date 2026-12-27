@@ -49,7 +49,8 @@ export declare function parseCalls(source: string): {
 } | Extract<ParseExprResult, {
     ok: false;
 }>;
-/** The end of the expression that starts at `at`, right after "${": the position of its "}", or -1. Quotes and inner braces are skipped. */
+/** The end of the expression that starts at `at`, right after "${": the position of its "}", or -1. Quotes and inner braces are skipped.
+ * A `${` between backticks begins an expression again, with quotes of its own. */
 export declare function closingBrace(text: string, at: number): number;
 /** Text with `${…}` in it. Plain text gives an expression that returns it. */
 export declare const parseTemplate: (source: string) => ParseExprResult;

@@ -174,7 +174,7 @@ class Parser {
         if (c === 33 || c === 45) {
             this.at++;
             const node = this.unary(this.deeper(depth));
-            return c === 45 && node[0] === "value" && typeof node[1] === "number" ? ["value", -node[1]] : this.make([c === 33 ? "not" : "minus", node]);
+            return c === 45 && node[0] === "value" && typeof node[1] === "number" ? ["value", 0 - node[1]] : this.make([c === 33 ? "not" : "minus", node]);
         }
         let node = this.primary(depth);
         while (this.take(".")) {
@@ -373,6 +373,7 @@ export function parseCalls(source) {
     return read.ok ? { ok: true, calls } : read;
 }
 export function closingBrace(text, at) {
+    const outer = [];
     let depth = 0, quote = 0;
     for (let i = at; i < text.length; i++) {
         const c = text.charCodeAt(i);
@@ -381,13 +382,26 @@ export function closingBrace(text, at) {
                 i++;
             else if (c === quote)
                 quote = 0;
+            else if (quote === 96 && c === 36 && text.charCodeAt(i + 1) === 123) {
+                outer.push(depth);
+                depth = quote = 0;
+                i++;
+            }
         }
         else if (c === 34 || c === 39 || c === 96)
             quote = c;
         else if (c === 123)
             depth++;
-        else if (c === 125 && !depth--)
-            return i;
+        else if (c === 125) {
+            if (depth)
+                depth--;
+            else if (!outer.length)
+                return i;
+            else {
+                depth = outer.pop();
+                quote = 96;
+            }
+        }
     }
     return -1;
 }
@@ -395,8 +409,12 @@ export const parseTemplate = (source) => attempt(source, DATA_LIMITS.maxLength, 
     const parts = [], reads = new Set();
     let text = "", from = 0, count = 0;
     for (let at = source.indexOf("${"); at >= 0; at = source.indexOf("${", from)) {
-        if (source[at - 1] === "\\" && at > from) {
-            text += source.slice(from, at - 1) + "${";
+        let slashes = 0;
+        while (at - slashes > from && source.charCodeAt(at - slashes - 1) === 92)
+            slashes++;
+        text += source.slice(from, at - slashes) + "\\".repeat(slashes >> 1);
+        if (slashes % 2) {
+            text += "${";
             from = at + 2;
             continue;
         }
@@ -405,7 +423,6 @@ export const parseTemplate = (source) => attempt(source, DATA_LIMITS.maxLength, 
             throw new Refusal("syntax", at, `"\${" has no "}".`);
         if (end - at - 2 > EXPR_LIMITS.maxLength)
             throw new Refusal("too_long", at, `The expression is longer than ${EXPR_LIMITS.maxLength} characters. Split it into derived state.`);
-        text += source.slice(from, at);
         if (text)
             parts.push(["value", text]);
         text = "";
@@ -434,13 +451,18 @@ const bounded = (text) => text.length > EXPR_LIMITS.maxText ? stop("budget") : t
 const whole = (value, low, high) => Number.isInteger(value) && value >= low && value <= high ? value : stop("type");
 function roundTo(value, digits) {
     const size = Math.abs(value), text = String(size);
-    if (size >= 1e21 || text.includes("e"))
+    if (text.includes("e") || size * 10 ** digits >= 1e21)
         return Number(value.toFixed(digits));
     const rounded = Number(`${Math.round(Number(`${text}e${digits}`))}e-${digits}`);
     return Number.isFinite(rounded) ? (value < 0 ? -rounded : rounded) + 0 : value;
 }
-const fixed = (value, digits) => roundTo(value, whole(digits, 0, 20)).toFixed(digits);
+function fixed(value, digits) {
+    const rounded = roundTo(value, whole(digits, 0, 20)), text = String(rounded), dot = text.indexOf("."), decimals = dot < 0 ? 0 : text.length - dot - 1;
+    return text.includes("e") || decimals > digits ? rounded.toFixed(digits) : digits ? `${text}${dot < 0 ? "." : ""}${"0".repeat(digits - decimals)}` : text;
+}
 function money(value, sign, digits) {
+    if (Math.abs(value) >= 1e21)
+        stop("not_finite");
     const [units, rest] = fixed(Math.abs(value), digits).split(".");
     let out = "";
     for (let i = 0; i < units.length; i++)
@@ -500,6 +522,24 @@ class Machine {
         if ((this.steps += steps) > this.maxSteps)
             stop("budget");
     }
+    keep(node) {
+        const value = this.run(node), [kind] = node;
+        if (kind !== "value" && kind !== "list" && kind !== "map")
+            this.weigh(value, DATA_LIMITS.maxDepth);
+        return value;
+    }
+    weigh(value, room) {
+        if (typeof value === "string")
+            return this.spend(value.length >> 6);
+        if (typeof value !== "object" || value === null)
+            return;
+        if (!room)
+            stop("budget");
+        const parts = Array.isArray(value) ? value : Object.values(value);
+        this.spend(parts.length + 1);
+        for (const part of parts)
+            this.weigh(part, room - 1);
+    }
     run(node) {
         this.spend(1);
         switch (node[0]) {
@@ -523,11 +563,11 @@ class Machine {
                     out = bounded(out + textOf(this.run(part)));
                 return out;
             }
-            case "list": return node[1].map((item) => this.run(item) ?? null);
+            case "list": return node[1].map((item) => this.keep(item) ?? null);
             case "map": {
                 const out = {};
                 for (const [key, value] of node[1]) {
-                    const found = this.run(value);
+                    const found = this.keep(value);
                     if (found !== undefined)
                         out[key] = found;
                 }

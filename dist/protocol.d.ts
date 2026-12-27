@@ -65,6 +65,9 @@ export declare function reuse<T extends Json>(old: Json | undefined, next: T): T
 export declare function textBytes(text: string, quoted: boolean): number;
 /** Close to the size as JSON. It depends on the value only, so it can be added and subtracted. */
 export declare function jsonBytes(value: Json | undefined): number;
+/** The same for a value that nobody copied: one branch can stand in it many times. Infinity when it is larger than `most` or deeper than `room`,
+ * and no more than `most` is ever read. */
+export declare function sharedBytes(value: Json | undefined, most: number, room: number): number;
 export declare const entryBytes: (key: string, value: Json | undefined) => number;
 /** The keys of a pointer, or null when it is malformed or longer than this protocol allows. The list is shared. */
 export declare function parsePointer(pointer: string): readonly string[] | null;

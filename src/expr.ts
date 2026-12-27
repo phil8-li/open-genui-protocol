@@ -197,7 +197,7 @@ class Parser {
     if (c === 33 || c === 45) {
       this.at++
       const node = this.unary(this.deeper(depth))
-      return c === 45 && node[0] === "value" && typeof node[1] === "number" ? ["value", -node[1]] : this.make([c === 33 ? "not" : "minus", node])
+      return c === 45 && node[0] === "value" && typeof node[1] === "number" ? ["value", 0 - node[1]] : this.make([c === 33 ? "not" : "minus", node])
     }
     let node = this.primary(depth)
     while (this.take(".")) {
@@ -368,17 +368,32 @@ export function parseCalls(source: string): { ok: true; calls: readonly Call[] }
   return read.ok ? { ok: true, calls } : read
 }
 
-/** The end of the expression that starts at `at`, right after "${": the position of its "}", or -1. Quotes and inner braces are skipped. */
+/** The end of the expression that starts at `at`, right after "${": the position of its "}", or -1. Quotes and inner braces are skipped.
+ * A `${` between backticks begins an expression again, with quotes of its own. */
 export function closingBrace(text: string, at: number): number {
+  /** How many braces were open outside of each such expression. */
+  const outer: number[] = []
   let depth = 0, quote = 0
   for (let i = at; i < text.length; i++) {
     const c = text.charCodeAt(i)
     if (quote) {
       if (c === 92) i++
       else if (c === quote) quote = 0
+      else if (quote === 96 && c === 36 && text.charCodeAt(i + 1) === 123) {
+        outer.push(depth)
+        depth = quote = 0
+        i++
+      }
     } else if (c === 34 || c === 39 || c === 96) quote = c
     else if (c === 123) depth++
-    else if (c === 125 && !depth--) return i
+    else if (c === 125) {
+      if (depth) depth--
+      else if (!outer.length) return i
+      else {
+        depth = outer.pop()!
+        quote = 96
+      }
+    }
   }
   return -1
 }
@@ -388,15 +403,18 @@ export const parseTemplate = (source: string): ParseExprResult => attempt(source
   const parts: Node[] = [], reads = new Set<string>()
   let text = "", from = 0, count = 0
   for (let at = source.indexOf("${"); at >= 0; at = source.indexOf("${", from)) {
-    if (source[at - 1] === "\\" && at > from) {
-      text += source.slice(from, at - 1) + "${"
+    // Two backslashes are one of the text. One that is left over makes the "${" text.
+    let slashes = 0
+    while (at - slashes > from && source.charCodeAt(at - slashes - 1) === 92) slashes++
+    text += source.slice(from, at - slashes) + "\\".repeat(slashes >> 1)
+    if (slashes % 2) {
+      text += "${"
       from = at + 2
       continue
     }
     const end = closingBrace(source, at + 2)
     if (end < 0) throw new Refusal("syntax", at, `"\${" has no "}".`)
     if (end - at - 2 > EXPR_LIMITS.maxLength) throw new Refusal("too_long", at, `The expression is longer than ${EXPR_LIMITS.maxLength} characters. Split it into derived state.`)
-    text += source.slice(from, at)
     if (text) parts.push(["value", text])
     text = ""
     const parser = new Parser(source, at + 2, end, false, count)
@@ -432,12 +450,19 @@ const whole = (value: number, low: number, high: number): number => Number.isInt
 /** Half goes away from zero, and the decimal digits decide: 1.005 with two digits is 1.01. */
 function roundTo(value: number, digits: number): number {
   const size = Math.abs(value), text = String(size)
-  if (size >= 1e21 || text.includes("e")) return Number(value.toFixed(digits))
+  // From 1e21 on a number is written with an exponent, and the shift below would add a second one.
+  if (text.includes("e") || size * 10 ** digits >= 1e21) return Number(value.toFixed(digits))
   const rounded = Number(`${Math.round(Number(`${text}e${digits}`))}e-${digits}`)
   return Number.isFinite(rounded) ? (value < 0 ? -rounded : rounded) + 0 : value
 }
-const fixed = (value: number, digits: number): string => roundTo(value, whole(digits, 0, 20)).toFixed(digits)
+function fixed(value: number, digits: number): string {
+  const rounded = roundTo(value, whole(digits, 0, 20)), text = String(rounded), dot = text.indexOf("."), decimals = dot < 0 ? 0 : text.length - dot - 1
+  // More digits than the number has are zeros, and not the error of its binary form.
+  return text.includes("e") || decimals > digits ? rounded.toFixed(digits) : digits ? `${text}${dot < 0 ? "." : ""}${"0".repeat(digits - decimals)}` : text
+}
 function money(value: number, sign: string, digits: number): string {
+  // From here on a number is written with an exponent, and an amount has none.
+  if (Math.abs(value) >= 1e21) stop("not_finite")
   const [units, rest] = fixed(Math.abs(value), digits).split(".")
   let out = ""
   for (let i = 0; i < units.length; i++) out += (i && (units.length - i) % 3 === 0 ? "," : "") + units[i]
@@ -501,6 +526,21 @@ class Machine {
   private spend(steps: number): void {
     if ((this.steps += steps) > this.maxSteps) stop("budget")
   }
+  /** A new list or object can hold the same value many times, and everybody after this walks each copy. So a value that goes in costs what it
+   * holds: a step for each part and for each 64 characters. What was written right there has paid already. */
+  private keep(node: Node): Value {
+    const value = this.run(node), [kind] = node
+    if (kind !== "value" && kind !== "list" && kind !== "map") this.weigh(value, DATA_LIMITS.maxDepth)
+    return value
+  }
+  private weigh(value: Value, room: number): void {
+    if (typeof value === "string") return this.spend(value.length >> 6)
+    if (typeof value !== "object" || value === null) return
+    if (!room) stop("budget")
+    const parts = Array.isArray(value) ? value as readonly Json[] : Object.values(value)
+    this.spend(parts.length + 1)
+    for (const part of parts) this.weigh(part, room - 1)
+  }
 
   run(node: Node): Value {
     this.spend(1)
@@ -523,11 +563,11 @@ class Machine {
         for (const part of node[1]) out = bounded(out + textOf(this.run(part)))
         return out
       }
-      case "list": return node[1].map((item) => this.run(item) ?? null)
+      case "list": return node[1].map((item) => this.keep(item) ?? null)
       case "map": {
         const out: Record<string, Json> = {}
         for (const [key, value] of node[1]) {
-          const found = this.run(value)
+          const found = this.keep(value)
           if (found !== undefined) out[key] = found
         }
         return out

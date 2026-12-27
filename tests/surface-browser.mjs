@@ -2201,6 +2201,129 @@ try {
       themeRemoved: true,
     })
     console.log("v0.4 Chrome checks passed: all 12 primitives, ./theme, RT-16 late-chunk focus/value preservation, RT-20 sandbox isolation")
+
+    // ---------------------------------------------------------------- 9. How it looks: the theme reaches a frame and an SVG, and new text moves nothing
+    await page.goto(`${baseUrl}/__test__`)
+    await page.emulateMedia({ colorScheme: "dark" })
+    await page.setViewportSize({ width: 320, height: 800 })
+    allowSandboxBlocks = true // the test tool tries its own script in each frame, and the frame refuses it
+    const look = await page.evaluate(async () => {
+      const [{ createSurfaceSession }, { createStreamCompiler }, { mountSurface }, { installGenUITheme, themeTokens }] = await Promise.all(["surface", "compile", "dom", "theme"].map((name) => import(`/dist/${name}.js`)))
+      const uninstall = installGenUITheme(document), root = document.querySelector("#root"), wait = (ms) => new Promise((ok) => setTimeout(ok, ms)), out = {}
+      document.body.style.padding = "0"
+      const show = (id, source, target = root) => {
+        const session = createSurfaceSession(), compiler = createStreamCompiler({ surfaceId: id }), mount = mountSurface(target, session, id, { allowSandbox: true })
+        compiler.pipe(session)
+        compiler.write(source)
+        return { compiler, mount, at: (node) => mount.element(node), end() { compiler.dispose(); mount.dispose(); target.replaceChildren() } }
+      }
+      const TOKENS = ["--genui-surface", "--genui-ink", "--genui-accent"], frameOf = (element) => element.querySelector("iframe")
+      const inside = (element) => TOKENS.map((name) => new RegExp(`${name}:([^;]+);`).exec(frameOf(element).srcdoc)?.[1]), tokens = (mode) => TOKENS.map((name) => themeTokens[mode][name])
+      const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+
+      // One write draws the whole frame. It has the colors of its page, and follows them.
+      const box = `<sandbox id="s" label="Box" height={100}><p>Inside</p></sandbox>`
+      let run = show("frame", box)
+      await wait(0)
+      out.dark = same(inside(run.at("s")), tokens("dark"))
+      root.setAttribute("data-theme", "light")
+      await wait(0)
+      out.light = same(inside(run.at("s")), tokens("light"))
+      root.removeAttribute("data-theme")
+      const brand = document.head.appendChild(document.createElement("style"))
+      brand.textContent = "[data-brand] [data-surface-id] { --genui-accent: #123456 }"
+      document.documentElement.setAttribute("data-brand", "")
+      await wait(0)
+      out.accent = inside(run.at("s"))[2]
+      document.documentElement.removeAttribute("data-brand")
+      brand.remove()
+      out.padding = frameOf(run.at("s")).srcdoc.match(/padding/g).length
+      run.end()
+
+      // A host can draw first and put the root into the page later.
+      const later = document.createElement("div")
+      run = show("later", box, later)
+      await wait(0)
+      document.body.append(later)
+      await wait(100)
+      out.later = same(inside(run.at("s")), tokens("dark"))
+      run.end()
+      later.remove()
+
+      // 200 chunks do not load the frame 200 times, and the last one is there.
+      run = show("many", `<sandbox id="s" label="Box">`)
+      await wait(0)
+      let writes = 0
+      const watch = new MutationObserver((records) => { writes += records.length })
+      watch.observe(frameOf(run.at("s")), { attributeFilter: ["srcdoc"] })
+      for (let i = 0; i < 200; i++) { run.compiler.write(`<i>${i}</i>`); if (i % 20 === 0) await wait(5) }
+      run.compiler.write("</sandbox>")
+      await wait(250)
+      watch.disconnect()
+      out.writes = writes <= 4
+      out.last = frameOf(run.at("s")).srcdoc.includes("<i>199</i>")
+      run.end()
+
+      // Every text of a drawing, in both themes.
+      const canvas = document.createElement("canvas").getContext("2d", { willReadFrequently: true })
+      const color = (css) => { canvas.clearRect(0, 0, 1, 1); canvas.fillStyle = css; canvas.fillRect(0, 0, 1, 1); return [...canvas.getImageData(0, 0, 1, 1).data] }
+      const light = (rgb) => { const [r, g, b] = rgb.map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * r + 0.7152 * g + 0.0722 * b }
+      const contrast = (a, b) => { const [x, y] = [light(a), light(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05) }
+      const ground = (element) => { for (let up = element; up; up = up.parentElement) { const [r, g, b, a] = color(getComputedStyle(up).backgroundColor); if (a === 255) return [r, g, b] } return [255, 255, 255] }
+      run = show("drawings", `<diagram label="Shapes" kind="shapes" width={300} height={120}><label x={4} y={12} text="No tone" />${["neutral", "accent", "positive", "negative", "warning", "info"].map((tone, i) => `<label x={4} y={${26 + i * 14}} text="${tone}" tone="${tone}" />`).join("")}</diagram>
+<diagram label="Bars" kind="bar" values={{ a: 1, b: 2 }} /><diagram label="Rhythm" kind="rhythm" values={{ a: 3, b: 2 }} /><diagram label="Horizon" kind="horizon" values={{ azimuth: 200, altitude: 20 }} /><diagram label="Arcs" kind="arc" values={{ sweep: 20, count: 4 }} unit="°" />
+<chart label="Chart" series={[{ name: "a", values: [1, 2] }]} />
+<progress id="p" label="Half" value={0.5} />`)
+      out.faint = []
+      for (const theme of ["dark", "light"]) {
+        root.setAttribute("data-theme", theme)
+        const texts = [...root.querySelectorAll("svg text")]
+        out.texts = texts.length
+        for (const text of texts) { const ratio = contrast(color(getComputedStyle(text).fill).slice(0, 3), ground(text.closest("svg"))); if (ratio < 4.5) out.faint.push(`${theme} ${text.textContent} ${ratio.toFixed(2)}`) }
+      }
+      out.bar = getComputedStyle(run.at("p").querySelector("progress")).appearance
+      root.removeAttribute("data-theme")
+      run.end()
+
+      // A link that has the focus stays while the text around it grows, and so does a selection.
+      run = show("words", `<markdown id="m">See [the guide](https://example.com/a) for more`)
+      const link = run.at("m").querySelector("a"), words = run.at("m").querySelector("p").firstChild
+      link.focus()
+      getSelection().setBaseAndExtent(words, 0, words, 3)
+      for (const chunk of [" about", " this.\n\n- one", "\n- **two**\n\n", "Then [", "more](https://example.com/b).", "\n\n#tag **[x _y_](https://exa", "mple.com/c)** AT&am", "p;T", "</markdown>"]) run.compiler.write(chunk)
+      out.link = [document.activeElement === link, link.isConnected, String(getSelection()), run.at("m").textContent.replace(/\s+/g, " "), [...run.at("m").querySelectorAll("a")].map((a) => a.getAttribute("href")), run.at("m").querySelectorAll("li").length]
+      run.end()
+
+      // At 320 px a wide table scrolls in its own place. A stepper stands on the line of the buttons beside it.
+      run = show("narrow", `| A long heading | Another heading | One more heading | Unbreakable |\n| --- | --- | --- | --- |\n| Somethinglong | Somethinglonger | Somethingevenlonger | Averyveryverylongword |\n\n<card title="Card"><table label="In a card" rows={[{ first: "Somethinglong", second: "Somethinglonger", third: "Somethingevenlonger", fourth: "Averyverylongword" }]} /></card>\n<row><stepper id="n" label="Count" value={1} /><button id="b">Go</button></row>`)
+      out.page = document.documentElement.scrollWidth <= document.documentElement.clientWidth
+      root.style.width = "600px"
+      const controls = run.at("n").querySelector('[data-part="controls"]').getBoundingClientRect(), button = run.at("b").querySelector("button").getBoundingClientRect()
+      out.level = Math.abs(controls.bottom - button.bottom) <= 1
+      root.removeAttribute("style")
+      run.end()
+      run = show("system", box)
+      await wait(0)
+      window.__frame = () => inside(run.at("s"))
+      window.__done = () => { run.end(); uninstall() }
+      return out
+    })
+    // The system changes its mode while the page is open.
+    const ink = async () => (await page.evaluate(() => window.__frame()))[1]
+    const inks = [await ink()]
+    await page.emulateMedia({ colorScheme: "light" })
+    await page.waitForTimeout(100) // the browser tells a listener of a media query with the next frame
+    inks.push(await ink())
+    await page.evaluate(() => window.__done())
+    allowSandboxBlocks = false
+    assert.deepEqual(inks, ["#f2f3f7", "#111318"])
+    await page.emulateMedia({ colorScheme: null })
+    await page.setViewportSize({ width: 1440, height: 900 })
+    assert.deepEqual(look, {
+      dark: true, light: true, accent: "#123456", padding: 1, later: true, writes: true, last: true, faint: [], texts: 13, bar: "none",
+      link: [true, true, "See", "See the guide for more about this.onetwoThen more.#tag x y AT&T", ["https://example.com/a", "https://example.com/b", "https://example.com/c"], 2], page: true, level: true,
+    })
+    console.log("v0.4 look passed: a sandbox has the tokens of its page in both modes, SVG text has 4.5:1, a focused link stays in growing Markdown, no sideways scroll at 320 px")
   }
 
   assert.deepEqual(errors, [], `Browser errors: ${errors.join("\n")}`)

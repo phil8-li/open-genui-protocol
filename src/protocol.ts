@@ -147,6 +147,19 @@ export function jsonBytes(value: Json | undefined): number {
   else for (const key of Object.keys(value)) bytes += entryBytes(key, (value as JsonObject)[key])
   return bytes
 }
+/** The same for a value that nobody copied: one branch can stand in it many times. Infinity when it is larger than `most` or deeper than `room`,
+ * and no more than `most` is ever read. */
+export function sharedBytes(value: Json | undefined, most: number, room: number): number {
+  if (typeof value !== "object" || value === null) return typeof value === "string" && value.length > most ? Infinity : jsonBytes(value)
+  if (!room) return Infinity
+  let bytes = 2
+  for (const key in value) {
+    bytes += Array.isArray(value) ? 1 : textBytes(key, true) + 2
+    bytes += sharedBytes((value as JsonObject)[key], most - bytes, room - 1)
+    if (bytes > most) return Infinity
+  }
+  return bytes
+}
 export const entryBytes = (key: string, value: Json | undefined): number => textBytes(key, true) + jsonBytes(value) + 2
 
 // ---------------------------------------------------------------- pointers, RFC 6901

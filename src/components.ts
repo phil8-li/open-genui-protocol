@@ -1,6 +1,6 @@
 // What a component accepts, what it shows when this consumer does not know it, and what is wrong with a user's value.
 import { commonProps } from "./catalog.ts"
-import { isBinding, stateRef, type Cell } from "./live-tree.ts"
+import { isBinding, seen, stateRef, type Cell } from "./live-tree.ts"
 import { isRecord, isStateName, lookup, put } from "./protocol.ts"
 import type { Catalog, ComponentDefinition, InputProblem, InputValue, Json, JsonObject, LocalVerb, PropRule, ViewNode } from "./surface-types.ts"
 
@@ -84,8 +84,8 @@ export function follow(raw: Json, scope: Scope): Json | undefined | typeof CONTE
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return CONTENT
   if (isBinding(raw)) return lookup(scope.data, raw.$bind)
   const name = stateRef(raw), cell = name === undefined ? undefined : scope.local(name)
-  // A derived value that cannot be calculated is null in the store and absent for a reader.
-  return cell ? name![0] === "=" && cell.value === null ? undefined : cell.value : CONTENT
+  // Nothing but the compiler makes a calculated name. Without a value, as after a restore, it is empty and no content.
+  return cell ? seen(name!, cell) : name !== undefined && /^=\d+$/.test(name) ? undefined : CONTENT
 }
 export const isContent = (value: unknown): boolean => value === CONTENT
 

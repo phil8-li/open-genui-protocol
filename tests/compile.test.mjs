@@ -224,6 +224,71 @@ test("expressions inside prose: values, text around them, errors and limits", ()
   assert.deepEqual(compiler.diagnostics().map(({ code }) => code), ["syntax", "not_finite", "unknown_state"])
 })
 
+test("prose after an expression is one part, however many chunks bring it", () => {
+  const { compiler, session, view } = connect(), at = () => find(session.surface("answer"), "markdown").props.text
+  assert.equal(view, undefined)
+  compiler.write("<state a={1} />\n\nx ${a} ")
+  for (let i = 0; i < 20_000; i++) compiler.write("y")
+  const from = performance.now()
+  for (let i = 0; i < 200; i++) session.setState("answer", { a: i }, "user")
+  assert.ok(performance.now() - from < 100, `${(performance.now() - from).toFixed(0)} ms`)
+  assert.deepEqual([at().length, at().slice(0, 8)], [20_006, "x 199 yy"])
+})
+
+test("a heading and a cell show words without marks, and a table without a heading has the plain name", () => {
+  const { view } = compileAll(split("## **Plan** `B` & a * b\n\n| [Docs](https://a.example) | AT&amp;T |\n| --- | --- |\n| **x** | `y` &lt; 2 |\n", 1))
+  assert.deepEqual([find(view, "heading").props.text, find(view, "table").props.label, find(view, "table").props.columns.map(({ label }) => label), find(view, "row").props.cells], ["Plan B & a * b", "Plan B & a * b", ["Docs", "AT&T"], { c1: "x", c2: "y < 2" }])
+  assert.equal(find(compileAll(["| a |\n| --- |\n| 1 |"]).view, "table").props.label, "Table")
+})
+
+test("prose with angle brackets is no tag without its end", () => {
+  const { view, compiler } = compileAll(split(`see foo<bar="1"<3 and x`, 3))
+  assert.deepEqual([find(view, "markdown").props.text, compiler.diagnostics()], [`see foo<bar="1"<3 and x`, []])
+  assert.deepEqual(compileAll([`<card title="a" <text>x</text></card>`]).compiler.diagnostics().map(({ code }) => code), ["unclosed_tag"])
+})
+
+test("diagram: a shape without a value is left out alone, before and after a shape that follows the state", () => {
+  const source = `<state n={2} /><diagram label="d" kind="shapes"><circle x={1 / 0} r={5} /><circle x={1} r={5} /><circle x={n} r={5} /><circle x={2 / 0} r={5} /><circle x={10 / n} r={6} /><circle x={3} r={8} /></diagram>`
+  const { view, session, compiler } = compileAll(split(source, 7)), xs = () => find(view, "diagram").props.shapes.map(({ x }) => x)
+  assert.deepEqual([xs(), compiler.diagnostics().map(({ code }) => code)], [[1, 2, 5, 3], ["not_finite", "not_finite"]])
+  session.setState("answer", { n: 0 }, "user")
+  assert.deepEqual(xs(), [1, 0, 3])
+  session.setState("answer", { n: 5 }, "user")
+  assert.deepEqual(xs(), [1, 5, 2, 3])
+  assert.deepEqual(compileDocument(source).root.children[0].shapes.map(({ x }) => x), [1, 2, 5, 3])
+})
+
+test("a restored checkpoint shows no reference, and the same text with a new epoch brings the calculated values back", () => {
+  const source = `<state people={4} total={people * 10} />\n\nFor **\${people}** it is \${money(total)}.\n\n<metric label="Total" value={total} /><slider label="People" bind="people" min={1} max={9} /><button action="pay" args={{ total: total }}>Pay</button>`
+  for (const epoch of [undefined, "run-1"]) {
+    const { session, view } = compileAll([source], { epoch })
+    view.setInput(find(view, "slider").id, "6")
+    const stored = JSON.parse(JSON.stringify(session.checkpoint())), calls = [], other = createSurfaceSession({ onAction: (request) => { calls.push(request.args) } })
+    assert.equal(other.restore(stored).ok, true)
+    const back = other.surface("answer"), button = find(back, "button").id
+    assert.equal(/\$state|\[markdown\]/.test(JSON.stringify(nodesOf(back).filter(({ id }) => id !== button))), false)
+    assert.deepEqual([find(back, "markdown").props, find(back, "metric").props.value, find(back, "slider").input.value], [{}, undefined, "6"])
+    // The host never gets an argument that has no value.
+    assert.equal(back.act(button).ok, false)
+    assert.deepEqual(calls, [])
+    // The same run again is a late copy.
+    const late = createStreamCompiler({ epoch })
+    late.pipe(other)
+    late.write(source)
+    assert.deepEqual([late.diagnostics().map(({ code }) => code), find(back, "metric").props.value], [["rejected"], undefined])
+    const again = createStreamCompiler({ epoch: "run-2" })
+    again.pipe(other)
+    for (const chunk of split(source, 9)) again.write(chunk)
+    again.end()
+    const live = other.surface("answer")
+    assert.deepEqual([again.diagnostics(), find(live, "markdown").props.text, find(live, "metric").props.value, other.getState("answer").people], [[], "For **6** it is $60.00.", 60, 6])
+    live.setInput(find(live, "slider").id, "7")
+    assert.equal(find(live, "metric").props.value, 70)
+    live.act(find(live, "button").id)
+    assert.deepEqual(calls, [{ total: 70 }])
+  }
+})
+
 test("diagram: shapes inside the tag, with one of them following the state", () => {
   const { compiler, session } = connect(), view = () => session.surface("answer")
   compiler.write("<state r={5} /><diagram label=\"d\" kind=\"shapes\" width=\"200\"><circle x=\"1\" y={2} r=\"3\" />")
@@ -332,6 +397,54 @@ test("schedule groups chunks: neighbouring appends become one operation, and the
   assert.deepEqual([changes.length, find(session.surface("answer"), "markdown").props.text], [2, "Hello big world and more"])
   frames.shift()()
   assert.equal(changes.length, 2)
+})
+
+test("schedule: a run that an earlier pipe asked for does nothing to the next session", () => {
+  const frames = [], schedule = (run) => frames.push(run), { compiler } = connect({}, {}, { schedule }), second = createSurfaceSession()
+  compiler.write("one")
+  compiler.pipe(second, { schedule })
+  compiler.write(" two")
+  assert.equal(frames.length, 2)
+  const seen = () => find(second.surface("answer"), "markdown").props.text
+  frames[0]()
+  assert.equal(seen(), "one")
+  frames[1]()
+  assert.equal(seen(), "one two")
+})
+
+test("a control that comes before its state keeps what the user gave it, and the state takes it over", () => {
+  for (const [control, given, declared, state] of [[`<slider id="u" bind="n" min={1} max={10} />`, "7", "n={2}", 7], [`<field id="u" label="F" bind="n" />`, "7", "n={2}", 7], [`<field id="u" label="F" bind="n" />`, "Ada", `n="x"`, "Ada"], [`<checkbox id="u" label="C" bind="n" />`, true, "n={false}", true]]) {
+    const { compiler, session, changes } = connect(), source = `<state ${declared} />\n\nlater`
+    compiler.write(`${control}\n<text id="t">Now \${n}</text>\n`)
+    const view = session.surface("answer")
+    assert.equal(view.setInput("u", given), true)
+    changes.length = 0
+    for (const chunk of split(source, 4)) {
+      compiler.write(chunk)
+      assert.deepEqual([view.getNode("u").input.value, view.getNode("u").input.source], [given, "user"])
+    }
+    compiler.end()
+    assert.deepEqual([session.getState("answer"), view.getNode("t").props.text, session.checkpoint().surfaces[0].inputs, session.checkpoint().surfaces[0].state, compiler.diagnostics()], [{ n: state }, `Now ${state}`, [], { n: state }, []], control)
+    // Its own view is what it was, so only the readers of the state are told.
+    const told = new Set(changes.flatMap(({ updated }) => updated))
+    assert.deepEqual([told.has("t"), told.has("u")], [true, false])
+    // The control and the state stay one value from here on.
+    session.setState("answer", { n: state }, "user")
+    assert.equal(view.clearInput("u"), true)
+    assert.equal(view.getNode("u").input.source, "server")
+  }
+})
+
+test("expressions between backticks inside expressions, in every split", () => {
+  for (const [source, text] of [["<text text={`a ${1 > 0 ? \"x`y\" : \"z\"}`} />", "a x`y"], ["<text text={`${`${1 + 1}`}${\"}\"}`} />", "2}"], ["<text>${`a ${\"}`\"} b`} c</text>", "a }` b c"], ["<text text={`$${5}`} />", "$5"], ["<text text={`\\${x}`} />", "${x}"], ['<text text="C:\\\\${1 + 1}" />', "C:\\2"], ['<text text="a\\\\\\${b}" />', "a\\${b}"]]) {
+    const { nodes, diagnostics } = sameForAnySplit(source)
+    assert.deepEqual([nodes.map(({ props }) => props.text), diagnostics], [[text], []], source)
+  }
+})
+
+test("the closing tag of an element that was left out is no text, also right after a word", () => {
+  const { nodes, diagnostics } = sameForAnySplit("<text>a <foo>b</foo>, c <x>d</x></text>\n\nArray<string>x</string> stays")
+  assert.deepEqual([nodes.map(({ props }) => props.text), diagnostics.map(({ code }) => code)], [["a b, c d", "Array<string>x</string> stays"], ["dropped_element", "dropped_element"]])
 })
 
 test("a session that refuses stops the pipe with one diagnostic, and the text goes on", () => {

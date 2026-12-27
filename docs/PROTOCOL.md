@@ -80,14 +80,15 @@ In an event there are no expressions, no functions, no patterns and no HTML. Mar
 A local value lives in the surface and not in a service: the position of a slider, the open tab, a switch. A press changes it at once, also while the surface streams, and it never reaches `onAction`.
 
 - A start declares names with their defaults in `root.state`: `{ "people": 4 }`. Later the operation `state` sets a default. A name has 1 to 64 letters, digits or `_`, and does not start with a digit. `__proto__`, `constructor` and `prototype` are refused.
-- `{ "$state": "people" }` is a reference only while the name is declared. Without a declaration the object is ordinary content, as in 0.3.0.
+- `{ "$state": "people" }` is a reference only while the name is declared. Without a declaration the object is ordinary content, as in 0.3.0. The names `=1`, `=2` and so on belong to `./compile`: without a value such a reference is empty.
 - `stateKey: "people"` connects a `field`, `checkbox`, `disclosure`, `slider`, `stepper` or `tabs` to the name. Then the local value **is** the value of the control: two controls on one name agree, and there is no conflict. A control for a number writes a number. A field with `kind: "password"` ignores `stateKey`.
+  A control can come before its name is declared. It works alone until then, and what the user gave it becomes the value of the name with the event that declares it. With several such controls the newest value counts. The default takes the place of a value only when an action delivered that value and succeeded.
 - `localAction` of a `button` is a list of 1 to 8 changes: `{ "$set": "n", "value": 0 }`, `{ "$inc": "n", "by": 1, "min": 0, "max": 10 }`, `{ "$toggle": "open" }`, `{ "$select": "view", "value": "a" }`. A change that does not fit the type of the value does nothing. With a malformed list the button is off.
   Such a button shows `action: { name: "local", state: "ready" }`. Its press is not in `actions()` and has no id for a service. With an `action` beside it, the host action goes first with all its checks, and the changes follow only when it was accepted.
 - What the user chose stays, whatever the producer sends. Only the default below it changes. `clearInput` gives the name back to its default. With `inputRetention: "visible"` the value also ends with the control that wrote it last.
 - A local write gives one change with the cause `input` and the same revision. The trace has node ids and no value.
 - `session.getState(id)` returns the values that the user sees. `snapshot()` has the defaults. A checkpoint has the choices in the optional `state` of a surface, except a value whose control holds a password by now.
-- A name that starts with `=` holds a calculated value of `./compile`. An event cannot write one.
+- A name that starts with `=` holds a calculated value of `./compile`. An event cannot write one, and a checkpoint does not have it. [After a reload](API.md#after-a-reload)
 
 An older consumer skips `state` and reports it. A producer that needs local values sends `"must": true`, or reads `slider@1` in `hello()`.
 
@@ -295,6 +296,7 @@ A restore can also bring actions of a surface that is open already. It is told i
 Held events are not part of it: after a reconnect the producer sends them again, or a snapshot. `checkpoint({ inputs: false })` leaves out all user values and arguments.
 
 - Version 1 stores an optional `scope` per surface and per action. After validating the file, `restore` compares each with the host binding for that surface id, including the absence of a scope. A single difference returns `scope_mismatch`, even for an open surface. No file can select its own scope. This check cannot detect a forged file: protect storage and verify ownership.
+- Calculated values of `./compile` are not in it, so their places are empty after a restore. Compile the same text again with a new epoch: [After a reload](API.md#after-a-reload).
 - Save the checkpoint inside `onAction` before you send. The record is already `pending`, so a crash cannot make a second request with a new id.
 - A checkpoint with a larger `version` gives `unsupported_checkpoint` and changes nothing. Keep the stored bytes.
 

@@ -33,7 +33,7 @@ test("the 26 functions", () => {
     ["min(3, people, 9)", 3], ["max(list)", 3], ["min(list)", 1], ["clamp(15, 0, 10)", 10], ["clamp(-1, 0, 10)", 0], ["abs(-3)", 3], ["sign(-3)", -1], ["round(2.5)", 3], ["round(-2.5)", -3], ["round(1.005, 2)", 1.01], ["floor(-1.2)", -2], ["ceil(1.2)", 2], ["sqrt(9)", 3], ["sqrt(-1)", "not_finite"], ["pow(2, 10)", 1024],
     ["sin(30)", 0.5], ["cos(60)", 0.5], ["sin(180)", 0], ["cos(90)", 0], ["tan(45)", 1], ["tan(90)", "not_finite"], ["asin(1)", 90], ["acos(0)", 90], ["asin(2)", "not_finite"], ["atan2(1, 1)", 45],
     ["sum(list)", 6], ["sum(1, 2, 3)", 6], ["avg(list)", 2], ["avg(1, 2)", 1.5], ["len(list)", 3], ["len(name)", 3], ["len(5)", "type"],
-    ["fixed(12.345, 2)", "12.35"], ["fixed(1.005, 2)", "1.01"], ["fixed(-1.5)", "-2"], ["fixed(3)", "3"], ["fixed(1, 21)", "type"], ["fixed(1, 1.5)", "type"], ["fixed('a', 1)", "type"], ["percent(0.256, 1)", "25.6%"], ["percent(0.07)", "7%"],
+    ["fixed(12.345, 2)", "12.35"], ["fixed(1.005, 2)", "1.01"], ["fixed(-1.5)", "-2"], ["fixed(3)", "3"], ["fixed(123456.789123, 16)", "123456.7891230000000000"], ["fixed(0.1, 20)", "0.10000000000000000000"], ["fixed(-12345678901234567, 20)", "-12345678901234568.00000000000000000000"], ["fixed(1 / 3, 5)", "0.33333"], ["round(99999999999.9999, 12)", 99999999999.9999], ["fixed(1, 21)", "type"], ["fixed(1, 1.5)", "type"], ["fixed('a', 1)", "type"], ["percent(0.256, 1)", "25.6%"], ["percent(0.07)", "7%"],
     ['money(1234.5, "$", 2)', "$1,234.50"], ["money(1234567.891)", "$1,234,567.89"], ["money(-5)", "-$5.00"], ["money(-0.001)", "$0.00"], ['money(999, "€", 0)', "€999"], ["pad(7, 2)", "07"], ["pad('ab', 4, '.')", "..ab"], ["pad(1, 65)", "type"],
     ["time(870)", "14:30"], ["time(1440)", "00:00"], ["time(-30)", "23:30"], ["time(59.9)", "00:59"], ["day(172)", "Jun 21"], ["day(1)", "Jan 1"], ["day(59)", "Feb 28"], ["day(60)", "Mar 1"], ["day(365)", "Dec 31"], ["day(366)", "Jan 1"], ["text(1.50)", "1.5"], ["text(true)", "true"], ["text(none)", ""], ["text(list)", "type"],
     ["Math.round(2.4)", 2], ["Math.max(1, people)", 4], ["fixed(1 / 3, 2) + ' kg'", "0.33 kg"], ["min(missing, 1)", "missing"], ["min()", "type"], ["abs(1, 2)", "type"],
@@ -57,6 +57,8 @@ test("reads names every state that an expression needs", () => {
 test("templates join text and values", () => {
   const run = (source) => { const read = parseTemplate(source); return read.ok ? evaluateExpr(read.expr, scope) : read.code }
   assert.deepEqual([run("plain").value, run("").value, run("${people} for ${money(people * price)}").value, run("a\\${b}").value, run('${"}"}').value, run("${ {").valueOf(), run("${missing}").code, run("$5 {x}").value], ["plain", "", "4 for $50.00", "a${b}", "}", "syntax", "missing", "$5 {x}"])
+  // Two backslashes are one, and one more makes the rest a text.
+  assert.deepEqual([run("a\\\\${people}").value, run("a\\\\\\${people}").value, run('${`x${"}`"}`}').value], ["a\\4", "a\\${people}", "x}`"])
 })
 
 test("syntax errors have a code and a place", () => {
@@ -94,6 +96,8 @@ test("limits of length, depth, parts, steps and text", () => {
   assert.equal(value("sum(l)", { l: list(2000, () => 1) }), "budget")
   assert.equal(evaluateExpr("1 + 2 + 3", {}, { maxSteps: 3 }).code, "budget")
   assert.equal(evaluateExpr("1 + 2 + 3", {}).steps, 5)
+  // An amount has no exponent.
+  assert.deepEqual([value("money(1e21)"), value("money(0 - 1e300)"), value("money(1e20, '$', 0)")], ["not_finite", "not_finite", "$100,000,000,000,000,000,000"])
 })
 
 test("bad input to the functions themselves gives an answer and no error", () => {

@@ -66,6 +66,8 @@ const own = (event) => new after.OwnedEvent(event, 256)
 function answerText(sections) {
   return Array.from({ length: sections }, (_, i) => `## Option ${i}\n\nParagraph ${i} explains the choice in **two** short sentences. It names the trade-off and what to do next.\n\n<row>\n<metric label="Price" value="$${i}20" />\n<metric label="Rating" value="${i % 5}.4" />\n<button action="choose" args={{ option: ${i} }}>Choose</button>\n</row>\n\n`).join("")
 }
+/** The same words and buttons as HTML, without styles and without behavior. */
+const htmlOf = (text) => text.replace(/<metric label="(.*?)" value="(.*?)" \/>/g, "<p>$1 $2</p>").replaceAll("<row>", '<div class="row">').replaceAll("</row>", "</div>").replace(/<button .*?}}>/g, "<button>").replace(/^## (.*)$/gm, "<h2>$1</h2>").replace(/^(Paragraph.*)$/gm, "<p>$1</p>")
 /** What a host of 0.3.0 can do with such a text: read all of it again, and close what is open. */
 function rereadAnswer(text) {
   const made = [], stack = [made]
@@ -107,7 +109,7 @@ const answer = answerText(40), chunks = list(Math.ceil(answer.length / 12), (i) 
 /** The words of each node, in order, whatever its type. */
 const wordsOf = (view) => { const words = [], visit = (id) => { const { props } = view.getNode(id); words.push(props.text ?? (props.label ? `${props.label} ${props.value}` : "")); view.getChildIds(id).forEach(visit) }; view.getChildIds("root").forEach(visit); return words.join("\n") }
 const expected = (() => { const session = open(before, []); session.receive(started(rereadAnswer(answer), undefined, 1)); return wordsOf(session.surface("root")) })()
-compare("H1", `Stream an answer: ${chunks.length} chunks to 240 nodes, a reader for each change`, { gate: 50, group: "primary", warmup: 2, rounds: 12, note: "Comparison of workloads. 0.3.0 has no compiler, so its host reads the whole text again and sends a snapshot for each chunk. S4 has the same operations on both sides." }, (lib) => {
+compare("H1", `Stream an answer: ${chunks.length} chunks to 240 nodes, a reader for each change`, { gate: 50, group: "primary", warmup: 2, rounds: 12, note: "Comparison of workloads. 0.3.0 has no compiler, so its host reads the whole text again and sends a snapshot for each chunk. S4 has the same operations on both sides, S4b and S4c also the same input." }, (lib) => {
   const session = lib.createSurfaceSession()
   follow(session)
   let text = "", revision = 0
@@ -158,8 +160,11 @@ const appends = list(1000, (i) => updated(i, [{ op: "append", nodeId: "t", text:
 compare("S3", "1,000 appended chunks in process, a listener reads", { gate: 5, group: "secondary" }, (lib) => { const session = open(lib, [leaf("t", "")]); follow(session); return () => appends.every((event) => ok(session.receive(event))) },
   (lib) => { const session = open(lib, [leaf("t", "")]); follow(session); return () => appendOwn.every((event) => ok(session.receive(event))) })
 const steps = simpleSteps(chunks), stepsOwn = steps.map(own)
-compare("S4", `Like for like with H1: the same ${steps.length} events of small operations, in process, a listener reads`, { gate: 4.5, group: "secondary" }, (lib) => { const session = open(lib, []); follow(session); return () => steps.every((event) => ok(session.receive(event))) && session.surface("root").size === 240 },
-  (lib) => { const session = open(lib, []); follow(session); return () => stepsOwn.every((event) => ok(session.receive(event))) && session.surface("root").size === 240 })
+const stepsJson = steps.map((event) => JSON.stringify(event)), replaySteps = (events) => (lib) => { const session = open(lib, []); follow(session); return () => events.every((event) => ok(session.receive(event))) && session.surface("root").size === 240 }
+const sameSteps = `The same ${steps.length} events of small operations as H1 makes, a listener reads`
+compare("S4", `${sameSteps}; 0.4.0 gets them in the form of ./compile`, { gate: 4.5, group: "secondary", note: "Same operations, other input: ./compile hands its events over without a copy or a check of their form. S4b and S4c have the same input on both sides." }, replaySteps(steps), replaySteps(stepsOwn))
+compare("S4b", `${sameSteps}; host objects on both sides`, { gate: 1.4, group: "floor" }, replaySteps(steps))
+compare("S4c", `${sameSteps}; JSON text on both sides`, { gate: 1.2, group: "floor" }, replaySteps(stepsJson))
 compare("S5", "One data write, 1,000 readers, a listener reads each view", { gate: 4, group: "secondary", warmup: 100, rounds: 200 }, fan((session) => { readOnce(session); follow(session) }))
 
 console.log("\nPaths with a floor below 10x")
@@ -182,7 +187,7 @@ compare("F5", "The first event after completed, 1,000 buttons", { gate: 2, group
 const alone = (size) => { const text = answerText(size), parts = list(Math.ceil(text.length / 12), (i) => text.slice(i * 12, (i + 1) * 12)), times = []; for (let i = 0; i < 30; i++) { const compiler = after.createStreamCompiler(), from = cpu(); for (const part of parts) compiler.write(part); compiler.end(); times.push(cpu() - from) } return { chunks: parts.length, ms: mid(times) } }
 const growth = [10, 40, 160].map(alone)
 console.log(`\nThe compiler alone, without a session: ${growth.map(({ chunks, ms }) => `${chunks} chunks ${ms} ms`).join(", ")}`)
-const sources = { "tags and Markdown": answer, "protocol JSON": JSON.stringify(after.compileDocument(answer).root) }
+const sources = { "tags and Markdown": answer, "protocol JSON": JSON.stringify(after.compileDocument(answer).root), "bare HTML": htmlOf(answer) }
 const bytes = Object.fromEntries(Object.entries(sources).map(([name, text]) => [name, { bytes: Buffer.byteLength(text), gzip: gzipSync(text).length }]))
 console.log(`The same answer: ${Object.entries(bytes).map(([name, size]) => `${size.bytes} bytes as ${name} (${size.gzip} after gzip)`).join(", ")}`)
 
@@ -206,7 +211,7 @@ async function inBrowser() {
   })
   await page.goto("https://bench.example/")
   console.log(`\nChrome ${browser.version()}, wall time with a layout after each step`)
-  const rows = await page.evaluate(async ({ answer, chunks, rereadCode }) => {
+  const rows = await page.evaluate(async ({ html, chunks, rereadCode }) => {
     const reread = (0, eval)(`(${rereadCode})`), load = async (side, names) => Object.assign({}, ...await Promise.all(names.map((name) => import(`/${side}/${name}.js`))))
     const old = await load("old", ["surface", "dom"]), now = await load("new", ["surface", "dom", "compile"]), rows = []
     const mid = (a, p = 0.5) => +a.toSorted((x, y) => x - y)[Math.ceil(p * a.length) - 1].toFixed(3), range = (n, make) => Array.from({ length: n }, (_, i) => make(i))
@@ -227,12 +232,12 @@ async function inBrowser() {
       const session = old.createSurfaceSession(), mount = old.mountSurface(root, session, "root"); let text = "", revision = 0
       return { run() { for (const chunk of chunks) { ok(session.receive(started(reread(text += chunk), revision++))); root.offsetHeight } }, end: () => mount.dispose() }
     }, compiled)
-    const html = answer.replace(/<metric label="(.*?)" value="(.*?)" \/>/g, "<p>$1 $2</p>").replaceAll("<row>", '<div class="row">').replaceAll("</row>", "</div>").replace(/<button .*?}}>/g, "<button>").replace(/^## (.*)$/gm, "<h2>$1</h2>").replace(/^(Paragraph.*)$/gm, "<p>$1</p>"), parts = range(Math.ceil(html.length / 12), (i) => html.slice(i * 12, (i + 1) * 12))
+    const parts = range(Math.ceil(html.length / 12), (i) => html.slice(i * 12, (i + 1) * 12))
     compare("H2b", "The same against raw HTML that is written again for each chunk", 10, {}, (root) => { let text = ""; return { run() { for (const part of parts) { root.innerHTML = text += part; root.offsetHeight } } } }, compiled)
     const leaves = range(10_000, (i) => ({ id: `n${i}`, type: "text", text: `Row ${i}` })), mountAll = (lib) => (root) => { const session = lib.createSurfaceSession(); ok(session.receive(started(leaves))); let mount; return { run: () => { mount = lib.mountSurface(root, session, "root") }, end: () => mount.dispose() } }
     compare("F6", "Mount 10,000 text nodes", 0.9, {}, mountAll(old), mountAll(now))
     return rows
-  }, { answer, chunks, rereadCode: rereadAnswer.toString() })
+  }, { html: htmlOf(answer), chunks, rereadCode: rereadAnswer.toString() })
   rows.forEach(add)
   await browser.close()
 }

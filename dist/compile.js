@@ -20,6 +20,8 @@ const INLINE = { b: "**", strong: "**", i: "*", em: "*", code: "`", br: "\n", sp
 const isKnown = (tag) => Object.hasOwn(LAYOUT, tag) || CONTAINERS.has(tag) || TEXTS.has(tag) || LEAVES.has(tag) || tag === "state";
 const MAX_OPS = 256;
 const MAX_HTML = 65_536;
+const MAX_TYPE = 128;
+const MAX_URI = 8192;
 const MAX_DIAGNOSTICS = 100;
 const MAX_RUNNING = 8;
 const MAX_ROUND = 10_000;
@@ -28,7 +30,7 @@ const isLetter = (c) => (c >= 97 && c <= 122) || (c >= 65 && c <= 90);
 const isDigit = (c) => c >= 48 && c <= 57;
 const isWord = (c) => isLetter(c) || isDigit(c) || c === 95;
 const isSpace = (c) => c === 32 || c === 9;
-const LF = 10, CR = 13, QUOTE = 34, DOLLAR = 36, AMPERSAND = 38, APOSTROPHE = 39, MINUS = 45, SLASH = 47, COLON = 58, LESS = 60, EQUALS = 61, MORE = 62, BACKSLASH = 92, TICK = 96, OPEN = 123, PIPE = 124, CLOSE = 125;
+const LF = 10, CR = 13, QUOTE = 34, DOLLAR = 36, AMPERSAND = 38, APOSTROPHE = 39, STAR = 42, MINUS = 45, SLASH = 47, COLON = 58, LESS = 60, EQUALS = 61, MORE = 62, BACKSLASH = 92, TICK = 96, OPEN = 123, PIPE = 124, CLOSE = 125;
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", "#39": "'", nbsp: "\u00a0" };
 const decode = (text) => text.includes("&") ? text.replace(/&(amp|lt|gt|quot|apos|#39|nbsp);/g, (_, name) => ENTITIES[name]) : text;
 const titled = (name) => {
@@ -87,6 +89,8 @@ class Compiler {
     before = -1;
     quote = 0;
     depth = 0;
+    dollar = false;
+    outer = [];
     sure = false;
     equals = false;
     literal = false;
@@ -123,6 +127,7 @@ class Compiler {
     unsubscribe;
     schedule;
     scheduled = false;
+    pipes = 0;
     plainEvents = false;
     maxOps = MAX_OPS;
     seen;
@@ -281,6 +286,8 @@ class Compiler {
         this.prior = this.i > 0 ? this.text.charCodeAt(this.i - 1) : this.before;
         this.inText = inText;
         this.quote = this.depth = 0;
+        this.dollar = false;
+        this.outer = [];
         this.sure = this.equals = false;
     }
     taken(to) { return this.carry + this.text.slice(Math.max(this.mark - this.base, 0), to); }
@@ -398,7 +405,7 @@ class Compiler {
         this.plain = false;
         this.closeTable();
         let list = false;
-        if (c === MINUS || c === 42 || c === 43) {
+        if (c === MINUS || c === STAR || c === 43) {
             if (!has(2))
                 return false;
             list = isSpace(text.charCodeAt(at + 1));
@@ -494,7 +501,7 @@ class Compiler {
                     continue;
                 }
                 const next = at + 1 < end ? text.charCodeAt(at + 1) : 32;
-                if (c === 32 && next !== 32 && next !== 9 && next !== CR && next !== LF && next !== LESS && next !== OPEN && next !== DOLLAR && next !== AMPERSAND && next !== BACKSLASH)
+                if (c === 32 && next !== 32 && next !== 9 && next !== CR && next !== LF && next !== LESS && next !== OPEN && next !== DOLLAR && next !== AMPERSAND && next !== BACKSLASH && !(sink.block === "heading" && (next === STAR || next === TICK)))
                     continue;
                 this.put(text.slice(from, at));
                 this.space += c === CR ? "" : text[at];
@@ -519,8 +526,12 @@ class Compiler {
             if (sink.fenced)
                 continue;
             if (c === TICK) {
-                if (sink.markdown)
+                if (sink.markdown || sink.block)
                     sink.code = !sink.code;
+                if (sink.block === "heading") {
+                    this.put(text.slice(from, at));
+                    from = at + 1;
+                }
                 continue;
             }
             if (sink.code)
@@ -540,6 +551,18 @@ class Compiler {
                 }
                 continue;
             }
+            if (c === STAR && sink.block === "heading") {
+                if (at + 1 >= end && !final) {
+                    this.put(text.slice(from, at));
+                    this.i = at;
+                    return false;
+                }
+                if (text.charCodeAt(at + 1) !== STAR)
+                    continue;
+                this.put(text.slice(from, at));
+                from = ++at + 1;
+                continue;
+            }
             if (c !== LESS && c !== DOLLAR && c !== BACKSLASH && c !== OPEN)
                 continue;
             if (end - at < (c === LESS ? 4 : c === OPEN ? 3 : 2) && !final && text.indexOf("\n", at) < 0 && !(c === LESS && this.isShortTag(at))) {
@@ -550,7 +573,7 @@ class Compiler {
             const next = text.charCodeAt(at + 1);
             if (c === BACKSLASH) {
                 if (next !== LESS && next !== DOLLAR && next !== OPEN) {
-                    if (next === TICK)
+                    if (next === TICK || next === BACKSLASH)
                         at++;
                     continue;
                 }
@@ -599,18 +622,37 @@ class Compiler {
         this.space += " ".repeat(Math.min(Math.max(this.indent - sink.indent, 0), 64));
         sink.start = false;
     }
+    quoted(c, escapes) {
+        const { dollar } = this;
+        this.dollar = false;
+        if (this.quote < 0)
+            this.quote = -this.quote;
+        else if (c === BACKSLASH && escapes)
+            this.quote = -this.quote;
+        else if (c === this.quote)
+            this.quote = 0;
+        else if (this.quote === TICK) {
+            if (c === OPEN && dollar) {
+                this.outer.push(this.depth);
+                this.depth = 1;
+                this.quote = 0;
+            }
+            else
+                this.dollar = c === DOLLAR;
+        }
+    }
+    closeBrace() {
+        if (--this.depth || !this.outer.length)
+            return;
+        this.depth = this.outer.pop();
+        this.quote = TICK;
+    }
     readTag() {
         const { text } = this, end = text.length;
         for (; this.i < end; this.i++) {
             const c = text.charCodeAt(this.i);
-            if (this.quote) {
-                if (this.quote < 0)
-                    this.quote = -this.quote;
-                else if (c === BACKSLASH && this.depth)
-                    this.quote = -this.quote;
-                else if (c === this.quote)
-                    this.quote = 0;
-            }
+            if (this.quote)
+                this.quoted(c, this.depth > 0);
             else if (c === QUOTE || c === APOSTROPHE || (c === TICK && this.depth)) {
                 if (!this.sure && !this.equals)
                     return this.notTag();
@@ -623,7 +665,7 @@ class Compiler {
             }
             else if (this.depth) {
                 if (c === CLOSE)
-                    this.depth--;
+                    this.closeBrace();
             }
             else if (c === MORE) {
                 this.i++;
@@ -639,8 +681,7 @@ class Compiler {
                     this.equals = false;
             }
             else if (c === LESS) {
-                this.tell("unclosed_tag", this.from, `The tag has no ">" before the next one. It was read as if it had one.`);
-                this.handle(`${this.taken(this.i)}>`, this.from);
+                this.handle(`${this.taken(this.i)}>`, this.from, true);
                 return true;
             }
             if (this.pending > this.limits.maxPending) {
@@ -720,19 +761,15 @@ class Compiler {
                 this.put(raw);
                 return true;
             }
-            if (this.quote) {
-                if (this.quote < 0)
-                    this.quote = -this.quote;
-                else if (c === BACKSLASH)
-                    this.quote = -this.quote;
-                else if (c === this.quote)
-                    this.quote = 0;
-            }
+            if (this.quote)
+                this.quoted(c, true);
             else if (c === QUOTE || c === APOSTROPHE || c === TICK)
                 this.quote = c;
             else if (c === OPEN)
                 this.depth++;
-            else if (c === CLOSE && !this.depth--) {
+            else if (c === CLOSE && this.depth)
+                this.closeBrace();
+            else if (c === CLOSE) {
                 this.i++;
                 const raw = this.taken(this.i), at = this.from, skip = this.jsx ? 1 : 2;
                 this.mode = 1;
@@ -914,12 +951,16 @@ class Compiler {
         sink.empty = false;
         this.append(sink.frame, sink.prop, whole, sink);
         if (sink.block === "heading" && this.heading.length < 120)
-            this.heading += whole;
+            this.heading = (this.heading + whole).slice(0, EXPR_LIMITS.maxText);
     }
     append(frame, prop, text, sink) {
         const { draft } = frame, program = sink?.program;
         if (program) {
-            program.parts.push(text);
+            const parts = program.parts, last = parts[parts.length - 1];
+            if (typeof last === "string")
+                parts[parts.length - 1] = last + text;
+            else
+                parts.push(text);
             program.value = `${program.value}${text}`;
             if (this.live)
                 return void this.changedPrograms.set(program.name, program.value);
@@ -992,15 +1033,17 @@ class Compiler {
         else
             this.ops.push(value === undefined ? { op: "set", nodeId: frame.draft.id, unset: [prop] } : { op: "set", nodeId: frame.draft.id, props: { [prop]: clone(value) } });
     }
-    handle(raw, at) {
+    handle(raw, at, unclosed = false) {
         let size = raw.charCodeAt(1) === SLASH ? 2 : 1;
         const closing = size === 2, first = size;
         while (isWord(raw.charCodeAt(size)) || raw.charCodeAt(size) === MINUS)
             size++;
         const name = raw.slice(first, size), next = raw.charCodeAt(size), lower = name.toLowerCase(), tag = isKnown(lower) || Object.hasOwn(INLINE, lower) ? lower : name;
         const isTag = isSpace(next) || next === LF || next === CR || next === MORE || next === SLASH;
-        if (!isTag || (this.inText && isWord(this.prior) && !isKnown(tag) && !Object.hasOwn(INLINE, tag) && !this.stack.some((frame) => frame.tag === tag)))
+        if (!isTag || (this.inText && isWord(this.prior) && !isKnown(tag) && !Object.hasOwn(INLINE, tag) && !this.stack.some((frame) => frame.tag === tag) && !(closing && this.waiting(tag))))
             return void this.notTag();
+        if (unclosed)
+            this.tell("unclosed_tag", at, `The tag has no ">" before the next one. It was read as if it had one.`);
         this.carry = "";
         if (Object.hasOwn(INLINE, tag) && !this.stack.some((frame) => frame.tag === tag))
             return this.inline(INLINE[tag]);
@@ -1048,8 +1091,8 @@ class Compiler {
             this.resume();
             return;
         }
-        if (top.kind === "text" && !isKnown(tag)) {
-            this.tell("dropped_element", at, `<${tag}> cannot stand inside <${top.tag}>. Its text stays.`);
+        if (tag.length > MAX_TYPE || (top.kind === "text" && !isKnown(tag))) {
+            this.tell("dropped_element", at, tag.length > MAX_TYPE ? `The name <${tag.slice(0, 40)}…> is longer than ${MAX_TYPE} characters. The text inside stays.` : `<${tag}> cannot stand inside <${top.tag}>. Its text stays.`);
             if (!self)
                 skip(top, tag);
             this.resume();
@@ -1068,16 +1111,17 @@ class Compiler {
         if (this.stack[this.stack.length - 1].kind === "leaf")
             this.pop();
     }
+    waiting(tag) {
+        return [this.stack[this.stack.length - 1].skipped, this.ghosts].find((map) => map?.get(tag));
+    }
     close(tag, at) {
         const { stack } = this;
         let depth = stack.length - 1;
         while (depth > 0 && stack[depth].tag !== tag)
             depth--;
-        for (const waiting of [stack[stack.length - 1].skipped, this.ghosts]) {
-            const count = waiting?.get(tag);
-            if (!count)
-                continue;
-            waiting.set(tag, count - 1);
+        const waiting = this.waiting(tag);
+        if (waiting) {
+            waiting.set(tag, waiting.get(tag) - 1);
             if (waiting === this.ghosts && this.sink?.block)
                 this.closeText();
             return this.resume();
@@ -1108,14 +1152,17 @@ class Compiler {
     }
     attributes(source, at) {
         const found = [], end = source.length;
-        let i = 0;
+        let i = 0, unclosed = false;
         while (i < end) {
             const c = source.charCodeAt(i);
             if (!isWord(c) || isDigit(c)) {
                 if (!isSpace(c) && c !== LF && c !== CR && c !== SLASH) {
                     const from = i;
-                    if (c === OPEN)
-                        i = Math.max(closingBrace(source, i + 1), i);
+                    if (c === OPEN && !unclosed) {
+                        const close = closingBrace(source, i + 1);
+                        unclosed = close < 0;
+                        i = Math.max(close, i);
+                    }
                     while (i < end && !isSpace(source.charCodeAt(i)) && source.charCodeAt(i) !== LF)
                         i++;
                     this.tell("bad_attribute", at + from, `"${source.slice(from, Math.min(i, from + 40))}" is no attribute. Write name="text" or name={value}.`);
@@ -1416,12 +1463,13 @@ class Compiler {
         const shapes = frame.shapes, node = ["map", fields], names = [...reads];
         if (shapes.nodes.length >= 200)
             return this.tellLimit("max_nodes", at, "A diagram has at most 200 shapes. The rest is left out.");
+        const value = names.length ? undefined : this.fixed({ node, reads: names }, at);
+        if (!names.length && value === undefined)
+            return;
         shapes.nodes.push(node);
         shapes.changed = true;
-        if (!shapes.program && !names.length) {
-            const value = this.fixed({ node, reads: names }, at);
-            if (value !== undefined)
-                shapes.list.push(value);
+        if (!shapes.program && value !== undefined) {
+            shapes.list.push(value);
             frame.draft.shapes = shapes.list;
             return;
         }
@@ -1432,7 +1480,7 @@ class Compiler {
             this.calculate(shapes.program, { left: MAX_ROUND });
             return;
         }
-        shapes.program = this.program({ node: list, reads: names }, at);
+        shapes.program = this.program({ node: list, reads: names }, at, undefined, undefined, true);
         if (!shapes.program)
             return;
         frame.draft.shapes = { $state: shapes.program.name };
@@ -1559,10 +1607,10 @@ class Compiler {
         }
         return false;
     }
-    program({ node, reads }, at, state, parts) {
+    program({ node, reads }, at, state, parts, each = false) {
         if (!parts && !this.countExpression(at))
             return undefined;
-        const program = { name: `=${this.programs.size + 1}`, at, node, reads, value: undefined, state, waits: false, told: false, targets: [], ...(parts ? { parts } : {}) };
+        const program = { name: `=${this.programs.size + 1}`, at, node, reads, each, value: undefined, state, waits: false, told: false, targets: [], ...(parts ? { parts } : {}) };
         this.programs.set(program.name, program);
         this.watch(program, reads);
         this.calculate(program, { left: MAX_ROUND });
@@ -1609,6 +1657,19 @@ class Compiler {
         let value;
         if (program.parts)
             value = program.parts.map((part) => typeof part === "string" ? part : this.textOf(part, program, budget)).join("");
+        else if (program.each && program.node[0] === "list") {
+            const items = [];
+            for (const node of program.node[1]) {
+                const result = evaluateNode(node, this.scope, Math.min(MAX_ROUND, budget.left));
+                if (result.ok) {
+                    budget.left -= result.steps;
+                    items.push(result.value);
+                }
+                else
+                    this.failed(program, result, budget);
+            }
+            value = items;
+        }
         else if (budget.left > 0) {
             const result = evaluateNode(program.node, this.scope, Math.min(program.node[0] === "list" || program.node[0] === "map" ? MAX_ROUND : EXPR_LIMITS.maxSteps, budget.left));
             if (result.ok) {
@@ -1736,7 +1797,10 @@ class Compiler {
         if (this.session && this.schedule && !finish) {
             if (!this.scheduled && (this.ops.length || this.firstState || this.changedPrograms.size)) {
                 this.scheduled = true;
+                const pipe = this.pipes;
                 this.schedule(() => {
+                    if (this.pipes !== pipe)
+                        return;
                     this.scheduled = false;
                     if (this.session && !this.completed)
                         this.send(this.take(false));
@@ -1764,10 +1828,11 @@ class Compiler {
                 this.sendChoices();
         }
         this.sendPrograms();
-        this.longest = 0;
+        this.longest = this.carry.length + this.text.length;
     }
+    get bound() { return 4 * this.longest + EXPR_LIMITS.maxText + MAX_URI; }
     deliver(event) {
-        const session = this.session, wrapped = () => session.receive(this.plainEvents ? event : new OwnedEvent(event, this.longest + EXPR_LIMITS.maxText));
+        const session = this.session, wrapped = () => session.receive(this.plainEvents ? event : new OwnedEvent(event, this.bound));
         let result = wrapped();
         if (!this.plainEvents && result.code === "invalid_event") {
             this.plainEvents = true;
@@ -1824,6 +1889,7 @@ class Compiler {
         this.unsubscribe?.();
         this.unsubscribe = this.session = this.schedule = undefined;
         this.scheduled = false;
+        this.pipes++;
         this.maxOps = MAX_OPS;
     }
     sendAll() {
@@ -2029,9 +2095,9 @@ function readRule(line) {
     }
     return aligns.length ? aligns : undefined;
 }
-const plainText = (text) => text.replaceAll("**", "").replaceAll("`", "");
+const plainText = (text) => decode(text.replace(/\[([^[\]]*)\]\([^()\s]*\)/g, "$1").replaceAll("**", "").replaceAll("`", ""));
 function readAsset(value) {
-    if (!isRecord(value) || typeof value.uri !== "string" || typeof value.mediaType !== "string" || !value.uri || !value.mediaType || value.uri.length > 8192 || value.mediaType.length > 256)
+    if (!isRecord(value) || typeof value.uri !== "string" || typeof value.mediaType !== "string" || !value.uri || !value.mediaType || value.uri.length > MAX_URI || value.mediaType.length > 256)
         return undefined;
     if (/^(javascript|vbscript|data:text\/html)/i.test(value.uri.replace(/[\u0000- ]/g, "")))
         return undefined;

@@ -897,6 +897,7 @@ export function mountSurface(root, session, surfaceId, options = {}) {
                     }
                     overTables.delete(node.id);
                     setText(capText, label);
+                    setAttr(capText, "data-part", label === "Table" ? "name" : null);
                     const selectable = p.selectable === true && !!n.input, sel = fmt(valOf(n, "selected"));
                     setAttr(table, "data-selectable", selectable ? "true" : null);
                     const hKey = JSON.stringify([selectable, cols]), hChanged = hKey !== lastHKey || wasOver;

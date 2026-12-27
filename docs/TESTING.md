@@ -16,7 +16,7 @@ The time is one run on a busy development machine (Apple M5 Pro), with the build
 | --- | ---: | --- |
 | `npm run test:smoke` | 35 s | The two examples run. |
 | `npm test`, `npm run test:regression` | 52 s | Build, then every test in `test.mjs` and `tests/*.test.mjs` |
-| `npm run test:integration` | 56 s | Three scripts in a real Chromium: the main entry, a composition, and `./dom` with `./react`, `inspector.html` and the quick start of the README. Needs `CHROME_BIN`. |
+| `npm run test:integration` | 56 s | Four scripts in a real Chromium: the main entry, a composition, `./dom` with `./react`, `inspector.html` and the quick start of the README, and the project site. Needs `CHROME_BIN`. |
 | `npm run test:compatibility` | 75 s | Packs the archive and installs it in empty folders, with and without React. A consumer of 0.1.0 and two of 0.2.0 compile and run. |
 | `npm run test:performance` | 54 s | Old and new paths in turn. Needs the full Git history. |
 | `npm run test:stress` | 51 s | 30 seconds of events in real time with loss, repeats, late events and a busy user |
@@ -86,10 +86,10 @@ node site/aeo-gen.mjs --check
 node site/aeo-audit.mjs
 ```
 
-`site/browser-test.mjs` clicks through the site in a browser. Start `node site/serve.mjs` first, then run this in a second terminal:
+`site/browser-test.mjs` clicks through the site in a browser and measures the contrast of every live text with a light and a dark system. It is a part of `npm run test:integration`. Alone, and with an address when you want to test a server:
 
 ```sh
-PLAYWRIGHT_MODULE=node_modules/playwright-core/index.mjs CHROME_BIN="/path/to/chrome" node site/browser-test.mjs
+CHROME_BIN="/path/to/chrome" node site/browser-test.mjs
 ```
 
 What no test covers is in [COMPATIBILITY.md](COMPATIBILITY.md).

@@ -11,7 +11,7 @@
  *   bakeSale: Example,
  *   wristwatch: Example,
  *   sunset: Example,
- *   streamTimeline: Example,
+ *   streaming: Example & { start: number },
  *   sandboxDemo: Example,
  *   pipeline: Example,
  * }}
@@ -157,17 +157,19 @@ San Francisco (PDT) and London (BST) overlap for **7.5 hours** between **07:00�
 
 <card title="24-hour overlap scrubber">
   <diagram label="San Francisco and London awake overlap" kind="shapes" width={320} height={88}>
-    <rect x={10} y={18} w={300} h={16} tone="neutral" />
-    <rect x={98} y={18} w={194} h={16} tone="info" />
-    <rect x={10} y={46} w={300} h={16} tone="neutral" />
-    <rect x={10} y={46} w={181} h={16} tone="info" />
-    <rect x={298} y={46} w={12} h={16} tone="info" />
-    <rect x={98} y={14} w={93} h={52} tone="positive" />
-    <line x={cursorX} y={6} x2={cursorX} y2={76} tone={bothAwake ? "positive" : "warning"} />
-    <label x={12} y={12} text="SF PDT" tone="neutral" />
-    <label x={12} y={82} text="London BST · overlap 07:00–14:30 PDT" tone="neutral" />
+    <label x={12} y={11} text="SF PDT" />
+    <rect x={10} y={18} w={300} h={14} tone="neutral" />
+    <rect x={98} y={18} w={194} h={14} tone="info" />
+    <rect x={98} y={36} w={93} h={8} tone="positive" />
+    <rect x={10} y={48} w={300} h={14} tone="neutral" />
+    <rect x={10} y={48} w={181} h={14} tone="info" />
+    <rect x={298} y={48} w={12} h={14} tone="info" />
+    <label x={12} y={78} text="London BST" />
+    <label x={98} y={78} text="Both awake 07:00–14:30 PDT" tone="positive" />
+    <rect x={cursorX - 3} y={15} w={6} h={50} tone="neutral" />
+    <line x={cursorX} y={17} x2={cursorX} y2={63} tone={bothAwake ? "positive" : "warning"} />
   </diagram>
-  <slider label="San Francisco time" bind="sfMin" min={0} max={1410} step={30} unit="min" />
+  <slider label="SF minutes after midnight" bind="sfMin" min={0} max={1410} step={30} unit="min" />
   <row>
     <metric label="San Francisco (PDT)" value={time(sfMin)} />
     <metric label="London (BST)" value={time(lonMin)} />
@@ -191,7 +193,7 @@ San Francisco (PDT) and London (BST) overlap for **7.5 hours** between **07:00�
 You trimmed **3:24** across eight 5K runs, improving from **27:12** on Run 1 to **23:48** on Run 8.
 
 <card title="5K progression">
-  <diagram label="Eight 5K run times in minutes" kind="bar" values={{ "R1": 27.2, "R2": 26.8, "R3": 26.9, "R4": 26.0, "R5": 25.4, "R6": 24.8, "R7": 24.3, "R8": 23.8 }} width={320} height={148} unit="m" />
+  <diagram label="Eight 5K run times in minutes" kind="bar" values={{ "R1": 27.2, "R2": 26.8, "R3": 26.9, "R4": 26.0, "R5": 25.4, "R6": 24.8, "R7": 24.3, "R8": 23.8 }} width={320} height={148} />
   <slider label="Inspect run" bind="run" min={1} max={8} step={1} />
   <row>
     <metric label={"Run " + run} value={runClock} unit="min" />
@@ -279,7 +281,7 @@ You trimmed **3:24** across eight 5K runs, improving from **27:12** on Run 1 to 
     title: 'Bake sale counter',
     prompt: 'Build a minimal cookie counter starting at $20 raised.',
     chunk: 20,
-    note: 'Nine lines of familiar Markdown, declarative state, and two buttons — zero style props, zero eval.',
+    note: 'Ten lines of familiar Markdown, declarative state, and two buttons — zero style props, zero eval.',
     source: `<state cookies={10} price={2} raised={cookies * price} />
 
 ### Bake sale
@@ -367,29 +369,32 @@ At 38°N on the Pacific coast, Earth's **23.4° axial tilt** shifts the sunset *
 </card>`,
   },
 
-  streamTimeline: {
-    id: 'stream-timeline',
+  streaming: {
+    id: 'streaming-answer',
     title: 'Streaming while incomplete',
-    prompt: 'Show what becomes interactive at each chunk of a live answer.',
-    chunk: 26,
-    note: 'Early state and sliders are usable at 25% streamed while later chunks append below and host actions wait for completion.',
-    source: `<state stage={2} pct={stage * 25} />
+    prompt: 'How much coffee for a pour-over?',
+    chunk: 48,
+    start: 7,
+    note: 'The text stops in the middle of a tag. The card is open, the slider works, and the host action waits for the end.',
+    source: `<state cups={2} water={cups * 240} coffee={round(water / 16)} />
 
-<card title="Progressive stream checkpoints">
+### Pour-over for the morning
+
+<card title="Brew at 1:16">
+  <slider label="Cups" bind="cups" min={1} max={6} step={1} />
   <row>
-    <button onPress={$set("stage", 1)} tone={stage == 1 ? "primary" : "neutral"}>25%</button>
-    <button onPress={$set("stage", 2)} tone={stage == 2 ? "primary" : "neutral"}>50%</button>
-    <button onPress={$set("stage", 3)} tone={stage == 3 ? "primary" : "neutral"}>75%</button>
-    <button onPress={$set("stage", 4)} tone={stage == 4 ? "primary" : "neutral"}>100%</button>
+    <metric label="Water" value={water} unit="g" />
+    <metric label="Coffee" value={coffee} unit="g" />
   </row>
-  <progress label="Tokens received" value={pct / 100} status={stage == 4 ? "done" : "running"} detail={pct + "% streamed — user controls already live"} />
-  <timeline label="Compiler & runtime milestones" items={[
-    { label: "Declare <state> & auto-close root", detail: "Surface opens on the first chunk; defaults enter local state.", time: "0.08 ms", status: "done" },
-    { label: "Sliders & tabs interactive mid-stream", detail: "User changes write to user-owned state and survive later chunks.", time: "0.19 ms", status: stage >= 2 ? "done" : "running" },
-    { label: "Async assets & tables patched by ID", detail: "onResolveAsset fires as each tag closes; unrelated nodes stay untouched.", time: "0.26 ms", status: stage >= 3 ? "done" : stage == 2 ? "running" : "waiting" },
-    { label: "surface.completed enables host actions", detail: "Primary submit button unlocks only after stream completion.", time: "0.29 ms", status: stage == 4 ? "done" : stage == 3 ? "running" : "waiting" }
+  <timeline label="Pour plan" items={[
+    { label: "Bloom", detail: "Pour " + coffee * 2 + " g and wait", time: "0:00" },
+    { label: "Main pour", detail: "Slow circles up to " + round(water * 0.6) + " g", time: "0:45" },
+    { label: "Finish", detail: "Fill to " + water + " g and let it drain", time: "1:30" }
   ]} />
-</card>`,
+  <button action="start_timer" tone="primary" args={{ cups: cups }}>Start the timer</button>
+</card>
+
+Grind medium-fine. If it drains in under three minutes, grind finer next time.`,
   },
 
   sandboxDemo: {
@@ -399,12 +404,12 @@ At 38°N on the Pacific coast, Earth's **23.4° axial tilt** shifts the sunset *
     chunk: 30,
     note: 'Off by default (allowSandbox: false). When enabled, HTML renders in an inert iframe with sandbox="" and CSP default-src none while inheriting allowlisted --genui-* tokens.',
     source: `<sandbox label="Isolated spectrum card (no scripts, shared tokens)" height={124}>
-  <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;padding:12px 14px;border:1px solid var(--genui-line);border-radius:var(--genui-radius);background:var(--genui-sunken);">
-    <div style="display:grid;gap:4px;">
-      <strong style="font-size:14px;color:var(--genui-ink);">Opt-in scriptless iframe</strong>
-      <span style="font-size:12px;color:var(--genui-ink-soft);">Inherits --genui-surface, --genui-ink, --genui-accent, and --genui-line under sandbox="" + CSP.</span>
+  <div style="padding:12px 14px;border:1px solid var(--genui-line);border-radius:var(--genui-radius);background:var(--genui-sunken);">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+      <strong style="font-size:14px;color:var(--genui-ink);">No scripts</strong>
+      <span style="flex:none;padding:6px 10px;border-radius:999px;background:var(--genui-accent);color:var(--genui-on-accent);font:600 12px/1 var(--genui-font-mono);">CSP locked</span>
     </div>
-    <span style="flex:none;padding:6px 10px;border-radius:999px;background:var(--genui-accent);color:var(--genui-on-accent);font:600 12px/1 var(--genui-font-mono);">CSP locked</span>
+    <p style="margin:6px 0 0;font-size:12px;color:var(--genui-ink-soft);">Same colors as the page.</p>
   </div>
 </sandbox>`,
   },

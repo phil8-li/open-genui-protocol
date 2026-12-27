@@ -1,4 +1,5 @@
 // Offline by default. With --base-url, verify the same files over HTTP, including subpaths.
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { extname } from 'node:path'
 import { isDeepStrictEqual as same, parseArgs } from 'node:util'
@@ -139,6 +140,15 @@ for (const file of ['index.md', 'setup.md', 'llms.txt', 'README.md']) {
   const doc = files.has(file) ? text(file) : source(file)
   check(doc.includes(pkg.version) && doc.includes(e.pinnedCommit), `${file}: version ${pkg.version} and pinned install commit`)
 }
+// The install command names a commit, so that commit must hold this version, with every entry built, and must go out with this one.
+const git = (...args) => {
+  try { return execFileSync('git', args, { cwd: import.meta.dirname, encoding: 'utf8', maxBuffer: 1 << 26, stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return undefined }
+}
+const pinned = JSON.parse(git('show', `${e.pinnedCommit}:package.json`) ?? 'null')
+check(pinned?.version === pkg.version && same(pinned.exports, pkg.exports), `pinned commit ${e.pinnedCommit.slice(0, 7)} has version ${pinned?.version ?? 'unknown'}, and this is ${pkg.version}. Run node site/pin.mjs <release commit>`)
+check(Object.values(pkg.exports).every(entry => git('cat-file', '-e', `${e.pinnedCommit}:${entry.default.slice(2)}`) !== undefined), 'pinned commit has the built file of every entry')
+check(git('merge-base', '--is-ancestor', e.pinnedCommit, 'HEAD') !== undefined, 'pinned commit is part of the history of this one')
+if (git('diff', '--quiet', e.pinnedCommit, '--', 'dist') === undefined) console.log('Note: dist/ differs from the pinned commit. Before a release, pin the commit that has the final dist/.')
 for (const path of ['setup.md', 'index.md', 'compare/index.md', 'llms-full.txt']) check(text('llms.txt').includes(`(${e.url}${path})`), `llms.txt: ${path}`)
 check(text('llms-full.txt').includes(`# ${e.name}`) && text('llms-full.txt').includes(`# Set up ${e.name}`) && text('llms-full.txt').includes(`# ${e.comparison.headline}`), 'llms-full.txt: combines overview, setup and comparison')
 const robots = text('robots.txt')

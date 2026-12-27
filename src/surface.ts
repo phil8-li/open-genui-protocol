@@ -217,16 +217,17 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
     return isTabs ? !!picker.kids?.some(test) : test(s.tree.get(id))
   }
 
-  /** The local value behind a control, when it has one now. */
-  function keyed(s: Surface, { component, props }: Shown): { name: string; cell: Cell } | undefined {
+  /** The local value behind a control, when it shows one now. A default never covers what the user gave this control before: see `adopt`.
+   * It does cover a password, which must not show again when its field becomes a plain one. */
+  function keyed(s: Surface, entry: Entry, { component, props }: Shown): { name: string; cell: Cell } | undefined {
     const name = stateKeyOf(component, props), cell = name === undefined ? undefined : s.tree.local(name)
-    return cell && { name: name!, cell }
+    return cell && (cell.touched || !s.inputs.size || (userValue(s, entry.id, component)?.secret ?? true)) ? { name: name!, cell } : undefined
   }
 
   function inputOf(s: Surface, entry: Entry, look: Shown): InputView | undefined {
     const { component, props } = look
     if (component.definition.owns === undefined) return undefined
-    const local = keyed(s, look), owned = local ? undefined : userValue(s, entry.id, component)
+    const local = keyed(s, entry, look), owned = local ? undefined : userValue(s, entry.id, component)
     const server = !local ? ownedValue(component, props) : local.cell.text !== undefined && local.cell.by === entry.id ? local.cell.text : heldValue(component, local.cell.value)
     const value = owned ? owned.value : server, numeric = isNumeric(component, props)
     const problem = problemOf(props, value, numeric) ?? (isOffered(look, value, (id) => hasChoice(s, entry, id)) ? undefined : "not_an_option")
@@ -449,6 +450,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
     // Hiding a container changes what its descendants can send without changing their ids.
     if (moved) review(s, s.tree.acting, updated, false)
     else if (s.tree.senders.size) for (const id of [...updated, ...commit.removed, ...commit.fresh.map((entry) => entry.id)]) review(s, s.tree.senders.get(id) ?? NONE, updated, false)
+    if (s.inputs.size && s.tree.hasState) adopt(s, commit.declared, updated)
     if (moved) releaseLocal(s, updated)
     return updated
   }
@@ -456,6 +458,32 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
   // ---------------------------------------------------------------- local values
 
   const QUIET = { placed: NONE, removed: NONE, fresh: NONE, invalid: NONE }
+  /** `updated` of a write that follows a commit, without the nodes that the commit named already. */
+  function absorbMore(s: Surface, entries: Entry[], updated: string[]): void {
+    const known = new Set(updated)
+    for (const id of absorb(s, { ...QUIET, updated: entries }, NONE)) if (!known.has(id)) updated.push(id)
+  }
+  /** A control can arrive before its state. What the user gave it until then becomes the value of the state as soon as somebody declares the
+   * name, and the newest one counts. A name that had a declaration before keeps what the user chose for it. */
+  function adopt(s: Surface, declared: ReadonlySet<string> | undefined, updated: string[]): void {
+    const writes = new Map<string, Pick<Cell, "value" | "touched" | "text" | "by">>(), taken: Owned[] = []
+    for (const owned of s.inputs.values()) {
+      const entry = s.tree.get(owned.nodeId), key = entry?.props.stateKey
+      if (!entry || key === undefined || (typeof key === "string" && !s.tree.local(key))) continue
+      const look = shown(s, entry), name = stateKeyOf(look.component, look.props), cell = name === undefined ? undefined : s.tree.local(name)
+      // What was a password once never leaves the session, so it never becomes a state.
+      if (!cell || owned.secret || userValue(s, entry.id, look.component) !== owned || (cell.touched && !declared?.has(name!))) continue
+      taken.push(owned)
+      // The service has this value, and the default is what the producer writes after it.
+      if (!owned.accepted) writes.set(name!, { ...typed(look, cell, owned.value), touched: true, by: entry.id })
+    }
+    const entries = taken.length ? s.tree.assign(writes) : undefined
+    // Without room the control keeps its value for itself.
+    if (!entries) return
+    for (const owned of taken) release(s, owned)
+    for (const { nodeId } of taken) if (!entries.some(({ id }) => id === nodeId)) entries.push(s.tree.get(nodeId)!)
+    absorbMore(s, entries, updated)
+  }
   /** `inputRetention: "visible"`: a local value ends with the control that wrote it last. */
   function releaseLocal(s: Surface, updated: string[]): void {
     const gone = new Map<string, null>()
@@ -463,9 +491,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
       const entry = s.tree.get(by), look = entry && shown(s, entry)
       if (!look || !offers(s, look) || stateKeyOf(look.component, look.props) !== name || !onScreen(s, entry!)) gone.set(name, null)
     }
-    if (!gone.size) return
-    const known = new Set(updated), entries = s.tree.assign(gone) ?? []
-    for (const id of absorb(s, { ...QUIET, updated: entries }, NONE)) if (!known.has(id)) updated.push(id)
+    if (gone.size) absorbMore(s, s.tree.assign(gone) ?? [], updated)
   }
 
   /** Writes outside of an event. They have no revision, and they never start an action. */
@@ -486,10 +512,10 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
   }
 
   /** What a control writes. A number stays a number, and the control keeps the text that the user typed. */
-  function writeKey(s: Surface, entry: Entry, look: Shown, { name, cell }: { name: string; cell: Cell }, value: InputValue): boolean {
-    const numeric = typeof value === "string" && (isNumeric(look.component, look.props) || typeof cell.initial === "number")
+  function typed({ component, props }: Shown, { initial }: Cell, value: InputValue): { value: Json; text: string | undefined } {
+    const numeric = typeof value === "string" && (isNumeric(component, props) || typeof initial === "number")
     const next = numeric ? inputArgument(value, true, false) : value
-    return writeLocal(s, new Map([[name, { value: next, touched: true, text: numeric && isNumber(value as string) && String(next) !== value ? value as string : undefined, by: entry.id }]]), "set", entry.id)
+    return { value: next, text: numeric && isNumber(value as string) && String(next) !== value ? value as string : undefined }
   }
 
   function pressLocal(s: Surface, entry: Entry, look: Shown): void {
@@ -531,13 +557,17 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
     const entry = s.closed ? undefined : s.tree.get(nodeId), look = entry && shown(s, entry)
     if (!entry || !look || !offers(s, look) || look.component.definition.owns === undefined || !holds(look.component, value)) return false
     if ((typeof value === "string" && value.length > limits.maxTextLength) || (strict && !onScreen(s, entry))) return false
-    const local = keyed(s, look)
-    if (local) return writeKey(s, entry, look, local, value)
-    const { owns } = look.component.definition, key = inputKey(owns, nodeId), owned = userValue(s, nodeId, look.component)
+    const { owns } = look.component.definition, key = inputKey(owns, nodeId), owned = userValue(s, nodeId, look.component), local = keyed(s, entry, look)
+    if (local) return writeLocal(s, new Map([[local.name, { ...typed(look, local.cell, value), touched: true, by: entry.id }]]), "set", entry.id)
     if (owned) {
       if (owned.value === value) return true
       owned.value = value
       owned.accepted = false
+      // The newest value goes last, because it is the one that a state takes over.
+      if (look.props.stateKey !== undefined) {
+        s.inputs.delete(key)
+        s.inputs.set(key, owned)
+      }
       if (value === owned.server) owned.conflict = undefined
     } else {
       if (!s.inputs.has(key) && s.inputs.size >= limits.maxInputs) {
@@ -565,7 +595,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
     return entry && owned && { entry, owned }
   }
   function clearInput(s: Surface, nodeId: string, outcome: string): boolean {
-    const entry = s.closed ? undefined : s.tree.get(nodeId), look = entry && shown(s, entry), local = look && offers(s, look) ? keyed(s, look) : undefined
+    const entry = s.closed ? undefined : s.tree.get(nodeId), look = entry && shown(s, entry), local = look && offers(s, look) ? keyed(s, entry!, look) : undefined
     if (local) return local.cell.touched && writeLocal(s, new Map([[local.name, null]]), outcome, nodeId)
     const found = ownedOf(s, nodeId)
     if (!found) return false

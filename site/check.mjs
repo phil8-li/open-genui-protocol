@@ -32,6 +32,8 @@ function page(name, path) {
   check(!/<(?:div|span)\b(?![^>]*\srole=)[^>]*\saria-label=/i.test(html), `${name}: label on generic element`)
   check(!/\b(?:lorem ipsum|TODO:|FIXME:)/i.test(html), `${name}: placeholder copy`)
   if (path !== './') return
+  // The theme of the live surfaces follows the system when no element says otherwise, and the page is light until somebody chooses.
+  check(/<html\b[^>]*\sdata-theme="light"/.test(html), `${name}: missing data-theme="light" on <html>`)
   for (const key of ['og:title', 'og:description', 'og:type', 'twitter:card']) check(content(key), `${name}: ${key}`)
   check(content('og:url') === base.href, `${name}: og:url`)
   for (const key of ['og:image', 'twitter:image']) check(content(key) === `${base}og.jpg`, `${name}: ${key}`)
@@ -96,6 +98,7 @@ for (const [name] of files) {
     for (const m of css.matchAll(/url\(\s*["']?([^"')\s]+)/gi)) link(name, m[1], true)
     const outside = css.replace(/(?::root|\[data-theme=[^\]]+\]|\.dark)\s*\{[^}]*\}/g, '')
     check(!/#[a-f\d]{3,8}\b/i.test(outside), `${name}: hex color outside root or theme tokens`)
+    check(!/(?<!:where\():not\(\.genui-stage/.test(css), `${name}: put :not(.genui-stage …) inside :where(), or it beats every single class`)
     check(!/\b100v[hw]\b|transition\s*:\s*all\b/i.test(css), `${name}: avoid 100vh, 100vw and transition: all`)
   }
 }

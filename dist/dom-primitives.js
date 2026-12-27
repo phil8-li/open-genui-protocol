@@ -1,3 +1,4 @@
+import { isSafeCssValue, SANDBOX_BASE_CSS, SANDBOX_TOKENS } from "./sandbox-css.js";
 const SVG_NS = "http://www.w3.org/2000/svg";
 const MAX_DIFF_TOKENS = 2_000;
 const MAX_DIFF_CELLS = 400_000;
@@ -14,30 +15,6 @@ const TIMELINE_STATUS = {
     done: "Done",
     failed: "Failed",
 };
-const SANDBOX_TOKENS = [
-    ["--genui-surface", "#ffffff"],
-    ["--genui-sunken", "#f3f4f7"],
-    ["--genui-ink", "#111318"],
-    ["--genui-ink-soft", "#525866"],
-    ["--genui-line", "rgba(17, 19, 24, 0.12)"],
-    ["--genui-control", "#7a8090"],
-    ["--genui-accent", "#5b21b6"],
-    ["--genui-on-accent", "#ffffff"],
-    ["--genui-accent-soft", "#ede9fe"],
-    ["--genui-positive", "#00685c"],
-    ["--genui-negative", "#ac2337"],
-    ["--genui-warning", "#8a4b00"],
-    ["--genui-info", "#164cc7"],
-    ["--genui-font", 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'],
-    ["--genui-font-mono", 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'],
-    ["--genui-radius", "8px"],
-    ["--genui-radius-lg", "12px"],
-    ["--genui-space-2", "8px"],
-    ["--genui-space-3", "12px"],
-    ["--genui-space-4", "16px"],
-];
-const UNSAFE_CSS = /[<>{};\\@\r\n]|\/\*|\*\/|url\s*\(|import|expression/i;
-const SAFE_CSS_VALUE = /^[#a-zA-Z0-9.,%()/"' -]{1,160}$/;
 export const PRIMITIVE_TYPES = Object.freeze([
     "card",
     "metric",
@@ -126,12 +103,6 @@ function syncOpt(doc, parent, cur, text, tag, attrs, before = null) {
     setText(el, text);
     return el;
 }
-function isSafeCssValue(raw) {
-    if (typeof raw !== "string")
-        return false;
-    const v = raw.trim();
-    return v.length > 0 && !UNSAFE_CSS.test(v) && SAFE_CSS_VALUE.test(v);
-}
 function sanitizeMarkdownHref(raw) {
     const u = raw.trim();
     if (!u || /[\u0000-\u001f\u007f]/.test(u) || u.startsWith("//"))
@@ -163,12 +134,13 @@ function roundStep(value, step) {
     const factor = Math.pow(10, decimals);
     return Math.round(value * factor) / factor;
 }
+const isTight = (unit) => unit === "%" || unit === "°";
 function formatReadout(raw, unit) {
     if (!raw)
         return unit ? `— ${unit}` : "—";
     if (!unit)
         return raw;
-    return unit === "%" || unit === "°" ? `${raw}${unit}` : `${raw} ${unit}`;
+    return isTight(unit) ? `${raw}${unit}` : `${raw} ${unit}`;
 }
 function readSel(inp) {
     try {
@@ -342,96 +314,177 @@ function appendTextOrNode(doc, parent, text) {
         parent.appendChild(span);
     }
 }
-function appendInlineMarkdown(doc, parent, line) {
-    let i = 0;
-    let buf = "";
-    const n = line.length;
-    let noItalicAfter = false;
-    let noLinkAfter = false;
-    const flush = () => {
-        if (buf) {
-            appendTextOrNode(doc, parent, buf);
-            buf = "";
-        }
+const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", "#39": "'", nbsp: "\u00a0" };
+const ENTITY = /&(amp|lt|gt|quot|apos|#39|nbsp);/y;
+const EMPHASIS = { "**": "strong", "__": "strong", "*": "em", "_": "em", "~~": "del" };
+const isWordChar = (c) => c !== undefined && /[\p{L}\p{N}_]/u.test(c);
+const isBlank = (c) => c === undefined || c === " " || c === "\t" || c === "\n";
+function appendInlineMarkdown(doc, parent, line, inLink = false) {
+    const n = line.length, pieces = [], open = [];
+    let i = 0, buf = "";
+    let middle = inLink ? Infinity : -1, bracket = -1;
+    const add = (piece) => {
+        if (buf)
+            pieces.push({ text: buf });
+        buf = "";
+        pieces.push(piece);
+        return piece;
     };
     while (i < n) {
         const ch = line[i];
+        if (ch === "\\") {
+            if (/[!-/:-@[-`{-~]/.test(line[i + 1] ?? ""))
+                i++;
+            buf += line[i++];
+            continue;
+        }
+        if (ch === "&") {
+            ENTITY.lastIndex = i;
+            const entity = ENTITY.exec(line);
+            buf += entity ? ENTITIES[entity[1]] : ch;
+            i += entity ? entity[0].length : 1;
+            continue;
+        }
+        if (ch === "\n") {
+            add({ text: "", draw: (into) => { into.appendChild(doc.createElement("br")); } });
+            i++;
+            continue;
+        }
         if (ch === "`") {
-            flush();
-            const close = line.indexOf("`", i + 1);
-            const code = doc.createElement("code");
-            if (close > i) {
-                code.textContent = line.slice(i + 1, close);
-                i = close + 1;
-            }
-            else {
-                code.textContent = line.slice(i + 1);
-                i = n;
-            }
-            parent.appendChild(code);
+            const close = line.indexOf("`", i + 1), end = close < 0 ? n : close, code = line.slice(i + 1, end);
+            add({ text: "", draw: (into) => { into.appendChild(doc.createElement("code")).textContent = code; } });
+            i = end + 1;
             continue;
         }
-        if (ch === "*" && line[i + 1] === "*") {
-            flush();
-            const close = line.indexOf("**", i + 2);
-            const strong = doc.createElement("strong");
-            if (close > i + 1) {
-                strong.textContent = line.slice(i + 2, close);
-                i = close + 2;
+        if (ch === "*" || ch === "_" || (ch === "~" && line[i + 1] === "~")) {
+            const single = line[i + 1] !== ch || (line[i + 2] === ch && open[open.length - 1]?.text === ch), kind = single ? ch : ch + ch;
+            const before = line[i - 1], after = line[i + kind.length], tag = kind === "**", at = open.findIndex(({ text }) => text === kind);
+            if (at >= 0 && (tag || !isBlank(before)) && !(ch === "_" && isWordChar(after))) {
+                open[at].side = "open";
+                open.length = at;
+                add({ text: kind, side: "close" });
             }
-            else {
-                strong.textContent = line.slice(i + 2);
-                i = n;
+            else if (!isBlank(after) ? !(ch === "_" && isWordChar(before)) : tag && after !== undefined && !isWordChar(before)) {
+                if (at >= 0)
+                    open.splice(at, 1);
+                open.push(add({ text: kind, rest: tag && !isBlank(after) && !isWordChar(before) }));
             }
-            parent.appendChild(strong);
+            else if (!(tag && after === undefined && isBlank(before)))
+                buf += kind;
+            i += kind.length;
             continue;
         }
-        if (!noItalicAfter && ch === "*" && line[i + 1] && line[i + 1] !== " " && line[i + 1] !== "*") {
-            const close = line.indexOf("*", i + 1);
-            if (close > i + 1) {
-                flush();
-                const em = doc.createElement("em");
-                em.textContent = line.slice(i + 1, close);
-                parent.appendChild(em);
-                i = close + 1;
-                continue;
+        if (ch === "[") {
+            if (middle < i) {
+                middle = line.indexOf("](", i);
+                if (middle < 0)
+                    middle = Infinity;
+                else {
+                    let depth = 0;
+                    for (bracket = middle - 1; bracket >= i; bracket--) {
+                        if (line[bracket] === "]")
+                            depth++;
+                        else if (line[bracket] === "[" && depth-- === 0)
+                            break;
+                    }
+                }
             }
-            noItalicAfter = true;
-        }
-        if (!noLinkAfter && ch === "[") {
-            const mid = line.indexOf("](", i + 1);
-            if (mid > i) {
-                const end = line.indexOf(")", mid + 2);
-                if (end > mid + 1) {
-                    flush();
-                    const label = line.slice(i + 1, mid);
-                    const rawUrl = line.slice(mid + 2, end);
-                    const safe = sanitizeMarkdownHref(rawUrl);
-                    if (safe) {
-                        const a = doc.createElement("a");
-                        setAttrs(a, { href: safe, rel: "noopener noreferrer", target: "_blank" });
-                        a.textContent = label || safe;
-                        parent.appendChild(a);
-                    }
-                    else {
-                        appendTextOrNode(doc, parent, label);
-                    }
+            if (bracket === i && middle < n) {
+                let depth = 0, end = middle + 2;
+                for (; end < n; end++) {
+                    if (line[end] === "(")
+                        depth++;
+                    else if (line[end] === ")" && depth-- === 0)
+                        break;
+                }
+                if (end === n)
+                    middle = Infinity;
+                else if (end > middle + 2) {
+                    const label = line.slice(i + 1, middle), raw = line.slice(middle + 2, end);
+                    const address = /^\s*(\S+)(?:\s+(?:"[^"]*"|'[^']*'))?\s*$/.exec(raw)?.[1] ?? raw, href = sanitizeMarkdownHref(address.replaceAll("&amp;", "&"));
+                    if (line[i - 1] === "!" && line[i - 2] !== "\\")
+                        buf = buf.slice(0, -1);
+                    add({ text: "", draw(into) {
+                            if (!href)
+                                return appendInlineMarkdown(doc, into, label, true);
+                            const a = into.appendChild(doc.createElement("a"));
+                            setAttrs(a, { href, rel: "noopener noreferrer", target: "_blank" });
+                            if (label)
+                                appendInlineMarkdown(doc, a, label, true);
+                            else
+                                a.textContent = href;
+                        } });
                     i = end + 1;
                     continue;
                 }
-                noLinkAfter = true;
-            }
-            else {
-                noLinkAfter = true;
             }
         }
         buf += ch;
         i++;
     }
-    flush();
+    for (const piece of open)
+        if (piece.rest)
+            piece.side = "open";
+    const around = [];
+    let into = parent, text = "";
+    const write = () => {
+        appendTextOrNode(doc, into, text);
+        text = "";
+    };
+    for (const piece of [...pieces, { text: buf }]) {
+        if (!piece.side && !piece.draw) {
+            text += piece.text;
+            continue;
+        }
+        write();
+        if (piece.draw)
+            piece.draw(into);
+        else if (piece.side === "close")
+            into = around.pop();
+        else {
+            around.push(into);
+            into = into.appendChild(doc.createElement(EMPHASIS[piece.text]));
+        }
+    }
+    write();
+}
+function morph(now, next) {
+    let old = now.firstChild, fresh = next.firstChild;
+    while (fresh) {
+        const following = fresh.nextSibling, after = old ? old.nextSibling : null;
+        if (!old)
+            now.appendChild(fresh);
+        else if (old.nodeName !== fresh.nodeName)
+            now.replaceChild(fresh, old);
+        else if (old.nodeType === 3) {
+            if (old.nodeValue !== fresh.nodeValue)
+                old.nodeValue = fresh.nodeValue;
+        }
+        else {
+            if (old.nodeName === "A" || old.nodeName === "OL")
+                for (const name of ["href", "start"])
+                    setAttr(old, name, fresh.getAttribute(name));
+            morph(old, fresh);
+        }
+        old = after;
+        fresh = following;
+    }
+    while (old) {
+        const after = old.nextSibling;
+        now.removeChild(old);
+        old = after;
+    }
+}
+function renderMarkdown(doc, container, raw) {
+    if (!container.firstChild) {
+        trimEl(container, 0);
+        return renderMarkdownBlocks(doc, container, raw);
+    }
+    const next = doc.createElement("div");
+    renderMarkdownBlocks(doc, next, raw);
+    morph(container, next);
 }
 function renderMarkdownBlocks(doc, container, raw) {
-    trimEl(container, 0);
     const text = raw.length > MAX_MARKDOWN_CHARS ? raw.slice(0, MAX_MARKDOWN_CHARS) : raw;
     if (!text.trim())
         return;
@@ -445,10 +498,12 @@ function renderMarkdownBlocks(doc, container, raw) {
             i++;
             continue;
         }
-        if (trimmed.startsWith("```")) {
+        const fence = /^(?:`{3,}|~{3,})/.exec(trimmed)?.[0];
+        if (fence) {
             const codeLines = [];
+            const ends = (t) => t.startsWith(fence) && !t.replaceAll(fence[0], "");
             i++;
-            while (i < n && !lines[i].trim().startsWith("```")) {
+            while (i < n && !ends(lines[i].trim())) {
                 codeLines.push(lines[i]);
                 i++;
             }
@@ -478,7 +533,7 @@ function renderMarkdownBlocks(doc, container, raw) {
             i++;
             continue;
         }
-        if (trimmed[0] === ">" && (trimmed[1] === " " || trimmed.length === 1)) {
+        if (trimmed[0] === ">") {
             const bq = doc.createElement("blockquote");
             const qLines = [];
             while (i < n) {
@@ -508,10 +563,13 @@ function renderMarkdownBlocks(doc, container, raw) {
             container.appendChild(ul);
             continue;
         }
-        if (/^\d+\.\s+/.test(trimmed)) {
+        const first = /^(\d{1,9})[.)]\s+/.exec(trimmed);
+        if (first) {
             const ol = doc.createElement("ol");
+            if (Number(first[1]) !== 1)
+                ol.setAttribute("start", String(Number(first[1])));
             while (i < n) {
-                const m = lines[i].trim().match(/^\d+\.\s+(.*)$/);
+                const m = lines[i].trim().match(/^\d{1,9}[.)]\s+(.*)$/);
                 if (!m)
                     break;
                 const li = doc.createElement("li");
@@ -522,16 +580,18 @@ function renderMarkdownBlocks(doc, container, raw) {
             container.appendChild(ol);
             continue;
         }
-        const para = [];
+        let para = "";
         while (i < n) {
             const t = lines[i].trim();
-            if (!t || t.startsWith("```") || t[0] === "#" || t[0] === ">" || /^[-*+]\s+/.test(t) || /^\d+\.\s+/.test(t))
+            if (para && (!t || t.startsWith("```") || t.startsWith("~~~") || /^#{1,6}(?: |$)/.test(t) || t[0] === ">" || /^[-*+]\s+/.test(t) || /^\d{1,9}[.)]\s+/.test(t)))
                 break;
-            para.push(t);
+            if (para)
+                para += /  $/.test(lines[i - 1]) ? "\n" : " ";
+            para += t;
             i++;
         }
         const p = doc.createElement("p");
-        appendInlineMarkdown(doc, p, para.join(" "));
+        appendInlineMarkdown(doc, p, para);
         container.appendChild(p);
     }
 }
@@ -775,20 +835,18 @@ function buildSandboxTokenCss(doc, host) {
     const decls = [];
     for (const [name, fallback] of SANDBOX_TOKENS) {
         const read = computed ? computed.getPropertyValue(name).trim() : "";
-        if (read) {
-            if (isSafeCssValue(read))
-                decls.push(`${name}:${read};`);
-            continue;
-        }
-        if (isSafeCssValue(fallback))
-            decls.push(`${name}:${fallback};`);
+        decls.push(`${name}:${isSafeCssValue(read) ? read : fallback};`);
     }
-    return [
-        `:root{${decls.join("")}}`,
-        `*{box-sizing:border-box;}`,
-        `html,body{margin:0;padding:var(--genui-space-3,12px);background:var(--genui-surface,#ffffff);color:var(--genui-ink,#111318);font-family:var(--genui-font,system-ui,sans-serif);font-size:15px;line-height:1.55;}`,
-    ].join("");
+    return `:root{${decls.join("")}}${SANDBOX_BASE_CSS}`;
 }
+function ancestorsOf(el) {
+    const found = [];
+    for (let up = el.parentNode; up; up = up.parentNode ?? up.host ?? null)
+        if (up.nodeType === 1)
+            found.push(up);
+    return found;
+}
+const SANDBOX_WAIT_MS = 100;
 function buildSandboxSrcdoc(html, css) {
     const bounded = html.length > MAX_SANDBOX_HTML ? html.slice(0, MAX_SANDBOX_HTML) : html;
     return (`<!doctype html><html><head><meta charset="utf-8">` +
@@ -875,6 +933,7 @@ export function renderPrimitive(node, tools) {
                 setText(labelEl, str(p.label));
                 setText(valEl, fmt(p.value));
                 unitEl = syncOpt(doc, valRow, unitEl, str(p.unit), "span", { "data-part": "unit" });
+                setAttr(valRow, "data-tight", isTight(str(p.unit)) ? "true" : null);
                 const deltaText = typeof p.delta === "number" && Number.isFinite(p.delta) ? String(p.delta) : str(p.delta);
                 deltaEl = syncOpt(doc, el, deltaEl, deltaText, "span", { "data-part": "delta" }, capEl);
                 capEl = syncOpt(doc, el, capEl, str(p.caption), "p", { "data-part": "caption" });
@@ -1321,7 +1380,7 @@ export function renderPrimitive(node, tools) {
                 if (next === lastText)
                     return;
                 lastText = next;
-                renderMarkdownBlocks(doc, wrap, next);
+                renderMarkdown(doc, wrap, next);
             };
             update(node);
             return register({ type: "markdown", element: wrap }, { update });
@@ -1402,24 +1461,71 @@ export function renderPrimitive(node, tools) {
                 referrerpolicy: "no-referrer",
             });
             fig.appendChild(frame);
-            let lastSrcdoc = "";
+            const win = doc.defaultView;
+            let html = str(node.props.html), last = "", timer = 0, ended = false, watching = false;
+            let theme, size;
+            const draw = () => {
+                timer = 0;
+                if (ended)
+                    return;
+                watch();
+                const next = buildSandboxSrcdoc(html, buildSandboxTokenCss(doc, fig));
+                if (next === last)
+                    return;
+                last = next;
+                if ("srcdoc" in frame)
+                    frame.srcdoc = next;
+                else
+                    setAttr(frame, "srcdoc", next);
+            };
+            const watch = () => {
+                if (watching || !win || !fig.isConnected)
+                    return;
+                watching = true;
+                size?.disconnect();
+                if (typeof win.MutationObserver === "function") {
+                    theme = new win.MutationObserver(draw);
+                    for (const el of ancestorsOf(fig))
+                        theme.observe(el, { attributes: true });
+                }
+                if (typeof win.matchMedia === "function")
+                    tools.listen(win.matchMedia("(prefers-color-scheme: dark)"), "change", draw);
+            };
             const update = (n) => {
                 const p = n.props;
                 const lbl = str(p.label);
                 const height = Math.trunc(clamp(num(p.height) ?? 240, 40, 1200));
                 setText(caption, lbl);
                 setAttrs(frame, { title: lbl || "Sandboxed preview", height: String(height) });
-                const tokenCss = buildSandboxTokenCss(doc, fig);
-                const nextDoc = buildSandboxSrcdoc(str(p.html), tokenCss);
-                if (nextDoc !== lastSrcdoc) {
-                    lastSrcdoc = nextDoc;
-                    setAttr(frame, "srcdoc", nextDoc);
-                    if ("srcdoc" in frame)
-                        frame.srcdoc = nextDoc;
-                }
+                if (str(p.html) === html)
+                    return;
+                html = str(p.html);
+                if (typeof win?.setTimeout !== "function")
+                    draw();
+                else
+                    timer ||= win.setTimeout(draw, SANDBOX_WAIT_MS);
             };
             update(node);
-            return register({ type: "sandbox", element: fig }, { update });
+            if (fig.isConnected === false) {
+                queueMicrotask(draw);
+                if (typeof win?.ResizeObserver === "function") {
+                    size = new win.ResizeObserver(() => { if (fig.isConnected)
+                        draw(); });
+                    size.observe(fig);
+                }
+            }
+            else
+                draw();
+            return register({ type: "sandbox", element: fig }, {
+                update,
+                dispose() {
+                    ended = true;
+                    if (timer)
+                        win.clearTimeout(timer);
+                    theme?.disconnect();
+                    size?.disconnect();
+                },
+            });
         }
         default:
             return null;

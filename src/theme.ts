@@ -1,3 +1,5 @@
+import { isSafeCssValue, SANDBOX_BASE_CSS, SANDBOX_TOKENS } from "./sandbox-css.ts"
+
 export type ThemeTokens = Readonly<Record<`--genui-${string}`, string>>
 
 export type ThemeTokenSet = Readonly<{
@@ -88,38 +90,6 @@ export const themeTokens: ThemeTokenSet = freeze({
 
 export const GENUI_THEME_TOKENS: ThemeTokenSet = themeTokens
 
-const SANDBOX_TOKEN_LIST: readonly `--genui-${string}`[] = freeze([
-  "--genui-surface",
-  "--genui-sunken",
-  "--genui-ink",
-  "--genui-ink-soft",
-  "--genui-line",
-  "--genui-control",
-  "--genui-accent",
-  "--genui-on-accent",
-  "--genui-accent-soft",
-  "--genui-positive",
-  "--genui-negative",
-  "--genui-warning",
-  "--genui-info",
-  "--genui-font",
-  "--genui-font-mono",
-  "--genui-radius",
-  "--genui-radius-lg",
-  "--genui-space-2",
-  "--genui-space-3",
-  "--genui-space-4",
-])
-
-const UNSAFE_CSS = /[<>{};\\@\r\n]|\/\*|\*\/|url\s*\(|import|expression/i
-const SAFE_CSS_VALUE = /^[#a-zA-Z0-9.,%()/"' -]{1,160}$/
-
-function isSafeCssValue(raw: unknown): raw is string {
-  if (typeof raw !== "string") return false
-  const v = raw.trim()
-  return v.length > 0 && !UNSAFE_CSS.test(v) && SAFE_CSS_VALUE.test(v)
-}
-
 function mergeTokens(base: ThemeTokens, extra?: Partial<ThemeTokens>): Record<string, string> {
   const out: Record<string, string> = { ...base }
   if (!extra) return out
@@ -151,6 +121,8 @@ const COMPONENT_RULES = [
   `:where([data-node-type="group"]>[data-part="title"]){font-size:var(--genui-text-lg);line-height:1.4;font-weight:600;color:var(--genui-ink);margin:0;}`,
   `:where([data-node-type="group"]>[data-slot]){display:flex;flex-direction:column;gap:var(--genui-space-3);min-width:0;}`,
   `:where([data-node-type="group"][data-layout="row"]>[data-slot]){flex-direction:row;flex-wrap:wrap;align-items:baseline;}`,
+  // A control with its label above it stands on the same line as the buttons beside it.
+  `:where([data-node-type="group"][data-layout="row"]>[data-slot]:has(>:is([data-node-type="stepper"],[data-node-type="field"],[data-node-type="slider"]))){align-items:flex-end;}`,
   `:where([data-node-type="group"][data-layout="grid"]>[data-slot]){display:grid;grid-template-columns:repeat(var(--genui-columns,2),minmax(0,1fr));align-items:start;}`,
   `:where([data-node-type="group"][data-gap="none"]>[data-slot]){gap:0;}`,
   `:where([data-node-type="group"][data-gap="small"]>[data-slot]){gap:var(--genui-space-2);}`,
@@ -192,6 +164,7 @@ const COMPONENT_RULES = [
   `:where([data-surface-id]) :where([data-field-control][aria-invalid="true"]){border-color:var(--genui-negative);}`,
   `:where([data-surface-id]) :where([data-field-control]:disabled){background:var(--genui-sunken);color:var(--genui-ink-soft);cursor:not-allowed;}`,
   `:where([data-node-type="checkbox"]>[data-part="row"]){display:flex;align-items:center;gap:var(--genui-space-2);min-height:var(--genui-touch);}`,
+  `:where([data-node-type="checkbox"]>[data-part="row"]>label){display:inline-flex;align-items:center;min-height:var(--genui-touch);}`,
   `:where([data-node-type="checkbox"]) :where(input[type="checkbox"]){width:18px;height:18px;margin:0;accent-color:var(--genui-accent);cursor:pointer;}`,
   `:where([data-node-type="disclosure"]){display:flex;flex-direction:column;gap:var(--genui-space-2);}`,
   `:where([data-node-type="disclosure"]>button){justify-content:flex-start;width:fit-content;max-width:100%;}`,
@@ -199,6 +172,15 @@ const COMPONENT_RULES = [
   `:where([data-node-type="progress"]) :where(progress){width:100%;height:8px;border:0;border-radius:var(--genui-radius-pill);background:var(--genui-sunken);accent-color:var(--genui-accent);overflow:hidden;}`,
   `:where([data-node-type="progress"][data-status="done"]) :where(progress){accent-color:var(--genui-positive);}`,
   `:where([data-node-type="progress"][data-status="failed"]) :where(progress){accent-color:var(--genui-negative);}`,
+  // A bar with its own background is not native any more, so its parts need their colors. Without a value the browser draws the movement.
+  `:where([data-node-type="progress"]) :where(progress[value]){appearance:none;}`,
+  `:where([data-node-type="progress"]) :where(progress[value])::-webkit-progress-bar{background:var(--genui-sunken);}`,
+  `:where([data-node-type="progress"]) :where(progress[value])::-webkit-progress-value{background:var(--genui-accent);}`,
+  `:where([data-node-type="progress"]) :where(progress[value])::-moz-progress-bar{background:var(--genui-accent);}`,
+  `:where([data-node-type="progress"][data-status="done"]) :where(progress[value])::-webkit-progress-value{background:var(--genui-positive);}`,
+  `:where([data-node-type="progress"][data-status="done"]) :where(progress[value])::-moz-progress-bar{background:var(--genui-positive);}`,
+  `:where([data-node-type="progress"][data-status="failed"]) :where(progress[value])::-webkit-progress-value{background:var(--genui-negative);}`,
+  `:where([data-node-type="progress"][data-status="failed"]) :where(progress[value])::-moz-progress-bar{background:var(--genui-negative);}`,
 
   // shared parts: description, error, conflict, message, limit, detail
   `:where([data-surface-id]) :where([data-part="description"]),:where([data-surface-id]) :where([data-part="summary"]),:where([data-surface-id]) :where([data-part="detail"]),:where([data-surface-id]) :where([data-part="message"]),:where([data-surface-id]) :where([data-part="limit"]){margin:0;color:var(--genui-ink-soft);font-size:var(--genui-text-sm);line-height:1.45;font-weight:400;}`,
@@ -209,10 +191,17 @@ const COMPONENT_RULES = [
   // table & row
   `:where([data-node-type="table"]){width:100%;border-collapse:collapse;background:var(--genui-surface);font-size:var(--genui-text-sm);}`,
   `:where([data-node-type="table"]) :where(caption){text-align:start;font-size:var(--genui-text-md);font-weight:600;color:var(--genui-ink);margin-bottom:var(--genui-space-2);}`,
+  // A name that nobody wrote says nothing to an eye. It stays for a screen reader.
+  `:where([data-node-type="table"]) :where(caption:has(>[data-part="name"]:only-child)){position:relative;margin:0;}`,
+  `:where([data-node-type="table"]) :where(caption>[data-part="name"]){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;}`,
   `:where([data-node-type="table"]) :where(th,td){padding:var(--genui-space-2) var(--genui-space-3);text-align:start;border-bottom:1px solid var(--genui-line);vertical-align:middle;}`,
   `:where([data-node-type="table"]) :where(tbody tr:last-child td){border-bottom:0;}`,
   `:where([data-node-type="table"]) :where(th){color:var(--genui-ink-soft);font-weight:500;}`,
   `:where([data-node-type="table"]) :where([data-align="end"]){text-align:end;font-variant-numeric:tabular-nums;}`,
+  // A table that is wider than its place scrolls there, and the page does not. The space around it keeps focus rings whole.
+  `:where([data-surface-id]:not([data-node-id]):has(>[data-node-type="table"])){overflow-x:auto;padding-block:4px;margin-block:-4px;}`,
+  `:where([data-surface-id]) :where([data-slot]:has(>[data-node-type="table"])){overflow-x:auto;padding:4px;margin:-4px;}`,
+  `@container (max-width:440px){:where([data-node-type="table"]) :where(th,td){padding-inline:var(--genui-space-1);}}`,
   `:where([data-node-type="row"][data-selected="true"]){background:var(--genui-accent-soft);}`,
   `:where([data-node-type="row"]>[data-part="select"]){width:var(--genui-touch);}`,
   `:where([data-node-type="row"]) :where(input[type="radio"]){width:18px;height:18px;accent-color:var(--genui-accent);cursor:pointer;}`,
@@ -246,8 +235,11 @@ const COMPONENT_RULES = [
   `:where([data-node-type="metric"]){display:flex;flex-direction:column;gap:var(--genui-space-1);min-width:0;}`,
   `:where([data-node-type="metric"]>[data-part="label"]){font-size:var(--genui-text-sm);line-height:1.45;color:var(--genui-ink-soft);font-weight:500;}`,
   `:where([data-node-type="metric"]>[data-part="value-row"]){display:flex;align-items:baseline;flex-wrap:wrap;gap:var(--genui-space-1);}`,
+  `:where([data-node-type="metric"]>[data-part="value-row"][data-tight="true"]){gap:0;}`,
   `:where([data-node-type="metric"]) :where([data-part="value"]){font-size:var(--genui-text-metric);line-height:1.1;font-weight:650;letter-spacing:-0.02em;font-variant-numeric:tabular-nums;color:var(--genui-ink);}`,
   `:where([data-node-type="metric"]) :where([data-part="unit"]){font-size:var(--genui-text-md);line-height:1.3;color:var(--genui-ink-soft);font-weight:500;}`,
+  // A degree sign has the height of its number, or it stands at the wrong height.
+  `:where([data-node-type="metric"]>[data-tight="true"]>[data-part="unit"]){font-size:var(--genui-text-metric);line-height:1.1;}`,
   `:where([data-node-type="metric"]>[data-part="delta"]){font-size:var(--genui-text-sm);line-height:1.35;font-variant-numeric:tabular-nums;color:var(--genui-ink-soft);font-weight:500;}`,
   `:where([data-node-type="metric"][data-tone="positive"]>[data-part="delta"]){color:var(--genui-positive);}`,
   `:where([data-node-type="metric"][data-tone="negative"]>[data-part="delta"]){color:var(--genui-negative);}`,
@@ -342,6 +334,8 @@ const COMPONENT_RULES = [
   `:where([data-node-type="diagram"]) :where([data-tone="info"]){stroke:var(--genui-info);fill:var(--genui-info);}`,
   `:where([data-node-type="diagram"]) :where([data-stroke-only="true"]){fill:none;}`,
   `:where([data-node-type="diagram"]) :where(text[data-tone]){stroke:none;}`,
+  // The fill of a neutral shape is the color of the ground, and a text on it needs ink.
+  `:where([data-node-type="diagram"]) :where(text[data-tone="neutral"]){fill:var(--genui-ink-soft);}`,
 
   // v0.4: sandbox
   `:where([data-node-type="sandbox"]){margin:0;padding:var(--genui-space-3);border-radius:var(--genui-radius-lg);border:1px solid var(--genui-line);background:var(--genui-surface);display:flex;flex-direction:column;gap:var(--genui-space-2);min-width:0;}`,
@@ -365,6 +359,8 @@ const COMPONENT_RULES = [
   `@media (forced-colors:active){` +
     `:where([data-surface-id]) :where(:focus-visible){outline:2px solid Highlight;}` +
     `:where([data-node-type="card"]),:where([data-node-type="badge"]),:where([data-node-type="tabs"]>[data-part="tablist"]){border:1px solid CanvasText;}` +
+    `:where([data-node-type="progress"]) :where(progress){border:1px solid CanvasText;}` +
+    `:where([data-node-type="progress"]) :where(progress[value])::-webkit-progress-value{background:Highlight;}` +
     `}`,
 ].join("\n")
 
@@ -391,7 +387,7 @@ export const GENUI_THEME_CSS: string = createThemeCss()
 export function getSandboxThemeCss(overrides?: Readonly<Record<string, string>>): string {
   const lightDecls: string[] = []
   const darkDecls: string[] = []
-  for (const name of SANDBOX_TOKEN_LIST) {
+  for (const [name] of SANDBOX_TOKENS) {
     const custom = overrides && Object.hasOwn(overrides, name) ? overrides[name] : undefined
     if (custom !== undefined) {
       if (isSafeCssValue(custom)) lightDecls.push(`${name}:${custom.trim()};`)
@@ -407,8 +403,7 @@ export function getSandboxThemeCss(overrides?: Readonly<Record<string, string>>)
   return [
     `:root{${lightDecls.join("")}}`,
     darkBlock,
-    `*{box-sizing:border-box;}`,
-    `html,body{margin:0;padding:var(--genui-space-3,12px);background:var(--genui-surface,#ffffff);color:var(--genui-ink,#111318);font-family:var(--genui-font,system-ui,sans-serif);font-size:15px;line-height:1.55;}`,
+    SANDBOX_BASE_CSS,
   ]
     .filter(Boolean)
     .join("\n")

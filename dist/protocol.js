@@ -145,6 +145,20 @@ export function jsonBytes(value) {
             bytes += entryBytes(key, value[key]);
     return bytes;
 }
+export function sharedBytes(value, most, room) {
+    if (typeof value !== "object" || value === null)
+        return typeof value === "string" && value.length > most ? Infinity : jsonBytes(value);
+    if (!room)
+        return Infinity;
+    let bytes = 2;
+    for (const key in value) {
+        bytes += Array.isArray(value) ? 1 : textBytes(key, true) + 2;
+        bytes += sharedBytes(value[key], most - bytes, room - 1);
+        if (bytes > most)
+            return Infinity;
+    }
+    return bytes;
+}
 export const entryBytes = (key, value) => textBytes(key, true) + jsonBytes(value) + 2;
 const parsed = new Map();
 export function parsePointer(pointer) {

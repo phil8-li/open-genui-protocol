@@ -52,6 +52,8 @@ export type Cell = Readonly<{
 }>;
 /** Calculated by the compiler. No event can write such a name. */
 export declare const isDerived: (name: string) => boolean;
+/** What a reader of `{ $state: name }` gets. A calculated value without a result is null in the store and absent for a reader. */
+export declare const seen: (name: string, cell: Cell | undefined) => Json | undefined;
 /** What the store must know about components. */
 export type StoreRules = {
     container(type: string): boolean;
@@ -73,6 +75,8 @@ export type Commit = {
     fresh: readonly Entry[];
     /** Nodes whose `set` carried a value that their component does not accept. */
     invalid: readonly string[];
+    /** Local values that had no declaration before. */
+    declared?: ReadonlySet<string> | undefined;
 };
 /** Keys beside `$bind` are skipped, like every key that this version does not know. Without a pointer such an object is ordinary content. */
 export declare const isBinding: (value: unknown) => value is {
@@ -81,7 +85,7 @@ export declare const isBinding: (value: unknown) => value is {
 export declare const isInputRef: (value: unknown) => value is {
     $input: string;
 };
-/** The name in `{ $state: name }`. It is a reference only while the name is declared. Otherwise the object is ordinary content. */
+/** The name in `{ $state: name }`. It is a reference only while the name is declared. Otherwise the object is ordinary content, except for a calculated name: that one is empty. */
 export declare function stateRef(value: unknown): string | undefined;
 export declare class LiveTree {
     readonly root: Entry;

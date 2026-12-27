@@ -141,15 +141,15 @@ export function createSurfaceSession(options = {}) {
         };
         return isTabs ? !!picker.kids?.some(test) : test(s.tree.get(id));
     }
-    function keyed(s, { component, props }) {
+    function keyed(s, entry, { component, props }) {
         const name = stateKeyOf(component, props), cell = name === undefined ? undefined : s.tree.local(name);
-        return cell && { name: name, cell };
+        return cell && (cell.touched || !s.inputs.size || (userValue(s, entry.id, component)?.secret ?? true)) ? { name: name, cell } : undefined;
     }
     function inputOf(s, entry, look) {
         const { component, props } = look;
         if (component.definition.owns === undefined)
             return undefined;
-        const local = keyed(s, look), owned = local ? undefined : userValue(s, entry.id, component);
+        const local = keyed(s, entry, look), owned = local ? undefined : userValue(s, entry.id, component);
         const server = !local ? ownedValue(component, props) : local.cell.text !== undefined && local.cell.by === entry.id ? local.cell.text : heldValue(component, local.cell.value);
         const value = owned ? owned.value : server, numeric = isNumeric(component, props);
         const problem = problemOf(props, value, numeric) ?? (isOffered(look, value, (id) => hasChoice(s, entry, id)) ? undefined : "not_an_option");
@@ -377,11 +377,42 @@ export function createSurfaceSession(options = {}) {
         else if (s.tree.senders.size)
             for (const id of [...updated, ...commit.removed, ...commit.fresh.map((entry) => entry.id)])
                 review(s, s.tree.senders.get(id) ?? NONE, updated, false);
+        if (s.inputs.size && s.tree.hasState)
+            adopt(s, commit.declared, updated);
         if (moved)
             releaseLocal(s, updated);
         return updated;
     }
     const QUIET = { placed: NONE, removed: NONE, fresh: NONE, invalid: NONE };
+    function absorbMore(s, entries, updated) {
+        const known = new Set(updated);
+        for (const id of absorb(s, { ...QUIET, updated: entries }, NONE))
+            if (!known.has(id))
+                updated.push(id);
+    }
+    function adopt(s, declared, updated) {
+        const writes = new Map(), taken = [];
+        for (const owned of s.inputs.values()) {
+            const entry = s.tree.get(owned.nodeId), key = entry?.props.stateKey;
+            if (!entry || key === undefined || (typeof key === "string" && !s.tree.local(key)))
+                continue;
+            const look = shown(s, entry), name = stateKeyOf(look.component, look.props), cell = name === undefined ? undefined : s.tree.local(name);
+            if (!cell || owned.secret || userValue(s, entry.id, look.component) !== owned || (cell.touched && !declared?.has(name)))
+                continue;
+            taken.push(owned);
+            if (!owned.accepted)
+                writes.set(name, { ...typed(look, cell, owned.value), touched: true, by: entry.id });
+        }
+        const entries = taken.length ? s.tree.assign(writes) : undefined;
+        if (!entries)
+            return;
+        for (const owned of taken)
+            release(s, owned);
+        for (const { nodeId } of taken)
+            if (!entries.some(({ id }) => id === nodeId))
+                entries.push(s.tree.get(nodeId));
+        absorbMore(s, entries, updated);
+    }
     function releaseLocal(s, updated) {
         const gone = new Map();
         for (const [name, { by }] of s.tree.allCells())
@@ -390,12 +421,8 @@ export function createSurfaceSession(options = {}) {
                 if (!look || !offers(s, look) || stateKeyOf(look.component, look.props) !== name || !onScreen(s, entry))
                     gone.set(name, null);
             }
-        if (!gone.size)
-            return;
-        const known = new Set(updated), entries = s.tree.assign(gone) ?? [];
-        for (const id of absorb(s, { ...QUIET, updated: entries }, NONE))
-            if (!known.has(id))
-                updated.push(id);
+        if (gone.size)
+            absorbMore(s, s.tree.assign(gone) ?? [], updated);
     }
     function writeLocal(s, values, outcome, nodeId) {
         for (const [name, write] of values) {
@@ -415,10 +442,10 @@ export function createSurfaceSession(options = {}) {
         });
         return true;
     }
-    function writeKey(s, entry, look, { name, cell }, value) {
-        const numeric = typeof value === "string" && (isNumeric(look.component, look.props) || typeof cell.initial === "number");
+    function typed({ component, props }, { initial }, value) {
+        const numeric = typeof value === "string" && (isNumeric(component, props) || typeof initial === "number");
         const next = numeric ? inputArgument(value, true, false) : value;
-        return writeLocal(s, new Map([[name, { value: next, touched: true, text: numeric && isNumber(value) && String(next) !== value ? value : undefined, by: entry.id }]]), "set", entry.id);
+        return { value: next, text: numeric && isNumber(value) && String(next) !== value ? value : undefined };
     }
     function pressLocal(s, entry, look) {
         const values = new Map();
@@ -469,15 +496,18 @@ export function createSurfaceSession(options = {}) {
             return false;
         if ((typeof value === "string" && value.length > limits.maxTextLength) || (strict && !onScreen(s, entry)))
             return false;
-        const local = keyed(s, look);
+        const { owns } = look.component.definition, key = inputKey(owns, nodeId), owned = userValue(s, nodeId, look.component), local = keyed(s, entry, look);
         if (local)
-            return writeKey(s, entry, look, local, value);
-        const { owns } = look.component.definition, key = inputKey(owns, nodeId), owned = userValue(s, nodeId, look.component);
+            return writeLocal(s, new Map([[local.name, { ...typed(look, local.cell, value), touched: true, by: entry.id }]]), "set", entry.id);
         if (owned) {
             if (owned.value === value)
                 return true;
             owned.value = value;
             owned.accepted = false;
+            if (look.props.stateKey !== undefined) {
+                s.inputs.delete(key);
+                s.inputs.set(key, owned);
+            }
             if (value === owned.server)
                 owned.conflict = undefined;
         }
@@ -506,7 +536,7 @@ export function createSurfaceSession(options = {}) {
         return entry && owned && { entry, owned };
     }
     function clearInput(s, nodeId, outcome) {
-        const entry = s.closed ? undefined : s.tree.get(nodeId), look = entry && shown(s, entry), local = look && offers(s, look) ? keyed(s, look) : undefined;
+        const entry = s.closed ? undefined : s.tree.get(nodeId), look = entry && shown(s, entry), local = look && offers(s, look) ? keyed(s, entry, look) : undefined;
         if (local)
             return local.cell.touched && writeLocal(s, new Map([[local.name, null]]), outcome, nodeId);
         const found = ownedOf(s, nodeId);

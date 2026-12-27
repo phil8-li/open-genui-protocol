@@ -96,6 +96,7 @@ function initHeroStage() {
   const sourceWrap = $('#hero-source');
   const live = $('#hero-live');
   const meta = $('#hero-meta');
+  const done = $('#hero-done');
   const structureBtn = $('#hero-structure');
   const replayBtn = $('#hero-replay');
   const ex = examples.hero;
@@ -122,9 +123,10 @@ function initHeroStage() {
     meta.textContent = `rev #${rev} · ${opCount} ops · ${diags} diagnostics · ${status}`;
   }
 
-  function runStream(animate) {
+  function runStream(animate, announce = false) {
     teardown();
     live.replaceChildren();
+    done.textContent = '';
     const session = createSurfaceSession({ onAction: createActionResponder(ex.id) });
     const compiler = createStreamCompiler({ surfaceId: ex.id });
     compiler.pipe(session);
@@ -156,6 +158,8 @@ function initHeroStage() {
         countOps(compiler.end());
         renderBlocks(sourceWrap, ex.source);
         updateMeta(session, compiler, ops);
+        // The counters change with each chunk. A screen reader hears the end only.
+        if (announce) done.textContent = 'The answer is complete.';
         return;
       }
       const next = Math.min(ex.source.length, cursor + stepSize);
@@ -177,7 +181,7 @@ function initHeroStage() {
     };
   }
   if (replayBtn) {
-    replayBtn.onclick = () => runStream(true);
+    replayBtn.onclick = () => runStream(true, true);
   }
 
   runStream(!reduced.matches);
@@ -242,7 +246,56 @@ function initBakeSale() {
 function initDeepExamples() {
   mountStatic($('#wristwatch-live'), examples.wristwatch.id, examples.wristwatch.source);
   mountStatic($('#sunset-live'), examples.sunset.id, examples.sunset.source);
-  mountStatic($('#stream-timeline-live'), examples.streamTimeline.id, examples.streamTimeline.source);
+}
+
+/** A real stream that stops where the reader wants. Each button writes the next characters to the same compiler. */
+function initIncompleteStream() {
+  const live = $('#stream-live');
+  const sourcePre = $('#stream-source');
+  const status = $('#stream-status');
+  const nextBtn = $('#stream-next');
+  const restBtn = $('#stream-rest');
+  const againBtn = $('#stream-again');
+  if (!live || !sourcePre || !status) return;
+  const ex = examples.streaming;
+  const chunks = ex.source.match(new RegExp(`[^]{1,${ex.chunk}}`, 'g'));
+  let run = null;
+
+  function report() {
+    const { session, compiler, sent } = run;
+    const text = chunks.slice(0, sent).join('');
+    const open = text.lastIndexOf('<') > text.lastIndexOf('>') ? ` · inside ${text.slice(text.lastIndexOf('<')).split(/\s/)[0]}` : '';
+    sourcePre.textContent = text;
+    status.textContent = `chunk ${sent} of ${chunks.length}${open} · ${session.surface(ex.id)?.size ?? 0} nodes · ${compiler.diagnostics().length} diagnostics · ${session.surface(ex.id)?.info().status}`;
+    // The button that has the focus stays usable, so the focus does not get lost.
+    for (const button of [nextBtn, restBtn]) button.setAttribute('aria-disabled', String(sent === chunks.length));
+  }
+  function send(count) {
+    const to = Math.min(run.sent + count, chunks.length);
+    if (to === run.sent) return;
+    for (const chunk of chunks.slice(run.sent, to)) run.compiler.write(chunk);
+    run.sent = to;
+    if (to === chunks.length) run.compiler.end();
+    report();
+  }
+  function start() {
+    if (run) {
+      run.compiler.dispose();
+      run.mounted.dispose();
+      run.session.dispose();
+    }
+    live.replaceChildren();
+    const session = createSurfaceSession({ onAction: createActionResponder(ex.id) });
+    const compiler = createStreamCompiler({ surfaceId: ex.id });
+    compiler.pipe(session);
+    run = { session, compiler, mounted: mountSurface(live, session, ex.id), sent: 0 };
+    send(ex.start);
+  }
+
+  nextBtn.onclick = () => send(1);
+  restBtn.onclick = () => send(chunks.length);
+  againBtn.onclick = start;
+  start();
 }
 
 function initSandboxEscape() {
@@ -278,11 +331,6 @@ function initSandboxEscape() {
   }
 
   render();
-
-  const observer = new MutationObserver(() => {
-    if (enabled) requestAnimationFrame(render);
-  });
-  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-accent'] });
 }
 
 function initPipelineDemo() {
@@ -290,6 +338,7 @@ function initPipelineDemo() {
   const sourcePre = $('#pipeline-source');
   const logEl = $('#pipeline-log');
   const replayBtn = $('#pipeline-replay');
+  const done = $('#pipeline-done');
   if (!live || !sourcePre || !logEl) return;
 
   const ex = examples.pipeline;
@@ -321,6 +370,7 @@ function initPipelineDemo() {
     compiler.pipe(session);
     const mounted = mountSurface(live, session, ex.id);
     active = { session, compiler, mounted };
+    done.textContent = '';
     const lines = [];
     const record = step => {
       for (const ev of step.events) lines.push(formatEvent(ev));
@@ -344,6 +394,7 @@ function initPipelineDemo() {
         timer = 0;
         sourcePre.textContent = ex.source;
         record(compiler.end());
+        done.textContent = 'The checklist is complete.';
         return;
       }
       const next = Math.min(ex.source.length, cursor + stepSize);
@@ -365,6 +416,7 @@ initShowcases();
 initWeatherComparison();
 initBakeSale();
 initDeepExamples();
+initIncompleteStream();
 initSandboxEscape();
 initPipelineDemo();
 document.documentElement.classList.add('v04-ready');
