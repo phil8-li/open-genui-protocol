@@ -14,9 +14,9 @@
   },
   "url": "https://phil8-li.github.io/open-genui-protocol/",
   "repository": "https://github.com/phil8-li/open-genui-protocol",
-  "title": "Open GenUI Protocol — Keyed UI for streaming JSON",
-  "headline": "Stream prices without losing focus.",
-  "description": "Open GenUI Protocol is a TypeScript library for streaming JSON into browser UI. It checks revisions and applies patches together without replacing unrelated fields.",
+  "title": "Open GenUI Protocol — Streaming intelligent UI without losing focus",
+  "headline": "Stream intelligent UI without losing focus.",
+  "description": "Open GenUI Protocol v0.4.0 is an MIT TypeScript library for streaming Markdown, declarative JSX primitives, reactive state, and keyed JSON into coherent browser UI without losing user drafts or focus.",
   "image": "og.jpg",
   "imageAlt": "Open GenUI Protocol checkout with a live price and a keyed surface tree",
   "modified": {

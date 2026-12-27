@@ -150,7 +150,7 @@ function budget(label, names, limit) {
   console.log(`${label}: ${size.toFixed(1)} / ${limit} KiB`)
   check(size <= limit, `${label}: exceeded ${limit} KiB`)
 }
-budget('Core', ['index.html', 'styles.css', 'app.js', 'studio.js', ...(files.has('examples.js') ? ['examples.js'] : []), 'shader.js', 'family-shader.js'], 160)
+budget('Core', ['index.html', 'styles.css', 'app.js', 'studio.js', 'intelligent-ui.js', ...(files.has('examples.js') ? ['examples.js'] : []), 'shader.js', 'family-shader.js'], 160)
 budget('Pages artifact', [...files.keys()], 1280)
 if (errors.length) {
   for (const error of errors) console.error(`FAIL ${error}`)

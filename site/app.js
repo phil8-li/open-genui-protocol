@@ -9,7 +9,7 @@ const shaders = import('./shader.js').catch(() => null);
 const fontsReady = document.fonts.ready;
 const visualReady = shaders.then(module => module?.visualReady);
 Promise.all([fontsReady, visualReady]).then(() => root.classList.add('ready'));
-import('./studio.js').then(() => root.classList.remove('unavailable')).catch(error => {
+Promise.all([import('./studio.js'), import('./intelligent-ui.js')]).then(() => root.classList.remove('unavailable')).catch(error => {
   root.classList.add('unavailable');
   console.error(error);
 });
@@ -34,7 +34,12 @@ for (const type of ['wheel', 'pointerdown']) {
   addEventListener(type, () => root.style.removeProperty('scroll-behavior'), { passive: true });
 }
 function recolor() {
-  theme.setAttribute('aria-pressed', String(root.dataset.theme === 'dark'));
+  const dark = root.dataset.theme === 'dark';
+  theme.setAttribute('aria-pressed', String(dark));
+  const bg = getComputedStyle(root).getPropertyValue('--bg').trim();
+  for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
+    if (bg) meta.setAttribute('content', bg);
+  }
   shaders.then(module => module?.retint());
 }
 recolor();
