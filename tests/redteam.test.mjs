@@ -3,6 +3,8 @@
 import assert from "node:assert/strict"
 import { readFileSync, readdirSync } from "node:fs"
 import test from "node:test"
+import { setFlagsFromString } from "node:v8"
+import { runInNewContext } from "node:vm"
 import { compileDocument, compileStream, createStreamCompiler } from "../dist/compile.js"
 import { mountSurface } from "../dist/dom.js"
 import { createInspector, createRecorder, outline } from "../dist/inspect.js"
@@ -19,15 +21,18 @@ const clean = () => {
 }
 /** Every element below a mount, with its attributes. */
 const elementsOf = (element) => [element, ...[...element.children ?? []].flatMap(elementsOf)]
-/** Twice the input may cost a little more than twice the time. The best of several tries, because the machine is shared. */
+setFlagsFromString("--expose_gc")
+const collect = runInNewContext("gc")
+/** Twice the input may cost a little more than twice the time. Garbage of an earlier run is collected first: a larger text else reaches a collection each time and a smaller one never does. Another process only adds time, so the fastest run of each size over all tries counts. */
 function growsLinearly(name, run, sizes = [60_000, 120_000]) {
-  let best = Infinity
-  for (let attempt = 0; attempt < 8 && best > 2.6; attempt++) {
-    const [small, large] = sizes.map((size) => Math.min(...list(3, () => { const from = performance.now(); run(size); return performance.now() - from })))
-    // Below a tenth of a millisecond the clock decides and not the work.
-    best = Math.min(best, large < 0.5 ? 1 : large / small)
+  const fastest = sizes.map(() => Infinity)
+  let growth = Infinity
+  for (let attempt = 0; attempt < 8 && growth > 2.6; attempt++) {
+    sizes.forEach((size, i) => { for (let n = 0; n < 3; n++) { collect({ type: "minor" }); const from = performance.now(); run(size); fastest[i] = Math.min(fastest[i], performance.now() - from) } })
+    // Below half a millisecond the clock decides and not the work.
+    growth = fastest[1] < 0.5 ? 1 : fastest[1] / fastest[0]
   }
-  assert.ok(best <= 2.6, `${name}: twice the input took ${best.toFixed(1)} times as long`)
+  assert.ok(growth <= 2.6, `${name}: twice the input took ${growth.toFixed(1)} times as long`)
 }
 
 const PAYLOADS = [`<script>alert(1)</script>`, `<SCRIPT src="https://evil.example/x.js"></SCRIPT>`, `<img src=x onerror="alert(1)">`, `<svg onload=alert(1)><animate onbegin=alert(1) /></svg>`, `<iframe src="javascript:alert(1)"></iframe>`, `<object data="x"></object><embed src="x" />`, `<style>@import "https://evil.example"</style>`,
