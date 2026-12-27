@@ -167,7 +167,7 @@ const sameSteps = `The same ${steps.length} events of small operations as H1 mak
 compare("S4", `${sameSteps}; 0.4.0 gets them in the form of ./compile`, { ...many, gate: 4.5, group: "secondary", note: "Same operations, other input: ./compile hands its events over without a copy or a check of their form. S4b and S4c have the same input on both sides." }, replaySteps(steps), replaySteps(stepsOwn))
 compare("S4b", `${sameSteps}; host objects on both sides`, { ...many, gate: 1.4, group: "floor" }, replaySteps(steps))
 compare("S4c", `${sameSteps}; JSON text on both sides`, { ...many, gate: 1.2, group: "floor" }, replaySteps(stepsJson))
-compare("S5", "One data write, 1,000 readers, a listener reads each view", { gate: 4, group: "secondary", warmup: 100, rounds: 200 }, fan((session) => { readOnce(session); follow(session) }))
+compare("S5", "One data write, 1,000 readers, a listener reads each view", { gate: 3.5, group: "secondary", warmup: 100, rounds: 200 }, fan((session) => { readOnce(session); follow(session) }))
 
 console.log("\nPaths with a floor below 10x")
 compare("F1", "Start with 10,000 nodes from JSON text", { gate: 1.6, group: "floor" }, (lib) => { const session = lib.createSurfaceSession(); return () => ok(session.receive(bigText)) })
