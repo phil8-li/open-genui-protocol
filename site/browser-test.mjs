@@ -16,7 +16,8 @@ const errors = []
 async function open(options) {
   const context = await browser.newContext({ reducedMotion: 'reduce', ...options })
   if (files) await context.route(`${base.origin}/**`, route => {
-    const name = decodeURIComponent(new URL(route.request().url()).pathname.slice(base.pathname.length)) || 'index.html'
+    let name = decodeURIComponent(new URL(route.request().url()).pathname.slice(base.pathname.length)) || 'index.html'
+    if (name.endsWith('/')) name += 'index.html'
     const body = files.get(name)
     return route.fulfill(body ? { body, contentType: mime[extname(name)] ?? 'text/plain' } : { status: 404 })
   })
@@ -47,138 +48,103 @@ const faintTexts = () => {
   return { count, faint }
 }
 
-/** The page is light until somebody chooses, whatever the system prefers, and the live surfaces follow the page. */
-async function themes() {
-  for (const width of [1440, 390]) for (const colorScheme of ['dark', 'light']) for (const stored of [undefined, 'dark']) {
-    const page = await open({ colorScheme, viewport: { width, height: 900 } }), name = `${width} px, system ${colorScheme}, stored ${stored}`
-    if (stored) await page.addInitScript(theme => { try { localStorage.setItem('genui-theme', theme) } catch {} }, stored)
-    await page.goto(base.href)
-    await page.waitForSelector('html.v04-ready')
-    const seen = async () => ({ ...await page.evaluate(faintTexts), ...await page.evaluate(() => ({ theme: document.documentElement.dataset.theme, scheme: document.querySelector('meta[name="color-scheme"]').content })) })
-    const theme = stored ?? 'light', other = theme === 'light' ? 'dark' : 'light', first = await seen()
-    assert(first.count > 300, `${name}: ${first.count} texts`)
-    assert.deepEqual({ ...first, count: 0 }, { count: 0, faint: [], theme, scheme: theme }, name)
-    await page.evaluate(() => document.querySelector('[data-theme-toggle]').click())
-    await page.waitForTimeout(50)
-    assert.deepEqual({ ...await seen(), count: 0 }, { count: 0, faint: [], theme: other, scheme: other }, `${name}, after the toggle`)
-    await page.context().close()
-  }
+async function layout(page, width) {
+  const { count, faint } = await page.evaluate(faintTexts)
+  assert(count >= (width === 390 ? 7 : 9), `Measured ${count} live texts`)
+  assert.deepEqual(faint, [])
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'light')
+  assert.equal(await page.locator('meta[name="color-scheme"]').getAttribute('content'), 'light')
+  assert(await page.evaluate(() => document.documentElement.scrollWidth === innerWidth))
+  assert((await page.locator('#hero-run').boundingBox()).y + 48 <= page.viewportSize().height)
+  assert((await page.locator('#order input').boundingBox()).width > width * .36)
+  assert((await page.locator('#order button').boundingBox()).height >= 44)
 }
 
-/** In the drawing of the time zones no bar hides another one, and the cursor touches no text, wherever it stands. */
-async function timeZones(page) {
-  const card = page.locator('[data-showcase="time-zones"]'), slider = card.locator('input[type="range"]')
-  for (const hours of [0, 0.5, 7, 9, 14.5, 23.5]) {
-    await slider.evaluate((input, value) => { input.value = value; input.dispatchEvent(new Event('input', { bubbles: true })) }, hours)
-    assert.equal(await slider.getAttribute('aria-valuetext'), `${hours} h`)
-    const hits = await card.locator('svg').first().evaluate(svg => {
-      const all = [...svg.children], box = shape => shape.getBBox()
-      const touch = (a, b) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
-      const line = all.at(-1), halo = all.at(-2), bars = all.filter(shape => shape.tagName === 'rect' && shape !== halo), area = { ...box(line).toJSON?.(), x: box(halo).x, y: box(halo).y, width: box(halo).width, height: box(halo).height }
-      return {
-        order: [line.tagName, halo.tagName],
-        texts: all.filter(shape => shape.tagName === 'text' && touch(box(shape), area)).map(shape => shape.textContent),
-        hidden: bars.filter(bar => bar.dataset.tone === 'positive').flatMap(green => bars.filter(bar => bar.dataset.tone === 'info' && touch(box(bar), box(green)))).length,
-        inside: box(halo).x < box(line).x && box(line).x < box(halo).x + box(halo).width,
-      }
-    })
-    assert.deepEqual(hits, { order: ['line', 'rect'], texts: [], hidden: 0, inside: true }, `${hours} hours`)
-  }
-}
-
-/** The rhythm goes around: after pulse 6 comes pulse 1, in both directions. */
-async function pulses(page) {
-  const card = page.locator('[data-showcase="polyrhythm"]'), value = card.locator('[data-part="value-row"] [data-part="value"]').first(), seen = []
-  for (const name of ['Beat 1', ...Array(6).fill('Next pulse'), 'Previous pulse']) {
-    await card.getByRole('button', { name }).click()
-    seen.push((await value.textContent())[0])
-  }
-  assert.equal(seen.join(''), '12345616')
-}
-
-async function checkout(panel) {
-  const field = panel.locator('.mount input')
-  const action = panel.locator('.mount button')
-  assert(await action.isDisabled())
+async function edit(field) {
+  assert.equal(await field.inputValue(), 'SUMMER')
   await field.fill('DEMO-42')
   const original = await field.elementHandle()
   await original.evaluate(input => input.setSelectionRange(2, 5))
-  const total = panel.locator('[data-node-id="price"]')
-  for (let i = 0; i < 4; i++) {
-    const before = await total.textContent()
-    await panel.locator('.stream').click()
-    assert.notEqual(await total.textContent(), before)
-    assert.deepEqual(await field.evaluate((input, first) => [
-      input === first, document.activeElement === first, input.value, input.selectionStart, input.selectionEnd,
-    ], original), [true, true, 'DEMO-42', 2, 5])
-  }
-  await panel.locator('[data-end="completed"]').click()
-  assert(await action.isEnabled())
-  await action.click()
-  assert.match(await panel.locator('.feedback').innerText(), /locally/)
-  await panel.locator('.reset').click()
-  await panel.locator('[data-end="failed"]').click()
-  assert(await action.isDisabled())
-  assert(await panel.getByRole('alert').isVisible())
-  await panel.locator('.reset').click()
+  return async () => assert.deepEqual(await field.evaluate((input, first) => [
+    input === first, document.activeElement === first, input.value, input.selectionStart, input.selectionEnd,
+  ], original), [true, true, 'DEMO-42', 2, 5])
 }
 
-async function studio(page) {
-  const panel = page.locator('#studio')
-  const snapshot = await panel.innerHTML()
-  for (const [key, code] of Object.entries({
-    id: 'replacement_id_mismatch', range: 'out_of_range', size: 'event_too_large', missing: 'unknown_node',
-  })) {
-    await page.locator(`[data-error="${key}"]`).click()
-    const result = await page.locator('.result').innerText()
-    assert(result.includes(code) && result.includes('unchanged'), result)
-    assert.equal(await panel.innerHTML(), snapshot)
-    assert.equal(await panel.locator('.mount input').inputValue(), 'DEMO-42')
+async function hero(page, timed) {
+  const form = page.locator('#order')
+  const action = form.locator('button')
+  const field = form.locator('input')
+  const verify = await edit(field)
+  const before = await field.boundingBox()
+  assert(await action.isDisabled())
+  await page.locator('#hero-run').click()
+  const amounts = ['$125.00', '$119.00', '$115.00', '$112.00', '$109.00']
+  for (let i = timed ? 0 : 4; i < amounts.length; i++) {
+    if (timed && i) await page.clock.runFor(1100)
+    assert.equal(await form.locator('[data-node-id="price"]').textContent(), amounts[i])
+    assert.equal(await action.isEnabled(), i === 4)
+    assert.equal(await form.locator('[data-node-id="item"] svg[aria-hidden="true"]').count(), 1)
+    await verify()
+    assert.deepEqual(await field.boundingBox(), before)
   }
-  await page.locator('[data-mode="text"]').click()
-  assert.match(await panel.locator('.plain').innerText(), /DEMO-42/)
-  await page.locator('[data-mode="replay"]').click()
-  await panel.locator('.history input').press('Home')
-  assert.match(await panel.locator('output').innerText(), /rev #0/)
-  await page.locator('[data-mode="dom"]').click()
-  assert.equal(await panel.locator('[data-kind="shared"]').count(), 3)
-  assert.equal(await panel.locator('[data-kind="path-copied"]').count(), 2)
-  await page.selectOption('#hint', 'fade')
-  await page.click('#tick')
-  assert.match(await page.textContent('.tag'), /rev #5/)
-  assert.equal(await page.getAttribute('#specimen [data-node-id="price"]', 'data-transition'), 'fade')
-  await page.selectOption('#view', 'Failed Alert')
-  assert(await page.isVisible('#specimen [role="alert"]'))
-  await page.selectOption('#view', 'Plain Text')
-  assert(await page.isVisible('#specimen .plain'))
-  await page.locator('#scrub').press('Home')
-  assert.match(await page.textContent('.tag'), /rev #0/)
+  assert.equal(await form.getAttribute('data-surface-status'), 'completed')
+  await action.click()
+  assert.match(await page.locator('#hero-status').innerText(), /locally/)
+  assert.deepEqual(await page.locator('#ledger li').allTextContents(), amounts.map((price, i) => `0${i + 1}${price}`))
+  const example = await page.locator('#footer-run').getAttribute('data-copy')
+  assert(example.includes('SUMMER') && !example.includes('DEMO-42'))
+  assert.equal(await page.locator('.receipt strong').textContent(), 'SUMMER')
+  assert.equal(await page.locator('.receipt-note').textContent(), 'Sample checkout · 5 updates')
+}
+
+async function demo(page) {
+  const form = page.locator('#preview-form')
+  const verify = await edit(form.getByLabel('Promo code'))
+  const apply = async value => {
+    await page.locator(`[data-value="${value}"]`).click()
+    await verify()
+    return JSON.parse(await page.locator('#operation').textContent())
+  }
+  assert.equal((await apply('price'))[0].op, 'set')
+  assert.equal((await apply('field'))[0].op, 'insert')
+  assert(await form.getByLabel('Gift note').isVisible())
+  const snapshot = await form.innerHTML()
+  const failed = await apply('bad')
+  assert.deepEqual(failed.map(op => op.op), ['set', 'remove'])
+  assert.match(await page.locator('#demo-status').innerText(), /unknown_node.*Revision 3.*\$109.00/)
+  assert.equal(await form.innerHTML(), snapshot)
+  assert.equal((await apply('move'))[0].op, 'move')
+  assert(await form.locator('[data-node-id="promo"] + [data-node-id="price"]').isVisible())
+  await apply('move')
+  await apply('field')
+  await apply('price')
+  assert.equal(await form.locator('[data-node-id="price"]').textContent(), '$119.00')
+  assert.equal(await form.getByLabel('Gift note').count(), 0)
+  assert(!await page.locator('footer').evaluate(el => el.outerHTML.includes('DEMO-42')))
 }
 
 try {
-  await themes()
-  const page = await open()
+  for (const width of [1440, 390]) for (const colorScheme of ['light', 'dark']) {
+    const page = await open({ colorScheme, viewport: { width, height: width === 1440 ? 900 : 844 } })
+    await page.goto(base.href)
+    await page.waitForSelector('#preview-form[data-surface-id]')
+    await page.evaluate(() => document.fonts.ready)
+    await layout(page, width)
+    await hero(page, false)
+    await demo(page)
+    await page.context().close()
+  }
+  const page = await open({ reducedMotion: 'no-preference' })
+  await page.clock.install()
   await page.goto(base.href)
-  // Base rules for plain elements must not reach past a class: the drawings keep their size, and each swatch its color.
-  for (const art of ['#sample .art svg', '#specimen .art svg']) assert((await page.locator(art).boundingBox()).width > 200, art)
-  assert.equal(new Set(await page.locator('.swatches button').evaluateAll(all => all.map(button => getComputedStyle(button).backgroundColor))).size, 3)
-  // The place to press is larger than the circle, and two of them do not overlap.
-  assert.deepEqual(await page.locator('.swatches button').evaluateAll(all => all.map(button => {
-    button.scrollIntoView({ block: 'center' })
-    const { x, y, width, height } = button.getBoundingClientRect(), at = (dx, dy) => document.elementFromPoint(x + width / 2 + dx, y + height / 2 + dy) === button
-    return at(-21, 0) && at(21, 0) && at(0, -21) && at(0, 21)
-  })), [true, true, true])
-  assert((await page.locator('#scrub').boundingBox()).height >= 44)
-  await timeZones(page)
-  await pulses(page)
-  await checkout(page.locator('#sample'))
-  await checkout(page.locator('#studio'))
-  await studio(page)
+  await page.waitForSelector('#order[data-surface-id] input')
+  await page.evaluate(() => Promise.all(document.getAnimations().map(animation => animation.finished)))
+  await hero(page, true)
   await page.goto(new URL('replay.html', base).href)
   await page.click('#verify-reconnect')
   assert.equal(JSON.parse(await page.textContent('#reconnect-output')).identicalFinalState, true)
   assert.deepEqual(errors, [])
-  console.log('Browser check passed: contrast with a dark and a light system, the time-zone drawing, focus, selection, drafts, gates, rollback, replay, tree sharing, inspector and reconnect')
+  console.log('Browser check passed: contrast, mobile layout, focus, selection, five revisions, order gate, rollback, sample privacy and reconnect')
 } finally {
   await browser.close()
 }

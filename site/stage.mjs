@@ -5,11 +5,11 @@ import { parseArgs } from 'node:util'
 
 const root = dirname(import.meta.dirname)
 const landing = [
-  'index.html', 'styles.css', 'app.js', 'studio.js', 'intelligent-ui.js', 'examples.js', 'shader.js', 'family-shader.js', 'track.js', 'favicon.ico', 'favicon.svg',
-  'fonts/InstrumentSans-latin.woff2', 'fonts/InterVariable-latin.woff2',
-  'fonts/LICENSE-OFL.txt', 'fonts/LICENSE-Inter.txt', 'og.jpg',
+  'index.html', 'styles.css', 'app.js', 'family-motion.js', 'track.js', 'favicon.ico', 'favicon.svg',
+  'fonts/InstrumentSans-wdth-wght-latin.woff2', 'fonts/FragmentMono-latin.woff2',
+  'fonts/OFL-InstrumentSans.txt', 'fonts/OFL-FragmentMono.txt', 'og.jpg',
   'index.md', 'setup.md', 'llms.txt', 'llms-full.txt', 'compare/index.md', 'compare/index.html',
-  'compare/compare.css', 'robots.txt', 'sitemap.xml',
+  'robots.txt', 'sitemap.xml',
 ]
 const library = [
   'dist/events.js', 'dist/index.js', 'dist/tree.js', 'replay.html', 'fixtures/checkout-replay.mjs', 'LICENSE',
@@ -22,7 +22,7 @@ export function publication({ preview = false } = {}) {
   const files = new Map()
   for (const name of [...landing, ...library]) {
     const source = join(root, landing.includes(name) ? 'site' : '', name)
-    if ((name === 'compare/compare.css' || name === 'examples.js' || (preview && name === 'og.jpg')) && !existsSync(source)) continue
+    if (preview && name === 'og.jpg' && !existsSync(source)) continue
     if (realpathSync(source) !== source) throw new Error(`Refusing symlink: ${name}`)
     files.set(name, readFileSync(source))
   }
@@ -38,7 +38,10 @@ function stage(destination, files) {
     throw new Error('Choose an empty directory or a previous Pages stage')
   }
   const allowed = new Set([...landing, ...library, '.nojekyll'])
-  const retired = new Set(['entity.json'])
+  const retired = new Set([
+    'entity.json', 'headphones.svg', 'compare/compare.css', 'studio.js', 'intelligent-ui.js', 'examples.js', 'shader.js', 'family-shader.js',
+    'fonts/InstrumentSans-latin.woff2', 'fonts/InterVariable-latin.woff2', 'fonts/LICENSE-OFL.txt', 'fonts/LICENSE-Inter.txt',
+  ])
   const directories = new Set([...allowed].map(dirname))
   const previous = []
   function inspect(prefix) {

@@ -1,6 +1,7 @@
 {
   "name": "Open GenUI Protocol",
   "version": "0.4.0",
+  "nodeTests": 512,
   "pinnedCommit": "c2f72307b191a0f5074d6c1cf6e7e73f2a848c05",
   "author": {
     "name": "Phil Li",
@@ -15,19 +16,19 @@
   "url": "https://phil8-li.github.io/open-genui-protocol/",
   "repository": "https://github.com/phil8-li/open-genui-protocol",
   "title": "Open GenUI Protocol — Streaming intelligent UI without losing focus",
-  "headline": "Stream intelligent UI without losing focus.",
+  "headline": "Open GenUI Protocol",
   "description": "Open GenUI Protocol v0.4.0 is an MIT TypeScript library for streaming Markdown, declarative JSX primitives, reactive state, and keyed JSON into coherent browser UI without losing user drafts or focus.",
   "image": "og.jpg",
-  "imageAlt": "Open GenUI Protocol checkout with a live price and a keyed surface tree",
+  "imageAlt": "Open GenUI Protocol with a SUMMER promo code in front of a checkout, price and order button",
   "modified": {
-    "": "2026-12-27",
-    "compare/": "2026-12-27",
-    "index.md": "2026-12-27",
+    "": "2026-12-28",
+    "compare/": "2026-12-28",
+    "index.md": "2026-12-28",
     "compare/index.md": "2026-12-27",
-    "setup.md": "2026-12-27",
+    "setup.md": "2026-12-28",
     "llms.txt": "2026-12-27",
-    "llms-full.txt": "2026-12-27",
-    "replay.html": "2026-12-27"
+    "llms-full.txt": "2026-12-28",
+    "replay.html": "2026-12-28"
   },
   "commands": ["npm ci", "npm run typecheck", "npm test"],
   "limits": "By default, an event of a flat surface can contain up to 512 KiB of JSON, an update can carry 1 to 256 patches, and the surface can hold up to 128 items. A nested surface can take events up to 4 MiB and hold up to 10,000 nodes.",

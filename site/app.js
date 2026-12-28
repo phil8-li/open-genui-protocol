@@ -1,82 +1,183 @@
-const root = document.documentElement;
-const $ = selector => document.querySelector(selector);
-const nav = $('.nav');
-const hero = $('#top');
-const footer = $('footer');
-const reduced = matchMedia('(prefers-reduced-motion: reduce)');
-const themeToggles = document.querySelectorAll('[data-theme-toggle]');
-const shaders = import('./shader.js').catch(() => null);
-const fontsReady = document.fonts.ready;
-const visualReady = shaders.then(module => module?.visualReady);
-Promise.all([fontsReady, visualReady]).then(() => root.classList.add('ready'));
-Promise.all([import('./studio.js'), import('./intelligent-ui.js')]).then(() => root.classList.remove('unavailable')).catch(error => {
-  root.classList.add('unavailable');
-  console.error(error);
-});
+import { initFamily } from './family-motion.js'
 
-function position() {
-  const rect = footer.getBoundingClientRect();
-  const visible = hero.getBoundingClientRect().bottom <= 1 && rect.top > 64;
-  if (nav.inert === visible) {
-    nav.inert = !visible;
-    nav.dataset.visible = String(visible);
+initFamily()
+const track = () => import('./track.js').then(m => m.initTracking()).catch(() => {})
+if (document.readyState === 'complete') track()
+else addEventListener('load', track, { once: true })
+
+const $ = selector => document.querySelector(selector)
+const reduced = matchMedia('(prefers-reduced-motion: reduce)')
+const checkout = {
+  children: [
+    { id: 'title', type: 'text', text: 'Checkout' },
+    { id: 'item', type: 'text', text: 'Studio headphones' },
+    { id: 'price', type: 'text', text: '$129.00' },
+    { id: 'promo', type: 'field', label: 'Promo code', value: 'SUMMER' },
+    { id: 'confirm', type: 'button', text: 'Confirm order', action: { name: 'confirm', repeat: true } },
+  ],
+}
+const set = (nodeId, text) => ({ op: 'set', nodeId, props: { text } })
+const updates = [
+  [set('price', '$125.00'), set('title', 'Updating order')],
+  [set('price', '$119.00'), set('item', 'Studio headphones × 1')],
+  [set('price', '$115.00')],
+  [set('price', '$112.00'), set('title', 'Review order')],
+  [set('price', '$109.00'), set('title', 'Checkout'), set('item', 'Studio headphones')],
+]
+
+// Produce the same protocol messages for the live checkout, the receipt and the copied example.
+function stream(createSurfaceSession, surfaceId, onAction) {
+  const session = createSurfaceSession({ onAction })
+  const send = (type, data) => session.receive(JSON.stringify({
+    v: 2, type: `surface.${type}`, data: { surfaceId, epoch: 'sample', ...data },
+  }))
+  send('started', { revision: 0, root: checkout })
+  const view = session.surface(surfaceId)
+  function update(patch) {
+    const baseRevision = view.info().revision
+    return send('updated', { baseRevision, nextRevision: baseRevision + 1, patch })
   }
-  const distance = reduced.matches ? 0 : Math.min(1, Math.max(0, (rect.bottom - innerHeight) / rect.height));
-  footer.style.setProperty('--shift', `${distance * 30}px`);
-}
-position();
-addEventListener('scroll', position, { passive: true });
-new ResizeObserver(position).observe(document.body);
-reduced.addEventListener('change', position);
-$('.nav .brand').onclick = () => $('#title').focus({ preventScroll: true });
-addEventListener('keydown', e => { if (e.key === 'Tab') root.style.scrollBehavior = 'auto'; });
-for (const type of ['wheel', 'pointerdown']) {
-  addEventListener(type, () => root.style.removeProperty('scroll-behavior'), { passive: true });
-}
-function recolor() {
-  const dark = root.dataset.theme === 'dark';
-  for (const toggle of themeToggles) toggle.setAttribute('aria-pressed', String(dark));
-  // The page is light until somebody chooses, whatever the system prefers, so one color for the browser follows the page.
-  const bg = getComputedStyle(root).getPropertyValue('--bg').trim();
-  if (bg) $('meta[name="theme-color"]').setAttribute('content', bg);
-  $('meta[name="color-scheme"]').setAttribute('content', dark ? 'dark' : 'light');
-  shaders.then(module => module?.retint());
-}
-recolor();
-for (const toggle of themeToggles) toggle.onclick = () => {
-  root.classList.add('theme-switching');
-  root.dataset.theme = root.dataset.theme === 'dark' ? 'light' : 'dark';
-  try { localStorage.setItem('genui-theme', root.dataset.theme); } catch {}
-  recolor();
-  requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove('theme-switching')));
-};
-for (const button of document.querySelectorAll('[data-color]')) {
-  button.onclick = () => {
-    root.dataset.accent = button.dataset.color;
-    for (const b of document.querySelectorAll('[data-color]')) b.setAttribute('aria-pressed', String(b === button));
-    recolor();
-  };
-}
-let timer;
-for (const button of document.querySelectorAll('[data-copy]')) {
-  button.onclick = async () => {
-    const icon = button.querySelector('use');
-    try {
-      await navigator.clipboard.writeText(button.previousElementSibling.textContent);
-      icon.setAttribute('href', '#icon-check');
-      $('#copied').textContent = 'Commands copied. ';
-      setTimeout(() => icon.setAttribute('href', '#icon-copy'), 1800);
-    } catch {
-      $('#copied').textContent = 'Select the commands to copy them manually. ';
-    }
-    clearTimeout(timer);
-    timer = setTimeout(() => { $('#copied').textContent = ''; }, 2400);
-  };
+  const complete = () => send('completed', { revision: view.info().revision })
+  return { session, view, update, complete }
 }
 
-const loadTrack = () => {
-  const mod = './' + 'track.js';
-  import(mod).then(m => m.initTracking?.()).catch(() => {});
-};
-if (document.readyState === 'complete') loadTrack();
-else addEventListener('load', loadTrack, { once: true });
+function keepFocus(trigger, form) {
+  trigger.addEventListener('pointerdown', event => {
+    if (event.target.closest('button') && form.contains(document.activeElement) && document.activeElement.matches('input')) {
+      event.preventDefault()
+    }
+  })
+}
+
+function install(createSurfaceSession, mountSurface) {
+  const run = $('#hero-run')
+  const info = $('#hero-status')
+  const status = $('#demo-status')
+  const index = $('[data-index]')
+  const mount = (id, output) => {
+    const form = document.createElement('div')
+    const target = document.getElementById(id)
+    form.className = target.className
+    form.id = id
+    const order = stream(createSurfaceSession, id, () => {
+      output.textContent = 'Sample confirmed locally. No order was placed.'
+      return { status: 'succeeded' }
+    })
+    const mounted = mountSurface(form, order.session, id)
+    mounted.element('item').prepend(target.querySelector('.headphones'))
+    const field = form.querySelector('input')
+    field.autocomplete = 'off'
+    field.spellcheck = false
+    target.replaceWith(form)
+    return { ...order, form }
+  }
+  const hero = mount('order', info)
+  keepFocus(run, hero.form)
+  hero.form.addEventListener('focusin', () => {
+    for (const animation of $('#hero-stage').getAnimations()) animation.finish()
+  }, { once: true })
+  run.disabled = false
+  info.textContent = 'Edit the promo code, then start updates.'
+  run.addEventListener('click', async () => {
+    if (run.getAttribute('aria-disabled') === 'true') return
+    run.setAttribute('aria-disabled', 'true')
+    for (const [i, patch] of updates.entries()) {
+      if (i && !reduced.matches) await new Promise(resolve => setTimeout(resolve, 1100))
+      const result = hero.update(patch)
+      if (result.outcome !== 'applied') {
+        info.textContent = `Update stopped: ${result.code}.`
+        break
+      }
+      info.textContent = `Update ${i + 1} of ${updates.length} · Your text did not change`
+      if (!reduced.matches) {
+        hero.form.querySelector('[data-node-id="price"]').animate(
+          [{ translate: '0 -5px' }, { translate: '0 0' }], { duration: 320, easing: 'ease-out' })
+      }
+      if (i === updates.length - 1) hero.complete()
+    }
+    run.removeAttribute('aria-disabled')
+  })
+
+  const demo = mount('preview-form', status)
+  keepFocus(index, demo.form)
+  for (const button of index.querySelectorAll('button')) button.disabled = false
+  $('#demo-copy').disabled = false
+  function change(value) {
+    const { view, form } = demo
+    const previous = view.getNode('price').props.text
+    const hasNote = Boolean(view.getNode('note'))
+    const priceFirst = view.getNextId('item') === 'price'
+    const parentId = view.id
+    const price = previous === '$119.00' ? '$109.00' : '$119.00'
+    const operations = {
+      price: [set('price', price)],
+      field: [hasNote ? { op: 'remove', nodeId: 'note' } : {
+        op: 'insert', parentId, index: 4, node: { id: 'note', type: 'field', label: 'Gift note' },
+      }],
+      bad: [set('price', '$0.00'), { op: 'remove', nodeId: 'missing' }],
+      move: [{ op: 'move', nodeId: 'price', parentId, index: priceFirst ? 3 : 2 }],
+    }
+    const patch = operations[value]
+    const result = demo.update(patch)
+    $('#operation').textContent = '[\n  ' + patch.map(op => JSON.stringify(op)).join(',\n  ') + '\n]'
+    if (result.outcome !== 'applied') {
+      status.textContent = `Rejected: ${result.code} · Revision ${view.info().revision} and total ${view.getNode('price').props.text} unchanged.`
+      return
+    }
+    demo.complete()
+    const messages = {
+      price: `Total changed from ${previous} to ${price}.`,
+      field: hasNote ? 'Gift note removed.' : 'Gift note added.',
+      move: `Total moved ${priceFirst ? 'below' : 'above'} the promo code.`,
+    }
+    status.textContent = `Revision ${result.revision} · ${messages[value]}`
+    if (!reduced.matches) form.querySelector(`[data-node-id="${value === 'field' ? 'note' : 'price'}"]`)
+      ?.animate([{ opacity: 0.5 }, { opacity: 1 }], { duration: 200 })
+  }
+  index.addEventListener('index:change', event => change(event.detail.value))
+  change('price')
+
+  // Independent replay: neither this receipt nor the clipboard reads either mounted form.
+  const sample = stream(createSurfaceSession, 'receipt')
+  const ledger = $('#ledger')
+  for (const patch of updates) {
+    const result = sample.update(patch)
+    if (result.outcome !== 'applied') return
+    const row = document.createElement('li')
+    const revision = document.createElement('span')
+    revision.textContent = `0${result.revision}`
+    row.append(revision, sample.view.getNode('price').props.text)
+    ledger.append(row)
+  }
+  sample.complete()
+  $('.receipt-note').textContent = `Sample checkout · ${sample.view.info().revision} updates`
+  ledger.hidden = false
+  $('#footer-run').dataset.copy = `<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Sample checkout</title>
+<main></main>
+<script type="module">
+const dist = './node_modules/@phil8-li/open-genui-protocol/dist/'
+const { createSurfaceSession } = await import(dist + 'surface.js')
+const { mountSurface } = await import(dist + 'dom.js')
+const checkout = ${JSON.stringify(checkout, null, 2)}
+const updates = ${JSON.stringify(updates, null, 2)}
+${stream}
+const order = stream(createSurfaceSession, 'order', () => ({ status: 'succeeded', message: 'Sample only' }))
+mountSurface(document.querySelector('main'), order.session, 'order')
+for (const patch of updates) {
+  await new Promise(resolve => setTimeout(resolve, 1500))
+  order.update(patch)
+}
+order.complete()
+</script>
+</html>`
+  $('#footer-run').disabled = false
+}
+
+Promise.all([import('./dist/surface.js'), import('./dist/dom.js')])
+  .then(([surface, dom]) => install(surface.createSurfaceSession, dom.mountSurface))
+  .catch(() => {
+    $('#hero-status').textContent = $('#demo-status').textContent = 'The live demo did not load. Reload to try again.'
+  })
