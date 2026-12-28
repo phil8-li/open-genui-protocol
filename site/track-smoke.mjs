@@ -205,6 +205,7 @@ try {
     await page.locator(`a[href="${REPO_URL}/blob/main/CONTRIBUTING.md"]`).first().click();
     await page.locator('footer a[href="./compare/"]').first().click();
     await page.locator('a[href="./setup.md"]').first().click();
+    await page.locator(".verify summary").click();
     // Card 1 has git clone -> copy:clone-commands; Card 2 has npm test -> copy:test-commands
     await page.locator('[data-copy][aria-label="Copy install commands"]').click();
     await page.locator('[data-copy][aria-label="Copy test commands"]').click();
@@ -226,16 +227,16 @@ try {
       box.remove();
     }, REPO_URL);
 
-    // Passive Tab key & non-control click inside #sample must NOT emit demo:interaction
-    await page.locator("#sample .stream").focus();
+    // Passive Tab key & non-control click inside #demo must NOT emit demo:interaction
+    await page.locator("#demo [data-value=price]").focus();
     await page.keyboard.press("Tab");
-    await page.locator("#sample .feedback").click();
+    await page.locator("#demo-status").click();
     const beforeDemo = await page.evaluate(() => window.__gcEvents.filter((e) => e.path === "demo:interaction").length);
     assert.equal(beforeDemo, 0, "Tab and passive text click must not trigger demo:interaction");
 
-    // Interactive button inside #sample triggers demo:interaction strictly once
-    await page.locator("#sample .stream").click();
-    await page.locator("#sample .stream").click();
+    // Interactive button inside #demo triggers demo:interaction strictly once
+    await page.locator("#demo [data-value=price]").click();
+    await page.locator("#demo [data-value=price]").click();
 
     await page.evaluate(() => {
       const h = document.documentElement.scrollHeight;

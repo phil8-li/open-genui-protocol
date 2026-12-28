@@ -28,7 +28,12 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+      - name: Test and verify the published test count
+        shell: bash
+        run: |
+          npm test | tee "$RUNNER_TEMP/tests.log"
+          count=$(node -p 'require("./site/entity.json").nodeTests')
+          grep -Eq "tests $count$" "$RUNNER_TEMP/tests.log"
       - run: node example.mjs
       - run: test -z "$(git status --porcelain -- dist)"
       - run: node site/check.mjs --only static

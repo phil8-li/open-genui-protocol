@@ -1,4 +1,5 @@
 // Offline gate for the exact public manifest. The AEO audit checks factual parity separately.
+import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync } from 'node:fs'
 import { parseArgs } from 'node:util'
 import { publication } from './stage.mjs'
@@ -32,12 +33,13 @@ function page(name, path) {
   check(!/<(?:div|span)\b(?![^>]*\srole=)[^>]*\saria-label=/i.test(html), `${name}: label on generic element`)
   check(!/\b(?:lorem ipsum|TODO:|FIXME:)/i.test(html), `${name}: placeholder copy`)
   if (path !== './') return
-  // The theme of the live surfaces follows the system when no element says otherwise, and the page is light until somebody chooses.
+  // Keep form controls light even on systems that prefer dark mode.
   check(/<html\b[^>]*\sdata-theme="light"/.test(html), `${name}: missing data-theme="light" on <html>`)
   for (const key of ['og:title', 'og:description', 'og:type', 'twitter:card']) check(content(key), `${name}: ${key}`)
   check(content('og:url') === base.href, `${name}: og:url`)
   for (const key of ['og:image', 'twitter:image']) check(content(key) === `${base}og.jpg`, `${name}: ${key}`)
-  for (const font of ['InstrumentSans-latin', 'InterVariable-latin']) {
+  for (const font of ['InstrumentSans-wdth-wght-latin', 'FragmentMono-latin']) {
+    check(files.has(`fonts/${font}.woff2`), `${name}: missing ${font}`)
     check(tags.some(t => attr(t, 'rel') === 'preload' && attr(t, 'as') === 'font' &&
       attr(t, 'href') === `./fonts/${font}.woff2` && /\bcrossorigin\b/.test(t)), `${name}: preload ${font}`)
   }
@@ -95,7 +97,14 @@ for (const [name] of files) {
   }
   if (name.endsWith('.css')) {
     const css = body.replace(/\/\*[\s\S]*?\*\//g, '')
-    for (const m of css.matchAll(/url\(\s*["']?([^"')\s]+)/gi)) link(name, m[1], true)
+    // Exempt only the two known, self-contained paper and stage textures.
+    const grains = new Set([
+      '7139a4389631be1286f209b2e518d7d6432e41ccc32ce074231bd3ff36622a29',
+      '930ba1b42ad7df6971ab3cd48dec17e4c361b8e01353e50c3b4bcb9e9f6dce10',
+    ])
+    const external = css.replace(/--grain-(?:paper|stage): url\("(data:image\/svg\+xml,[^"]+)"\);/g, (match, tile) =>
+      grains.has(createHash('sha256').update(tile).digest('hex')) ? '' : match)
+    for (const m of external.matchAll(/url\(\s*["']?([^"')\s]+)/gi)) link(name, m[1], true)
     const outside = css.replace(/(?::root|\[data-theme=[^\]]+\]|\.dark)\s*\{[^}]*\}/g, '')
     check(!/#[a-f\d]{3,8}\b/i.test(outside), `${name}: hex color outside root or theme tokens`)
     check(!/(?<!:where\():not\(\.genui-stage/.test(css), `${name}: put :not(.genui-stage …) inside :where(), or it beats every single class`)
@@ -124,20 +133,11 @@ for (const key of new Set([...documented.keys(), ...declared.keys()])) {
   check(documented.get(key)?.replaceAll("''", "'") === declared.get(key), `DESIGN.md ≠ :root for ${key}`)
 }
 
-const reserved = new Set(`active asm cast class common enum extern external filter fixed flat fvec2 fvec3 fvec4
-  goto half hvec2 hvec3 hvec4 inline input interface long namespace noinline noperspective output packed
-  partition patch public resource sample short sizeof static subroutine superp template this typedef union
-  unsigned using volatile`.split(/\s+/))
-let shaders = 0
-for (const name of ['family-shader.js', 'shader.js']) {
-  for (const [, body] of text(name).matchAll(/`([\s\S]*?)`/g)) {
-    const code = body.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '')
-    if (!/\bvoid\s+main\s*\(/.test(code)) continue
-    shaders++
-    for (const [word] of code.matchAll(/\b[a-zA-Z_]\w*\b/g)) check(!reserved.has(word), `${name}: reserved GLSL word ${word}`)
-  }
+const home = text('index.html')
+for (const marker of [/\sdata-hero(?=[\s>])/g, /\sdata-paper(?=[\s>])/g, /id="footer-stage"/g]) {
+  check(home.match(marker)?.length === 1, `Expected one ${marker}`)
 }
-check(shaders >= 2, 'Expected vertex and fragment shaders')
+check(![...files.keys()].some(name => /shader\.js$/.test(name)) && !home.includes('data-shader-host'), 'Retired shader found')
 
 function socialImage(jpg) {
   if (jpg.readUInt16BE(0) !== 0xffd8) return false
@@ -153,11 +153,11 @@ function budget(label, names, limit) {
   console.log(`${label}: ${size.toFixed(1)} / ${limit} KiB`)
   check(size <= limit, `${label}: exceeded ${limit} KiB`)
 }
-budget('Core', ['index.html', 'styles.css', 'app.js', 'studio.js', 'intelligent-ui.js', ...(files.has('examples.js') ? ['examples.js'] : []), 'shader.js', 'family-shader.js'], 160)
+budget('Core', ['index.html', 'styles.css', 'app.js', 'family-motion.js', 'headphones.svg'], 160)
 budget('Pages artifact', [...files.keys()], 1280)
 if (errors.length) {
   for (const error of errors) console.error(`FAIL ${error}`)
   process.exitCode = 1
 } else {
-  console.log(`Static checks passed: ${files.size} files, ${declared.size} tokens, ${shaders} shaders`)
+  console.log(`Static checks passed: ${files.size} files, ${declared.size} tokens`)
 }

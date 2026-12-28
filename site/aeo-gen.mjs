@@ -6,11 +6,12 @@ import { parseArgs } from 'node:util'
 const path = name => join(import.meta.dirname, name)
 const read = name => readFileSync(path(name), 'utf8')
 const pkg = JSON.parse(read('../package.json'))
-// Some tests are made in loops, so this counts the declared ones and rounds down.
+// The Pages job verifies the exact count, including tests generated in loops.
 const declared = ['../test.mjs', ...readdirSync(path('../tests')).filter(file => file.endsWith('.test.mjs')).map(file => `../tests/${file}`)]
   .reduce((sum, file) => sum + (read(file).match(/^test\(/gm)?.length ?? 0), 0)
-export const tests = `${Math.floor(declared / 10) * 10}+`
 const e = JSON.parse(read('entity.json'))
+export const tests = e.nodeTests
+if (!Number.isInteger(tests) || tests < declared) throw new Error('Refresh nodeTests from npm test')
 if (e.version !== pkg.version) throw new Error(`Version mismatch: entity.json (${e.version}) !== package.json (${pkg.version})`)
 const { name, version, pinnedCommit, repository: repo, url, comparison: c, faq, author } = e
 const docs = `${repo}/blob/main`
@@ -98,11 +99,11 @@ ${e.description}
 
 ${links}
 
-## ${e.headline}
+## Type while the form changes
 
-[Try the keyed surface and atomic patch studio](${url}#demo). Type a promo code and stream a price change. The renderer updates the total by ID and keeps the code in the same input. Switch between keyed DOM, plain text and time-travel replay. Complete the stream to enable the button, or fail it to keep the button disabled.
+[Try the checkout](${url}#demo). Edit a promo code, change the price, add a gift note or move the total. The demo uses protocol 2 and the DOM renderer. The field keeps its node, focus and selection during updates.
 
-The studio can inject a changed replacement ID, an out-of-range insert, an oversized event or a missing final target. Check that the original revision survives each rejected batch. In the copy-on-write tree, a price change creates a new price node and new ancestors, while unrelated branches keep their references.
+Select Bad update to send a new price and remove a missing node in one batch. The session rejects the entire batch with \`unknown_node\`. Check that the price, revision and draft did not change.
 
 ## Follow the checkout events
 
@@ -119,7 +120,7 @@ For nested interfaces with tables, charts, user values and actions:
 - \`${pkg.name}/dom\`, \`${pkg.name}/theme\`, and \`${pkg.name}/react\`: draw a session with 25 built-in DOM components (plus an optional zero-specificity stylesheet), or with your React components.
 - \`${pkg.name}/inspect\`: record, redact, replay, and describe a stream. Try the [inspector](${url}inspector.html).
 
-For flat surfaces, as in the studio on this site:
+For flat surfaces, as in the standalone replay:
 
 - \`${pkg.name}\`: apply one event with \`apply\`, restore a sequence with \`replay\`, and display the result with \`renderKeyed\` or \`renderText\`.
 - \`${pkg.name}/events\`: validate JSON envelopes without a DOM.
@@ -185,7 +186,7 @@ console.log(snapshots.length, final.status, final.revision, renderText(final))
 EOF
 \`\`\`
 
-The output starts with \`4 completed 2\` and includes a total of $114.50. Completion does not increment the revision. For the browser version, run \`node site/serve.mjs\`, open the printed URL and type in the Promo code field of the Studio headphones checkout during a price update. Confirm the code and focus survive. To try the fixture shown above, open the [standalone replay](${url}replay.html). Stop the server with Ctrl+C.
+The output starts with \`4 completed 2\` and includes a total of $114.50. Completion does not increment the revision. For the browser version, run \`node site/serve.mjs\`, open the printed URL, press Start updates and type in the Promo code field of the Studio headphones checkout. Confirm the code and focus survive. To try the fixture shown above, open the [standalone replay](${url}replay.html). Stop the server with Ctrl+C.
 
 ## 4. Handle failures
 
@@ -266,12 +267,16 @@ ${faq.map(([q, a]) => `### ${q}\n\n${a}`).join('\n\n')}
 [Checkout studio](${url}#demo) · [Renderer source](${docs}/src/index.ts) · [Test cases](${docs}/test.mjs)
 `
 
+// Share the project links and notices with the landing page, one directory up.
+const utility = read('index.html').split('<div class="utility">')[1].split('</footer>')[0]
+  .replaceAll('href="./', 'href="../').replace('href="../index.md"', 'href="./index.md"')
+  .replace('<a href="../compare/">Compare</a>', '<a href="../">Overview</a>')
 const compareHtml = `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
+  <meta name="color-scheme" content="light">
   <title>${h(c.title)}</title>
   <meta name="description" content="${h(c.description)}">
   <meta name="robots" content="index,follow,max-image-preview:large">
@@ -294,27 +299,28 @@ const compareHtml = `<!doctype html>
   <meta name="twitter:image:alt" content="${h(e.imageAlt)}">
   <link rel="icon" href="../favicon.ico" sizes="any">
   <link rel="icon" href="../favicon.svg" type="image/svg+xml">
-  <link rel="preload" href="../fonts/InterVariable-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="../fonts/InstrumentSans-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="../fonts/InstrumentSans-wdth-wght-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="../fonts/FragmentMono-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="../styles.css">
-  <link rel="stylesheet" href="./compare.css">
   ${jsonld(true)}
 </head>
-<body class="comparison">
-  <a class="skip" href="#main">Skip to content</a>
-  <header class="guide-bar">
-    <a href="../"><img src="../favicon.svg" width="25" height="25" alt="">${name}</a>
-    <a href="../setup.md">Setup guide</a>
+<body id="top">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="nav" data-nav data-on="paper">
+    <div class="nav-id"><a class="nav-name" href="../">${name}</a></div>
+    <nav class="nav-links" aria-label="Project navigation">
+      <a data-wide href="../#demo">Demo</a>
+      <a href="../setup.md">Setup guide</a>
+      <a href="${repo}">GitHub</a>
+    </nav>
   </header>
   <main id="main" tabindex="-1">
-    <div class="guide-intro">
-      <h1>${h(c.headline)}</h1>
-      <p>${h(c.description)}</p>
-      <a href="../#demo">Try the checkout</a>
-    </div>
-    <section aria-labelledby="approaches">
+    <article class="wrap doc">
+      <h1 class="poster-title">${h(c.headline)}</h1>
+      <p class="section-lead">${h(c.description)}</p>
+      <a class="link" href="../#demo">Try the checkout</a>
       <h2 id="approaches">Choose a rendering approach</h2>
-      <div class="matrix" role="region" aria-labelledby="approaches" tabindex="0">
+      <div class="table" role="region" aria-labelledby="approaches" tabindex="0">
         <table aria-labelledby="approaches">
           <thead><tr>${c.columns.map(label => `<th scope="col">${h(label)}</th>`).join('')}</tr></thead>
           <tbody>
@@ -322,30 +328,30 @@ ${c.rows.map(([label, ...cells]) => `            <tr><th scope="row">${h(label)}
           </tbody>
         </table>
       </div>
-    </section>
-    <div class="choices">
-      <section><h2>When to use ${name}</h2><p>${h(c.fit)}</p></section>
-      <section><h2>When to choose another approach</h2><p>${h(c.alternative)}</p></section>
-    </div>
-    <section aria-labelledby="questions">
+      <h2>When to use ${name}</h2>
+      <p>${h(c.fit)}</p>
+      <h2>When to choose another approach</h2>
+      <p>${h(c.alternative)}</p>
       <h2 id="questions">Frequently asked questions</h2>
       <dl class="answers">
 ${faq.map(([q, a]) => `        <div><dt>${h(q)}</dt><dd>${h(a)}</dd></div>`).join('\n')}
       </dl>
-    </section>
-    <nav class="guide-links" aria-label="Source and tests">
-      <a href="../#demo">Checkout studio</a>
-      <a href="${docs}/src/index.ts">Renderer source</a>
-      <a href="${docs}/test.mjs">Test cases</a>
-    </nav>
+      <nav class="steps-foot" aria-label="Source and tests">
+        <a class="link" href="../#demo">Checkout studio</a>
+        <a class="link" href="${docs}/src/index.ts">Renderer source</a>
+        <a class="link" href="${docs}/test.mjs">Test cases</a>
+      </nav>
+    </article>
   </main>
-  <footer class="guide-bar">
-    <a href="../">${name}</a>
-    <nav class="guide-links" aria-label="Project">
-      <a href="./index.md">Markdown</a><a href="../setup.md">Setup</a><a href="${repo}">GitHub</a>
-    </nav>
-  </footer>
-  <script type="module">const t=()=>import("../track.js").then(m=>m.initTracking?.()).catch(()=>{});document.readyState==="complete"?t():addEventListener("load",t,{once:true});</script>
+  <footer class="footer stage-section" data-compact>
+    <div class="utility">${utility}</footer>
+  <script type="module">
+    import { initFamily } from '../family-motion.js'
+    initFamily()
+    const track = () => import('../track.js').then(m => m.initTracking()).catch(() => {})
+    if (document.readyState === 'complete') track()
+    else addEventListener('load', track, { once: true })
+  </script>
 </body>
 </html>
 `
