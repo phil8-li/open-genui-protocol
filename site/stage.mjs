@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util'
 
 const root = dirname(import.meta.dirname)
 const landing = [
-  'index.html', 'styles.css', 'app.js', 'family-motion.js', 'headphones.svg', 'track.js', 'favicon.ico', 'favicon.svg',
+  'index.html', 'styles.css', 'app.js', 'family-motion.js', 'track.js', 'favicon.ico', 'favicon.svg',
   'fonts/InstrumentSans-wdth-wght-latin.woff2', 'fonts/FragmentMono-latin.woff2',
   'fonts/OFL-InstrumentSans.txt', 'fonts/OFL-FragmentMono.txt', 'og.jpg',
   'index.md', 'setup.md', 'llms.txt', 'llms-full.txt', 'compare/index.md', 'compare/index.html',
@@ -39,7 +39,7 @@ function stage(destination, files) {
   }
   const allowed = new Set([...landing, ...library, '.nojekyll'])
   const retired = new Set([
-    'entity.json', 'compare/compare.css', 'studio.js', 'intelligent-ui.js', 'examples.js', 'shader.js', 'family-shader.js',
+    'entity.json', 'headphones.svg', 'compare/compare.css', 'studio.js', 'intelligent-ui.js', 'examples.js', 'shader.js', 'family-shader.js',
     'fonts/InstrumentSans-latin.woff2', 'fonts/InterVariable-latin.woff2', 'fonts/LICENSE-OFL.txt', 'fonts/LICENSE-Inter.txt',
   ])
   const directories = new Set([...allowed].map(dirname))

@@ -63,7 +63,8 @@ function install(createSurfaceSession, mountSurface) {
       output.textContent = 'Sample confirmed locally. No order was placed.'
       return { status: 'succeeded' }
     })
-    mountSurface(form, order.session, id)
+    const mounted = mountSurface(form, order.session, id)
+    mounted.element('item').prepend(target.querySelector('.headphones'))
     const field = form.querySelector('input')
     field.autocomplete = 'off'
     field.spellcheck = false

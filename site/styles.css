@@ -436,11 +436,9 @@ code, kbd { font-family: var(--font-mono); font-size: 0.9em; }
   --depth: calc(-21 * var(--unit)); left: calc(-68 * var(--unit)); top: calc(-19 * var(--unit)); width: calc(67 * var(--unit)); height: calc(22 * var(--unit));
   justify-content: start; gap: calc(2.5 * var(--unit));
 }
-[data-node-id="item"]::before {
-  content: ''; display: block; flex: none; width: 2em; aspect-ratio: 1;
-  background: url('./headphones.svg') center / contain no-repeat;
-}
-.plates [data-node-id="item"]::before { width: 3em; transform: rotate(-11deg); }
+.icon-defs { position: absolute; }
+.headphones { flex: none; width: 1.45em; height: 1.45em; }
+.plates .headphones { width: 2.2em; height: 2.2em; }
 .plates [data-node-id="price"] {
   --depth: calc(-15 * var(--unit)); left: calc(2 * var(--unit)); top: calc(-28 * var(--unit)); width: calc(57 * var(--unit)); height: calc(22 * var(--unit));
   color: var(--light); font-weight: 500;

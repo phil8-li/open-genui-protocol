@@ -128,6 +128,12 @@
   <script type="module" src="./app.js"></script>
 </head>
 <body id="top">
+<svg width="0" height="0" aria-hidden="true" class="icon-defs">
+  <symbol id="headphones" viewBox="0 0 32 32">
+    <path d="M4 22v-6a12 12 0 0 1 24 0v6"/>
+    <path d="M8 17h1a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H8a4 4 0 0 1-4-4v-3a4 4 0 0 1 4-4ZM24 17h-1a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h1a4 4 0 0 0 4-4v-3a4 4 0 0 0-4-4Z"/>
+  </symbol>
+</svg>
 <a class="skip-link" href="#main">Skip to content</a>
 
 <header class="nav" data-nav data-on="stage">
@@ -153,7 +159,7 @@
       <div class="hero-stage" id="hero-stage" data-stage-tilt>
         <div class="plates" id="order">
           <p data-node-id="title">Checkout</p>
-          <p data-node-id="item">Studio headphones</p>
+          <p data-node-id="item"><svg class="headphones" aria-hidden="true" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2"><use href="#headphones"/></svg>Studio headphones</p>
           <p data-node-id="price">$129.00</p>
           <div data-node-id="promo"><label for="sample-code">Promo code</label><input id="sample-code" value="SUMMER" readonly></div>
           <div data-node-id="confirm"><button type="button" disabled>Confirm order</button></div>
@@ -186,7 +192,7 @@
           <div class="demo-preview stage-frame" id="demo-preview">
             <div class="checkout" id="preview-form">
               <p data-node-id="title">Checkout</p>
-              <p data-node-id="item">Studio headphones</p>
+              <p data-node-id="item"><svg class="headphones" aria-hidden="true" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2"><use href="#headphones"/></svg>Studio headphones</p>
               <p data-node-id="price">$119.00</p>
               <div data-node-id="promo"><label for="demo-code">Promo code</label><input id="demo-code" value="SUMMER" readonly></div>
               <div data-node-id="confirm"><button type="button" disabled>Confirm order</button></div>
@@ -320,7 +326,7 @@ node site/serve.mjs</code><button class="copy" data-copy="npm run typecheck&#10;
     <figure class="receipt" role="img" aria-label="Sample checkout with the original SUMMER code">
       <div class="checkout" aria-hidden="true">
         <p data-node-id="title">Checkout</p>
-        <p data-node-id="item">Studio headphones</p>
+        <p data-node-id="item"><svg class="headphones" aria-hidden="true" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2"><use href="#headphones"/></svg>Studio headphones</p>
         <p data-node-id="price">$109.00</p>
         <div data-node-id="promo">Promo code<strong>SUMMER</strong></div>
         <div data-node-id="confirm">Confirm order</div>

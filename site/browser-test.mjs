@@ -83,6 +83,7 @@ async function hero(page, timed) {
     if (timed && i) await page.clock.runFor(1100)
     assert.equal(await form.locator('[data-node-id="price"]').textContent(), amounts[i])
     assert.equal(await action.isEnabled(), i === 4)
+    assert.equal(await form.locator('[data-node-id="item"] svg[aria-hidden="true"]').count(), 1)
     await verify()
     assert.deepEqual(await field.boundingBox(), before)
   }
