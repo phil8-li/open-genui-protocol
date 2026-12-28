@@ -213,6 +213,8 @@ code, kbd { font-family: var(--font-mono); font-size: 0.9em; }
 .hero-scene[data-title="bottom"] .hero-act { margin-top: 18px; }
 @media (prefers-reduced-motion: no-preference) {
   html { scroll-behavior: smooth; }
+  /* Keyboard focus jumps, so smooth scrolling never leaves the focused control off screen. */
+  html:has(:focus-visible) { scroll-behavior: auto; }
   .motion-ready .hero { position: sticky; top: var(--hero-top, 0px); }
 }
 
@@ -323,6 +325,7 @@ code, kbd { font-family: var(--font-mono); font-size: 0.9em; }
 .doc h3 { font-size: 1.25rem; font-weight: 400; line-height: 1.3; }
 .doc p, .doc li { max-width: 46rem; color: var(--ink-2); }
 .doc li + li { margin-top: 8px; }
+.doc :is(p, li) { overflow-wrap: anywhere; }
 .table { overflow-x: auto; }
 .table table { width: 100%; min-width: 640px; border-collapse: collapse; line-height: 1.5; }
 .table :is(th, td) { padding: 14px 20px 14px 0; border-bottom: 1px solid var(--rule-strong); text-align: start; vertical-align: top; }
@@ -375,6 +378,10 @@ code, kbd { font-family: var(--font-mono); font-size: 0.9em; }
   .footer-close { gap: 18px; padding-block: 20px 28px; }
   .utility ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* Fragment Mono joins two hyphens into one dash, which breaks flags and token names.
+   This stays below every rule that uses the font shorthand, because the shorthand resets it. */
+:is(code, kbd, pre, .code pre, .meta, .hero-status, .code-bar) { font-variant-ligatures: none; }
 
 /* ---------- Preferences ---------- */
 @media (prefers-reduced-motion: reduce) {
@@ -557,6 +564,7 @@ code, kbd { font-family: var(--font-mono); font-size: 0.9em; }
   margin-left: 4em; padding-left: 1.5em; border-left: 1px solid var(--stage-rule-strong);
   white-space: pre; color: var(--on-stage-2); font: 400 min(1.25cqw, 3.7cqh) / 2.2 var(--font-mono);
 }
+#ledger, .demo-preview pre { font-variant-ligatures: none; }
 #ledger span { margin-right: 1em; }
 #ledger li::before { content: '\2713'; margin-right: .75em; color: var(--light); }
 @media (max-width: 860px) {
