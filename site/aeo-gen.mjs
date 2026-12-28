@@ -316,7 +316,7 @@ const compareHtml = `<!doctype html>
   </header>
   <main id="main" tabindex="-1">
     <article class="wrap doc">
-      <h1 class="poster-title">${h(c.headline)}</h1>
+      <h1 class="section-title">${h(c.headline)}</h1>
       <p class="section-lead">${h(c.description)}</p>
       <a class="link" href="../#demo">Try the checkout</a>
       <h2 id="approaches">Choose a rendering approach</h2>

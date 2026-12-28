@@ -150,6 +150,7 @@ function install(createSurfaceSession, mountSurface) {
     ledger.append(row)
   }
   sample.complete()
+  $('.receipt-note').textContent = `Sample checkout · ${sample.view.info().revision} updates`
   ledger.hidden = false
   $('#footer-run').dataset.copy = `<!doctype html>
 <html lang="en">
