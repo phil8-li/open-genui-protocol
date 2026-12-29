@@ -9,11 +9,11 @@ const budgets = {
   index: 34_548,
   events: 4_022,
   tree: 15_053,
-  surface: 42_702,
-  compile: 37_822,
+  surface: 44_678,
+  compile: 44_509,
   dom: 32_136,
   theme: 6_767,
-  react: 2_350,
+  react: 16_252,
   inspect: 6_555,
 }
 const source = (file) => readFileSync(new URL(`../dist/${file}`, import.meta.url), "utf8")

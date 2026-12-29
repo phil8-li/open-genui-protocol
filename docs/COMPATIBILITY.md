@@ -6,11 +6,13 @@ What was tested, with which version, and what was not. "Not tested" means that n
 
 | Where | State | What ran |
 | --- | --- | --- |
+| Node.js 26.8.2 on macOS (0.5.0) | Tested | Build, typecheck, full test suite (including 100,000 validation faults, `compilePlainTable`, `ComparableTableCard`, `VirtualizedTable`), packed consumer with 0.1.0–0.5.0 fixtures + README first-step check, and `examples/end-to-end-card/` |
 | Node.js 22.23.5, 24.2.0 and 26.8.2 on macOS (0.4.0) | Tested | In a new clone for each version: clean install, build, type check, the full test suite, and the packed archive in empty folders with and without React |
 | Node.js 22 and 24 on Linux (0.3.0) | Tested | Build, type check, full test suite, packed archive with and without React, `examples/palette-scopes.mjs`, and site checks. Node.js 26 was not tested locally for 0.3.0 (covered in CI). |
 | Node.js 22.24.0, 24.24.0, 26.8.2 on macOS (0.2.0) | Tested | Clean install, build, type check, the full test suite, the packed archive in empty folders with and without React, and the 74 tests of 0.1.0 with the new files |
 | Node.js 22, 24, 26 on Linux | Tested in CI | The jobs of [test.yml](../.github/workflows/test.yml), also with the Chrome of the runner. |
 | Node.js below 22 | Not supported | `engines` asks for 22 |
+| Chrome 160, headless (0.5.0) | Tested | All `npm run test:integration` scripts plus `ComparableTableCard` (390px/1280px, light/dark/`forced-colors: active`, keyboard sort, disconnect/replay), `VirtualizedTable` (100,000 × 10 cells, Chromium `Accessibility.getFullAXTree`, keyboard navigation, 0 focus loss, <= 16 ms p95), and `examples/end-to-end-card/` (`ProposalBlock` + `DocumentLink`). Screen readers themselves remain not tested (AXTree verifies ARIA semantics only). |
 | Chrome 160, headless (0.4.0) | Tested | The scripts of `npm run test:integration`: 93 combinations of a control and an event with and without `Element.moveBefore`, CDP IME composition, 5,000 random events, the 12 new components with `./theme`, the sandbox, and the project site at 1440 and 390 pixels with a light and a dark system |
 | Chromium 153 and Chrome 159, headless shell and full browser | Tested | 93 combinations of a control and an event, with and without `Element.moveBefore`; CDP IME composition; scope switching, focus recovery, and React remounting (Chrome 159 for 0.3.0); 5,000 random events against a fresh mount; keyboard order; 1,000 mounts |
 | WebKit of macOS 27.2 | Partly tested | Ten checks of `renderKeyed` during development, before the last fixes. Not `./dom`. |
@@ -38,7 +40,7 @@ The files are ES2022 modules without a build step for the browser. They use `Obj
 
 ## Versions of the protocol
 
-| Producer sends | 0.1.0, any entry | 0.2.x–0.4.0, main entry | 0.2.x–0.4.0, `./surface` |
+| Producer sends | 0.1.0, any entry | 0.2.x–0.5.0, main entry | 0.2.x–0.5.0, `./surface` |
 | --- | --- | --- | --- |
 | Protocol 1 events | Reads them | Reads them | Reads them |
 | Protocol 1 events with `epoch` | Refuses them | Reads them | Reads them |

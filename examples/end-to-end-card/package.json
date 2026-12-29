@@ -1,0 +1,29 @@
+{
+  "name": "end-to-end-card",
+  "private": true,
+  "type": "module",
+  "description": "End-to-end Protocol 2 demo: plain Markdown/JSON to ComparableTableCard with disconnect/replay, fallbacks, and idempotent ProposalBlock actions.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node build.mjs && node server.mjs",
+    "demo": "node run.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node run.mjs && node build.mjs && node tests/browser.mjs"
+  },
+  "dependencies": {
+    "@phil8-li/open-design-system": "https://codeload.github.com/phil8-li/open-design-system/tar.gz/ee0f5a3c200e58b5cac83a52eda23e0fb1140946",
+    "react": "19.2.4",
+    "react-dom": "19.2.4"
+  },
+  "devDependencies": {
+    "@types/react": "19.2.17",
+    "@types/react-dom": "19.2.3",
+    "esbuild": "0.28.1",
+    "playwright-core": "1.63.0",
+    "typescript": "5.9.3"
+  }
+}

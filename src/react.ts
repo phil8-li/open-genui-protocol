@@ -343,3 +343,7 @@ export function Surface(props: {
       info.error ? `${info.error.code}: ${info.error.message}` : "Surface failed."),
   )
 }
+
+export { ComparableTableCard, type ComparableTableCardProps } from "./react-comparable-table.ts"
+export { VirtualizedTable, type VirtualizedTableProps } from "./react-virtual-table.ts"
+export { createTableWindow, type TableWindow, type TableWindowColumn, type TableWindowOptions } from "./table-window.ts"

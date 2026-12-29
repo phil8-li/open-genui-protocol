@@ -47,7 +47,7 @@ ${code}
 })(exports, () => { throw new Error("unexpected require"); }, module, process);
 const R = module.exports;
 export default R;
-export const { Fragment, StrictMode, createElement, memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } = R;
+export const { Fragment, StrictMode, createElement, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } = R;
 `
   }
   if (name === "react-dom-client.js") {

@@ -36,7 +36,7 @@ function readLimits(partial) {
     return Object.freeze(limits);
 }
 export function createSurfaceSession(options = {}) {
-    const { onAction, onSnapshotNeeded, onTrace, clock = systemClock, gapTimeoutMs = 1000, actionTimeoutMs = 60_000, resend = "never", scope: defaultScope } = options;
+    const { onAction, onSnapshotNeeded, onTrace, clock = systemClock, gapTimeoutMs = 1000, actionTimeoutMs = 60_000, resend = "never", scope: defaultScope, validateSurface } = options;
     const catalog = options.catalog ?? coreCatalog, components = readCatalog(catalog), limits = readLimits(options.limits);
     for (const [name, ms] of [["gapTimeoutMs", gapTimeoutMs], ["actionTimeoutMs", actionTimeoutMs]]) {
         if (typeof ms !== "number" || !(ms >= 0))
@@ -75,6 +75,8 @@ export function createSurfaceSession(options = {}) {
     let listeners = NONE;
     let disposed = false, open = 0, heldBytes = 0, ids, salt;
     let incoming;
+    let undo;
+    let valuesBefore;
     const jobs = [];
     let running = false;
     function later(job) {
@@ -224,8 +226,10 @@ export function createSurfaceSession(options = {}) {
     function build(s, entry) {
         const look = shown(s, entry), { definition } = look.component, offered = (definition.owns !== undefined || !!definition.emits) && offers(s, look);
         const input = offered ? inputOf(s, entry, look) : undefined, action = offered ? actionOf(s, entry, look) : undefined;
-        if (input?.value && Object.hasOwn(PICKED, look.type))
+        if (input?.value && Object.hasOwn(PICKED, look.type) && !s.pickers.has(entry)) {
+            undo?.push(() => s.pickers.delete(entry));
             s.pickers.add(entry);
+        }
         const node = { id: entry.id, type: look.type, props: look.flat ? Object.freeze(look.props) : freezeProps(look.props) };
         if (look.degraded)
             node.degraded = look.degraded;
@@ -235,19 +239,27 @@ export function createSurfaceSession(options = {}) {
             node.action = action;
         return Object.freeze(node);
     }
-    const viewOf = (s, entry) => entry.view ??= entry.shown === undefined ? build(s, entry) : s.tree.viewOf(entry);
+    const viewOf = (s, entry) => {
+        if (entry.view)
+            return entry.view;
+        s.tree.keep(entry);
+        return entry.view = entry.shown === undefined ? build(s, entry) : s.tree.viewOf(entry);
+    };
     function review(s, entries, updated, unseen) {
         for (const entry of entries) {
             if (entry.view) {
                 const next = build(s, entry);
                 if (equal(entry.view, next))
                     continue;
+                s.tree.keep(entry);
                 entry.view = next;
             }
             else if (!unseen)
                 continue;
-            else if (strict)
+            else if (strict) {
+                s.tree.keep(entry);
                 entry.view = build(s, entry);
+            }
             updated.push(entry.id);
         }
     }
@@ -263,6 +275,7 @@ export function createSurfaceSession(options = {}) {
             const state = blocked(s, view.props, action.name) ?? "ready";
             if (state === action.state)
                 continue;
+            s.tree.keep(entry);
             entry.view = Object.freeze({ ...view, action: Object.freeze({ name: action.name, state }) });
             updated.push(entry.id);
         }
@@ -273,18 +286,28 @@ export function createSurfaceSession(options = {}) {
             viewOf(s, entry);
         return entries;
     }
-    function release(s, owned) { s.inputs.delete(inputKey(owned.owns, owned.nodeId)); }
+    function release(s, owned) {
+        if (undo)
+            valuesBefore ??= new Map(s.inputs);
+        s.inputs.delete(inputKey(owned.owns, owned.nodeId));
+    }
     function syncInput(s, entry) {
         const component = components.get(entry.type), owned = userValue(s, entry.id, component);
         if (!component || !owned)
             return;
         const { props } = resolve(entry.props, s.tree, component.rules), server = ownedValue(component, props);
+        if (undo) {
+            const was = { ...owned };
+            undo.push(() => Object.assign(owned, was));
+        }
         if (!owned.secret && props.kind === "password") {
             owned.secret = true;
             const key = inputKey(owned.owns, owned.nodeId);
             for (const item of ledger.all()) {
-                if (item.record.surfaceId === s.id && (item.restored || item.sent?.has(key)))
+                if (item.record.surfaceId === s.id && (item.restored || item.sent?.has(key)) && !item.secret) {
+                    undo?.push(() => { item.secret = false; });
                     item.secret = true;
+                }
             }
         }
         owned.number = isNumeric(component, props);
@@ -331,8 +354,13 @@ export function createSurfaceSession(options = {}) {
         const updated = [];
         const moved = strict && (whole || commit.placed.length > 0 || commit.removed.length > 0 || commit.updated.some((entry) => screenChanged(s, entry)));
         if (ledger.answers.size)
-            for (const nodeId of commit.removed)
-                ledger.show(placeOf(s.id, s.epoch, nodeId));
+            for (const nodeId of commit.removed) {
+                const place = placeOf(s.id, s.epoch, nodeId), answer = ledger.answers.get(place);
+                if (!answer)
+                    continue;
+                undo?.push(() => ledger.show(place, answer));
+                ledger.show(place);
+            }
         if (s.inputs.size) {
             for (const entry of commit.updated)
                 if (!s.tree.isSettled(entry))
@@ -359,8 +387,10 @@ export function createSurfaceSession(options = {}) {
         }
         const pick = (picker) => {
             const input = picker.view?.input;
-            if (s.tree.get(picker.id) !== picker || !input?.value)
+            if (s.tree.get(picker.id) !== picker || !input?.value) {
+                undo?.push(() => s.pickers.add(picker));
                 s.pickers.delete(picker);
+            }
             else if (hasChoice(s, picker, String(input.value), viewOf) === (input.problem === "not_an_option"))
                 review(s, [picker], updated, false);
         };
@@ -457,10 +487,7 @@ export function createSurfaceSession(options = {}) {
         }
         writeLocal(s, values, "local", entry.id);
     }
-    function getState(id) {
-        const s = slots.get(id)?.surface;
-        if (!s)
-            return undefined;
+    function stateOf(s) {
         if (!s.state || s.stateVersion !== s.tree.stateVersion) {
             const state = {};
             for (const [name, cell] of s.tree.allCells())
@@ -473,6 +500,8 @@ export function createSurfaceSession(options = {}) {
         return s.state;
     }
     function setState(id, values, as = "host") {
+        if (undo)
+            return false;
         const s = slots.get(id)?.surface, writes = new Map();
         if (!s || disposed || !isRecord(values))
             return false;
@@ -491,6 +520,8 @@ export function createSurfaceSession(options = {}) {
         return writeLocal(s, writes, as);
     }
     function setInput(s, nodeId, value) {
+        if (undo)
+            return false;
         const entry = s.closed ? undefined : s.tree.get(nodeId), look = entry && shown(s, entry);
         if (!entry || !look || !offers(s, look) || look.component.definition.owns === undefined || !holds(look.component, value))
             return false;
@@ -536,6 +567,8 @@ export function createSurfaceSession(options = {}) {
         return entry && owned && { entry, owned };
     }
     function clearInput(s, nodeId, outcome) {
+        if (undo)
+            return false;
         const entry = s.closed ? undefined : s.tree.get(nodeId), look = entry && shown(s, entry), local = look && offers(s, look) ? keyed(s, entry, look) : undefined;
         if (local)
             return local.cell.touched && writeLocal(s, new Map([[local.name, null]]), outcome, nodeId);
@@ -550,7 +583,10 @@ export function createSurfaceSession(options = {}) {
         trace({ kind: "action", outcome: "refused", surfaceId: s?.id ?? null, code, ids: s?.tree.get(nodeId) || ledger.get(nodeId) ? [nodeId] : NONE });
         return Object.freeze({ ok: false, code, message, ...(problems?.length ? { problems: Object.freeze(problems) } : {}) });
     };
+    const BUSY = Object.freeze({ ok: false, code: "waiting", message: "An event is being checked. Act after validateSurface returned." });
     function act(s, nodeId) {
+        if (undo)
+            return BUSY;
         if (disposed || s.closed)
             return refuse(undefined, nodeId, "disposed", "The surface is closed. Open it again with a new surface.started.");
         const entry = s.tree.get(nodeId);
@@ -695,6 +731,8 @@ export function createSurfaceSession(options = {}) {
         deliver(changed(s, "action", updated, false));
     });
     function retryAction(id) {
+        if (undo)
+            return BUSY;
         const item = ledger.get(id), record = item?.record, s = record && slots.get(record.surfaceId)?.surface;
         if (disposed)
             return refuse(s, id, "disposed", "The session is disposed. Create a new one.");
@@ -849,6 +887,65 @@ export function createSurfaceSession(options = {}) {
             }
         }
     }
+    let cause;
+    function candidateOf(s) {
+        const { id, scope, tree, view: { getNode, getChildIds, getParentId, getNextId, getData, snapshot, inputs } } = s;
+        return Object.freeze({ id, ...(scope === undefined ? {} : { scope }), getNode, getChildIds, getParentId, getNextId, getData, snapshot, inputs, getState: () => stateOf(s),
+            get cause() { return cause; }, get epoch() { return s.epoch; }, get revision() { return s.revision; }, get status() { return s.status; }, get error() { return s.error; }, get missing() { return s.missing; }, get size() { return tree.size; } });
+    }
+    function check(s) {
+        if (!validateSurface)
+            return;
+        let ok = false, more = "";
+        try {
+            const verdict = validateSurface(s.candidate ??= candidateOf(s));
+            ok = verdict === true || (isRecord(verdict) && verdict.ok === true);
+            if (!ok && isRecord(verdict)) {
+                const { code, message } = verdict;
+                more = `${isTag(code) ? ` (${code})` : ""}${typeof message === "string" && message ? `: ${cut(message)}` : ""}`;
+            }
+        }
+        catch {
+            more = ": validateSurface failed";
+        }
+        if (!ok)
+            fail("validation_failed", `The host refused revision ${s.revision}${more}`);
+    }
+    function attempt(s, by, watching, work, trial = false) {
+        const { epoch, revision, status, error, requires, missing, fallback, retired, info, wire, state, stateVersion } = s;
+        let failure;
+        try {
+            const watched = watching ? watch(s) : NONE;
+            undo = [];
+            s.info = undefined;
+            work(watched);
+            cause = by;
+            check(s);
+            if (!trial) {
+                s.tree.seal();
+                return undefined;
+            }
+        }
+        catch (error) {
+            failure = error instanceof Fault ? error : new Fault("validation_failed", "The event could not be applied");
+        }
+        finally {
+            const steps = undo ?? NONE, values = valuesBefore;
+            undo = valuesBefore = undefined;
+            if (failure || trial) {
+                s.tree.revert();
+                for (let i = steps.length - 1; i >= 0; i--)
+                    steps[i]();
+                if (values) {
+                    s.inputs.clear();
+                    for (const [key, owned] of values)
+                        s.inputs.set(key, owned);
+                }
+                Object.assign(s, { epoch, revision, status, error, requires, missing, fallback, retired, info, wire, state, stateVersion });
+            }
+        }
+        return failure;
+    }
     function advance(read, event) {
         const { data } = event, epoch = data.epoch ?? null, base = revisionOf(event), slot = slots.get(data.surfaceId), s = slot?.surface;
         if (!slot || !s) {
@@ -875,33 +972,34 @@ export function createSurfaceSession(options = {}) {
             const status = event.type === "surface.completed" ? "completed" : "failed", updated = [];
             if (s.status === status)
                 return stale("stale_revision", "The surface is already completed.");
-            const watched = watch(s);
-            s.status = status;
-            s.error = event.type === "surface.failed" ? deepFreeze(event.data.error) : undefined;
-            restate(s, watched, updated);
+            const failure = attempt(s, event.type, true, (watched) => {
+                s.tree.hold();
+                s.status = status;
+                s.error = event.type === "surface.failed" ? deepFreeze(event.data.error) : undefined;
+                restate(s, watched, updated);
+            });
+            if (failure)
+                return at(failure.code, `${failure.message}. ${again(s)}`);
             return { outcome: "applied", change: changed(s, "status", updated, true, undefined, event.meta) };
         }
-        const watched = s.status === "completed" ? watch(s) : undefined;
-        let commit;
-        try {
+        let commit, updated, invalid;
+        const failure = attempt(s, event.type, s.status === "completed", (watched) => {
             if (read.must)
                 fail("unsupported_op", unsupportedOp(read.must));
             commit = s.tree.apply(event.data.patch, read.longest);
-        }
-        catch (error) {
-            if (!(error instanceof Fault))
-                throw error;
-            return at(error.code, `${error.message}. ${again(s)}`);
-        }
-        s.revision = event.data.nextRevision;
-        s.status = "streaming";
+            s.revision = event.data.nextRevision;
+            s.status = "streaming";
+            updated = absorb(s, commit, event.data.patch);
+            restate(s, watched, updated);
+            if (onTrace)
+                invalid = invalidNodes(s, commit);
+        });
+        if (failure)
+            return at(failure.code, `${failure.message}. ${again(s)}`);
         slot.broken = false;
         if (!slot.held.size)
             slot.waiting = "no";
-        const updated = absorb(s, commit, event.data.patch);
-        if (watched)
-            restate(s, watched, updated);
-        return { outcome: "applied", change: changed(s, "event", updated, true, commit, event.meta), invalid: onTrace && invalidNodes(s, commit) };
+        return { outcome: "applied", change: changed(s, "event", updated, true, commit, event.meta), invalid };
     }
     function start(read, event) {
         const { surfaceId: id, revision, root } = event.data, epoch = event.data.epoch ?? null;
@@ -925,26 +1023,29 @@ export function createSurfaceSession(options = {}) {
                 return stale("stale_revision", `The surface is already at revision ${s.revision}.`);
         }
         slot ??= createSlot(id);
-        const next = s ?? createSurface(slot), watched = s && watch(s), wasMissing = next.missing.length > 0;
-        let commit;
-        try {
+        const next = s ?? createSurface(slot), wasMissing = next.missing.length > 0;
+        let commit, updated, invalid;
+        const failure = attempt(next, event.type, !!s, (watched) => {
             commit = next.tree.reset(root, read.longest);
-        }
-        catch (error) {
-            if (!(error instanceof Fault))
-                throw error;
-            return at(error.code, `${error.message}. ${s ? again(s) : "Send a corrected surface.started."}`);
-        }
-        if (s && s.epoch !== epoch && s.epoch !== null)
-            s.retired = [...s.retired, s.epoch].slice(-MAX_RETIRED);
-        if (!s)
-            next.retired = [...closed.get(id) ?? []];
+            if (s && s.epoch !== epoch && s.epoch !== null)
+                s.retired = [...s.retired, s.epoch].slice(-MAX_RETIRED);
+            if (!s)
+                next.retired = [...closed.get(id) ?? []];
+            next.epoch = epoch;
+            next.revision = revision;
+            next.status = "streaming";
+            next.error = undefined;
+            readRoot(next, root);
+            updated = absorb(next, commit, NONE, true);
+            restate(next, watched, updated);
+            if (s && wasMissing !== next.missing.length > 0)
+                review(next, next.tree.entries(), updated, false);
+            if (onTrace)
+                invalid = invalidNodes(next, commit);
+        });
+        if (failure)
+            return at(failure.code, `${failure.message}. ${s ? again(s) : "Send a corrected surface.started."}`);
         const over = slot.waiting === "snapshot" ? slot.asked.request.epoch : epoch;
-        next.epoch = epoch;
-        next.revision = revision;
-        next.status = "streaming";
-        next.error = undefined;
-        readRoot(next, root);
         dropOld(slot, next, over);
         slot.broken = false;
         slot.place = undefined;
@@ -952,14 +1053,9 @@ export function createSurfaceSession(options = {}) {
         slot.cancelTimer = undefined;
         if (!slot.held.size)
             slot.waiting = "no";
-        const updated = absorb(next, commit, NONE, true);
-        if (watched)
-            restate(next, watched, updated);
-        if (s && wasMissing !== next.missing.length > 0)
-            review(next, next.tree.entries(), updated, false);
         if (!s)
             install(slot, next);
-        return { outcome: "applied", change: changed(next, s ? "snapshot" : "opened", updated, true, commit, event.meta), invalid: onTrace && invalidNodes(next, commit) };
+        return { outcome: "applied", change: changed(next, s ? "snapshot" : "opened", updated, true, commit, event.meta), invalid };
     }
     function readRoot(s, { requires, fallback }) {
         s.requires = deepFreeze(requires);
@@ -997,6 +1093,8 @@ export function createSurfaceSession(options = {}) {
     function receive(raw) {
         if (disposed)
             return { outcome: "rejected", surfaceId: null, revision: null, code: "disposed", message: "The session is disposed. Create a new one." };
+        if (undo)
+            return { outcome: "rejected", surfaceId: null, revision: null, code: "validation_failed", message: "Another event is being checked. Send this one again after validateSurface returned." };
         const read = raw instanceof OwnedEvent ? { ok: true, event: raw.event, bytes: -1, skipped: [], longest: raw.longest, must: undefined } : readEvent(raw, wireLimits);
         if (!read.ok)
             return unreadable(read);
@@ -1033,6 +1131,8 @@ export function createSurfaceSession(options = {}) {
         return Object.freeze({ outcome, surfaceId, revision: slots.get(surfaceId)?.surface?.revision ?? null, code, message });
     }
     function setScope(id, scope) {
+        if (undo)
+            return false;
         checkScope(scope);
         if (!isNodeId(id))
             throw new RangeError("setScope needs the id of a surface");
@@ -1047,7 +1147,7 @@ export function createSurfaceSession(options = {}) {
         const { id } = slot, tree = new LiveTree(id, limits, rules), scope = scopeOf(id);
         const s = {
             id, scope, tree, slot, inputs: new Map(), pickers: new Set(), epoch: null, revision: 0, status: "streaming", error: undefined, requires: undefined, missing: NONE, fallback: undefined,
-            retired: [], info: undefined, wire: undefined, state: undefined, stateVersion: -1, closed: false,
+            retired: [], info: undefined, wire: undefined, state: undefined, stateVersion: -1, candidate: undefined, closed: false,
             view: Object.freeze({
                 id,
                 get size() { return tree.size; },
@@ -1081,6 +1181,8 @@ export function createSurfaceSession(options = {}) {
                 setInput: (nodeId, value) => setInput(s, nodeId, value),
                 clearInput: (nodeId) => clearInput(s, nodeId, "cleared"),
                 resolveConflict(nodeId, keep) {
+                    if (undo)
+                        return false;
                     const found = ownedOf(s, nodeId);
                     if (!found?.owned.conflict)
                         return false;
@@ -1110,6 +1212,8 @@ export function createSurfaceSession(options = {}) {
         return s.wire = Object.freeze({ children, ...(data === undefined ? {} : { data }), ...(state ? { state } : {}), ...(s.requires ? { requires: s.requires } : {}), ...(s.fallback === undefined ? {} : { fallback: s.fallback }) });
     }
     function close(id) {
+        if (undo)
+            return false;
         const slot = slots.get(id), s = slot?.surface;
         if (slot) {
             slots.delete(id);
@@ -1137,7 +1241,10 @@ export function createSurfaceSession(options = {}) {
         });
         return true;
     }
+    const mustRest = () => { if (undo)
+        throw new Error("An event is being checked. Call this after validateSurface returned."); };
     function checkpoint({ inputs = true } = {}) {
+        mustRest();
         const surfaces = [];
         for (const { surface: s } of slots.values())
             if (s) {
@@ -1162,6 +1269,8 @@ export function createSurfaceSession(options = {}) {
         return Object.keys(state).length ? { state } : {};
     }
     function restore(raw) {
+        if (undo)
+            return Object.freeze({ ok: false, code: "invalid_checkpoint", message: "An event is being checked. Restore after validateSurface returned." });
         const refused = (code, message) => {
             trace({ kind: "restore", outcome: "rejected", surfaceId: null, code });
             return Object.freeze({ ok: false, code, message });
@@ -1200,6 +1309,12 @@ export function createSurfaceSession(options = {}) {
         const unsettled = [...ledger.all(), ...actions].filter(({ record }) => !isSettled(record)).length;
         if (unsettled > limits.maxActions)
             return refused("invalid_checkpoint", `The checkpoint has more than ${limits.maxActions} actions without a result.`);
+        if (validateSurface)
+            for (const s of made) {
+                const failure = attempt(s, "restore", false, () => s.tree.hold(), true);
+                if (failure)
+                    return refused("invalid_checkpoint", `The checkpoint cannot be used: ${failure.message}.`);
+            }
         together(() => {
             const touched = [];
             for (const { last, ...item } of actions)
@@ -1250,6 +1365,7 @@ export function createSurfaceSession(options = {}) {
         const { data } = read.event;
         const s = createSurface(slots.get(id) ?? createSlot(id));
         s.tree.reset(data.root, read.longest);
+        s.tree.seal();
         readRoot(s, data.root);
         if (saved.state !== undefined) {
             if (!isRecord(saved.state) || !Object.keys(saved.state).every(isStateName) ||
@@ -1309,7 +1425,7 @@ export function createSurfaceSession(options = {}) {
         },
         actions: (surfaceId) => Object.freeze(Array.from(ledger.all(), ({ record }) => record).filter((record) => surfaceId === undefined || record.surfaceId === surfaceId)),
         settleAction(id, outcome) {
-            const item = ledger.get(id);
+            const item = undo ? undefined : ledger.get(id);
             return !!item && settle(item, outcome);
         },
         retryAction,
@@ -1318,9 +1434,13 @@ export function createSurfaceSession(options = {}) {
         setScope,
         hello: () => Object.freeze({ protocol: Object.freeze({ min: 1, max: 2 }), catalog: `${catalog.id}@${catalog.version}`, components: Object.freeze([...components.names]), limits }),
         close,
-        getState,
+        getState(id) {
+            const s = slots.get(id)?.surface;
+            return s && stateOf(s);
+        },
         setState,
         dispose() {
+            mustRest();
             disposed = true;
             listeners = NONE;
             jobs.length = 0;

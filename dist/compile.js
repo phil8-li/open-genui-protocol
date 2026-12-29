@@ -1,7 +1,9 @@
 import { isNodeId } from "./events.js";
 import { closingBrace, evaluateNode, EXPR_LIMITS, isForbidden, nodeOf, parseCalls, parseData, parseExpr, parseTemplate } from "./expr.js";
 import { equal, isRecord, isStateName, OwnedEvent } from "./protocol.js";
+import { cellsOf, decode, ENTITIES, plainText, readRule, titled } from "./table-text.js";
 export { evaluateExpr, EXPR_LIMITS, parseExpr, parseTemplate } from "./expr.js";
+export { compilePlainTable, PLAIN_TABLE_LIMITS } from "./plain-table.js";
 export const COMPILE_LIMITS = Object.freeze({
     maxSource: 1_048_576, maxPending: 65_536, maxNodes: 2_000, maxDepth: 32, maxState: 256, maxPrograms: 500, maxAssets: 64,
 });
@@ -32,12 +34,6 @@ const isDigit = (c) => c >= 48 && c <= 57;
 const isWord = (c) => isLetter(c) || isDigit(c) || c === 95;
 const isSpace = (c) => c === 32 || c === 9;
 const LF = 10, CR = 13, QUOTE = 34, DOLLAR = 36, AMPERSAND = 38, APOSTROPHE = 39, STAR = 42, MINUS = 45, SLASH = 47, COLON = 58, LESS = 60, EQUALS = 61, MORE = 62, BACKSLASH = 92, TICK = 96, OPEN = 123, PIPE = 124, CLOSE = 125;
-const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", "#39": "'", nbsp: "\u00a0" };
-const decode = (text) => text.includes("&") ? text.replace(/&(amp|lt|gt|quot|apos|#39|nbsp);/g, (_, name) => ENTITIES[name]) : text;
-const titled = (name) => {
-    const text = name.replace(/_+/g, " ").replace(/([a-z\d])([A-Z])/g, "$1 $2").trim().toLowerCase();
-    return text.slice(0, 1).toUpperCase() + text.slice(1);
-};
 class Step {
     ok;
     #made;
@@ -2080,33 +2076,6 @@ function namesOf(node, out) {
     }
 }
 const literal = (value) => Array.isArray(value) ? ["list", value.map(literal)] : isRecord(value) ? ["map", Object.entries(value).filter(([key]) => !isForbidden(key)).map(([key, inner]) => [key, literal(inner)])] : ["value", value];
-function cellsOf(line) {
-    const text = line.trim(), cells = [];
-    let from = text.charCodeAt(0) === PIPE ? 1 : 0;
-    for (let i = from; i <= text.length; i++) {
-        const c = i < text.length ? text.charCodeAt(i) : PIPE;
-        if (c === BACKSLASH)
-            i++;
-        else if (c === PIPE) {
-            if (i < text.length || from < i)
-                cells.push(text.slice(from, i).trim().replaceAll("\\|", "|"));
-            from = i + 1;
-        }
-    }
-    return cells;
-}
-function readRule(line) {
-    if (!line.includes("-") || !line.includes("|"))
-        return undefined;
-    const aligns = [];
-    for (const cell of cellsOf(line)) {
-        if (!/^:?-+:?$/.test(cell))
-            return undefined;
-        aligns.push(cell.endsWith(":") && !cell.startsWith(":") ? "end" : "start");
-    }
-    return aligns.length ? aligns : undefined;
-}
-const plainText = (text) => decode(text.replace(/\[([^[\]]*)\]\([^()\s]*\)/g, "$1").replaceAll("**", "").replaceAll("`", ""));
 function readAsset(value) {
     if (!isRecord(value) || typeof value.uri !== "string" || typeof value.mediaType !== "string" || !value.uri || !value.mediaType || value.uri.length > MAX_URI || value.mediaType.length > 256)
         return undefined;

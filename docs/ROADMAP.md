@@ -17,7 +17,7 @@ Version 0.2 closes the first list of requirements, except for the size targets a
 | Templates that repeat a part of the tree | `table` with rows covers the cases that we have |
 | Regular expressions from a producer | A pattern of a producer can hang the page. Closed, step-bounded arithmetic expressions live in the opt-in `./compile` entry, never in `./surface` events. |
 | Expiry of a surface or an action, for example an approval that ends at noon | The clock of a device is not proof, so only the service can decide. It gets `action.revision` with each request and refuses an old one with `rejected`. The producer sets `disabled` or removes the button when the time is over. The host calls `close(id)` for a surface that nobody needs. |
-| Virtual scrolling | A custom component of the host can do it |
+| Virtual scrolling | Shipped in v0.5.0 via `createTableWindow` and `VirtualizedTable` in `./react` (up to 300,000 logical rows under unmodified `DEFAULT_LIMITS`). `./dom` remains a non-virtualized reference renderer. |
 | A compact frame for protocol 2 | `set` and `append` already remove most of the bytes |
 | A producer library, transports, storage adapters | The messages are plain JSON, and `checkpoint()` returns plain JSON |
 | More renderers | [The mapping table](RENDERERS.md#native-platform-mapping-guidance) is enough until somebody needs one |

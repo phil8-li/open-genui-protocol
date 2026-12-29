@@ -66,7 +66,7 @@ Each one has a test. A change that breaks one is a defect, also when all other t
 ## Two trees, two contracts
 
 `./tree` returns a plain frozen array of children in each snapshot, and it runs `validateNode` of the host inside a batch. So it needs an overlay that keeps the old tree readable, and each commit copies the child list of a changed container.
-`./surface` runs no host code inside a transaction and returns ids. So its store can change in place, and the cost follows the change and not the width of the list. One store for both was rejected for these reasons.
+`./surface` runs at most one synchronous read-only host check (`validateSurface`) after cleanup and before commit, guards against re-entrancy with a session flag, and returns ids. So its store still changes in place with an undo journal, and the cost follows the change and not the width of the list. One store for both was rejected for these reasons.
 
 In a `./tree` batch, each touched parent gets one child list that the batch may change, and positions are corrected once at the end. Before 0.2.0 each operation corrected all later siblings.
 
@@ -89,6 +89,9 @@ In a `./tree` batch, each touched parent gets one child list that the batch may 
 | The last answer of a node is part of its view, in `action.last` | The answer in `action.message` of the new offer | A host must be able to tell an answer to this offer from one to an earlier offer |
 | A plain JSON catalog with a small checker | A schema library | Size, a dependency, and use from other languages |
 | `moveBefore` when the browser has it | Only `insertBefore` | `insertBefore` ends a composition and loses focus |
+| Optional `unit` on columns and `values` on rows in `compilePlainTable` | Changing `coreCatalog` or parsing numbers in `./react` | Unknown properties pass through `ViewNode.props` cleanly, `./dom` ignores them, and `./react` needs no number parser |
+| Run `validateSurface` in-place after cleanup with an undo journal | Deep-cloning the surface tree before each event | Cloning scales with total surface size on every event; the undo journal keeps small updates within 0–3% of baseline |
+| Windowed 120-row active surface (`createTableWindow` + `VirtualizedTable`) in `./react` | Raising `DEFAULT_LIMITS.maxNodes` to 1,000,000 | Preserves protocol safety ceilings (`maxNodes: 10,000`, `maxOps: 256`) while keeping mounted DOM cells well under 2,000 |
 
 ## Composition
 

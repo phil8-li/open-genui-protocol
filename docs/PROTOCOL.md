@@ -127,6 +127,8 @@ A component says what the interface means. The renderer decides how it looks. `c
 Every component also accepts `hidden`, `busy`, `description`, `live` (`off`, `polite`, `assertive`), `transition` (`none`, `fade`, `slide`, `morph`), `requires` and `fallback`.
 An `action` is `{ "name", "args", "key", "repeat" }`, and only `name` is required. A `button` runs its action on a press. A `field`, `checkbox`, `slider`, `stepper`, `tabs`, `table` or `chart` with an `action` runs it on each change.
 
+`compilePlainTable` also attaches two optional properties that stay in `props` and that older consumers skip safely: `unit` on a comparable column of `table`, and `values` (a map from column key to non-negative finite number) on each `row`. As with `chart`, a producer can send `values` that differ from the text in `cells`; `ComparableTableCard` displays the text of `cells` and draws bars from `values`.
+
 Your own catalog can add components: [an example](API.md#catalog).
 
 ## Compatibility
@@ -169,6 +171,7 @@ Each surface has its own order. `receive` returns one of five outcomes.
 | The epoch has ended | `stale`, `retired_epoch` |
 | No epoch, but the surface has one | `stale`, `missing_epoch` |
 | It is next but cannot apply | `rejected`; nothing changed; a snapshot is requested |
+| `validateSurface` refuses or throws | `rejected`, `validation_failed`; tree, inputs, local state, and action answers roll back atomically; no content change fires, and a snapshot is requested (one `status` change with empty lists) |
 | An update after `surface.failed` | `rejected`, `inactive_surface` |
 
 A gap waits `gapTimeoutMs`, then the session calls `onSnapshotNeeded` once for that place. Held events stay, and a late event can still close the gap. The request or its answer can
@@ -330,6 +333,10 @@ Protocol 1 cannot switch a control off. So a button that is disabled, degraded o
 | ended epochs in a surface, closed surfaces | 16, 64 | The oldest is forgotten. |
 
 `gapTimeoutMs` is 1,000 and `actionTimeoutMs` is 60,000. A `message` names the cause and one repair.
+
+**Large tables without raising limits.** `createTableWindow` and `VirtualizedTable` in `./react` expose up to 300,000 logical rows (for example 100,000 rows × 10 columns = 1,000,000 cells) without changing `DEFAULT_LIMITS`: the active protocol surface holds at most 120 visible rows plus 2 pinned rows (123 nodes total), and each window move is one atomic `surface.updated` of at most 245 operations (within `maxOps: 256`).
+
+**Whole-surface validation.** When the host supplies `validateSurface(candidate)`, it runs synchronously inside the same transaction after tree updates and visibility/input/state cleanup and before commit, for all four surface events (`surface.started`, `surface.updated`, `surface.completed`, `surface.failed`, including held events as they drain) and for each surface in `restore` (where a refusal returns `invalid_checkpoint` and restores nothing). It does not run for `setInput`, `setState`, `act`, or `surface.action`. Read `candidate` rather than mutating the session; re-entrant mutating calls during `validateSurface` are refused. When piping `./compile`, check completeness only when `candidate.status === "completed"` because `createStreamCompiler().pipe` stops after a refusal.
 
 ## What the host must do
 

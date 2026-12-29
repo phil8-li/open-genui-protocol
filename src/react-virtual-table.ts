@@ -342,10 +342,11 @@ export function VirtualizedTable(props: VirtualizedTableProps): ReactElement {
   )
 
   const scheduleScrollAnnouncement = useCallback(
-    (scrollTop: number, total: number) => {
+    (scrollTop: number) => {
       if (scrollTimerRef.current !== null) clearTimeout(scrollTimerRef.current)
       scrollTimerRef.current = setTimeout(() => {
         scrollTimerRef.current = null
+        const total = prevRowCountRef.current
         if (total <= 0) {
           setAnnouncement(announceRef.current(0, 0, 0))
           return
@@ -390,32 +391,45 @@ export function VirtualizedTable(props: VirtualizedTableProps): ReactElement {
       ) {
         win.show(pending.targetFirst, pending.targetCount, [pending.row])
       }
-      return
+      if (rowCount === prevRowCountRef.current) return
     }
 
     const prevCount = prevRowCountRef.current
     prevRowCountRef.current = rowCount
 
-      // Recover active cell & focus immediately when the list shrinks below active.row.
+    // Keep focus on the grid (never falling to document.body) when all rows disappear.
+    if (rowCount === 0 && prevCount > 0) {
+      if (scroller && (gridFocusedRef.current || scroller.contains(document.activeElement))) {
+        scroller.focus({ preventScroll: true })
+        gridFocusedRef.current = true
+      }
+      setAnnouncement(announceRef.current(0, 0, 0))
+      return
+    }
+
+    // Recover active cell & focus immediately when the list shrinks below active.row.
     if (rowCount > 0 && active.row >= rowCount) {
       const clampedRow = rowCount - 1
       const scrollTop = scroller ? scroller.scrollTop : 0
       const actualBodyHeight = scroller ? Math.max(rowHeight, scroller.clientHeight - headerHeight) : bodyViewportHeight
       const desired = computeWindowForScroll(scrollTop, rowCount)
       const existingCell = cellElsRef.current.get(`${clampedRow}:${activeCol}`)
+      const wasFocused = gridFocusedRef.current || Boolean(scroller && scroller.contains(document.activeElement))
       if (existingCell) {
-        if (gridFocusedRef.current) existingCell.focus({ preventScroll: true })
+        if (wasFocused) existingCell.focus({ preventScroll: true })
         setActive({ row: clampedRow, col: activeCol })
       } else {
         const nextScrollTop = Math.max(0, (clampedRow + 1) * rowHeight - actualBodyHeight)
         const nextWin = computeWindowForScroll(nextScrollTop, rowCount)
-        pendingFocusRef.current = {
-          row: clampedRow,
-          col: activeCol,
-          dropPin: null,
-          targetFirst: nextWin.first,
-          targetCount: nextWin.count,
-          scrollTop: nextScrollTop,
+        if (wasFocused) {
+          pendingFocusRef.current = {
+            row: clampedRow,
+            col: activeCol,
+            dropPin: null,
+            targetFirst: nextWin.first,
+            targetCount: nextWin.count,
+            scrollTop: nextScrollTop,
+          }
         }
         win.show(nextWin.first, nextWin.count, [clampedRow])
         setActive({ row: clampedRow, col: activeCol })
@@ -426,8 +440,49 @@ export function VirtualizedTable(props: VirtualizedTableProps): ReactElement {
       return
     }
 
+    // Restore cell focus when rows return after the grid was empty while holding focus.
+    let syncedWindow = false
+    if (rowCount > 0 && prevCount === 0) {
+      const wasFocused = gridFocusedRef.current || Boolean(scroller && scroller.contains(document.activeElement))
+      const targetRow = Math.max(0, Math.min(active.row, rowCount - 1))
+      const targetCol = activeCol
+      const curScrollTop = scroller ? scroller.scrollTop : 0
+      const actualBodyHeight = scroller ? Math.max(rowHeight, scroller.clientHeight - headerHeight) : bodyViewportHeight
+      const rowTop = targetRow * rowHeight
+      let targetScrollTop = curScrollTop
+      if (rowTop < curScrollTop) {
+        targetScrollTop = rowTop
+      } else if (rowTop + rowHeight > curScrollTop + actualBodyHeight) {
+        targetScrollTop = Math.max(0, rowTop + rowHeight - actualBodyHeight)
+      }
+      const nextWin = computeWindowForScroll(targetScrollTop, rowCount)
+      if (wasFocused) {
+        const existingCell = cellElsRef.current.get(`${targetRow}:${targetCol}`)
+        if (existingCell) {
+          existingCell.focus({ preventScroll: true })
+          if (scroller && targetScrollTop !== curScrollTop) {
+            ignoreScrollAnnounceRef.current = true
+            scroller.scrollTop = targetScrollTop
+          }
+        } else {
+          pendingFocusRef.current = {
+            row: targetRow,
+            col: targetCol,
+            dropPin: null,
+            targetFirst: nextWin.first,
+            targetCount: nextWin.count,
+            scrollTop: targetScrollTop !== curScrollTop ? targetScrollTop : null,
+          }
+        }
+      }
+      if (win.start !== nextWin.first || win.end !== Math.min(rowCount, nextWin.first + nextWin.count)) {
+        win.show(nextWin.first, nextWin.count, [targetRow])
+      }
+      syncedWindow = true
+    }
+
     // Ensure the visible window is populated on mount or after rowCount growth.
-    if (rowCount > 0) {
+    if (rowCount > 0 && !syncedWindow) {
       const scrollTop = scroller ? scroller.scrollTop : 0
       const { first, count } = computeWindowForScroll(scrollTop, rowCount)
       const pins = activeRow >= 0 ? [activeRow] : []
@@ -442,10 +497,15 @@ export function VirtualizedTable(props: VirtualizedTableProps): ReactElement {
       const elapsed = now - lastGrowthAnnounceAtRef.current
       const emitGrowth = () => {
         lastGrowthAnnounceAtRef.current = Date.now()
+        const total = prevRowCountRef.current
+        if (total <= 0) {
+          setAnnouncement(announceRef.current(0, 0, 0))
+          return
+        }
         const curScrollTop = scrollerRef.current ? scrollerRef.current.scrollTop : 0
-        const firstVis = Math.min(rowCount - 1, Math.max(0, Math.floor(curScrollTop / rowHeight)))
-        const lastVis = Math.min(rowCount - 1, firstVis + visibleRows - 1)
-        setAnnouncement(announceRef.current(firstVis + 1, lastVis + 1, rowCount))
+        const firstVis = Math.min(total - 1, Math.max(0, Math.floor(curScrollTop / rowHeight)))
+        const lastVis = Math.min(total - 1, firstVis + visibleRows - 1)
+        setAnnouncement(announceRef.current(firstVis + 1, lastVis + 1, total))
       }
       if (elapsed >= GROWTH_ANNOUNCE_MS) {
         if (growthTimerRef.current !== null) {
@@ -490,7 +550,7 @@ export function VirtualizedTable(props: VirtualizedTableProps): ReactElement {
         ignoreScrollAnnounceRef.current = false
         return
       }
-      scheduleScrollAnnouncement(el.scrollTop, rowCount)
+      scheduleScrollAnnouncement(el.scrollTop)
     },
     [activeRow, computeWindowForScroll, rowCount, scheduleScrollAnnouncement, win],
   )
@@ -689,13 +749,14 @@ export function VirtualizedTable(props: VirtualizedTableProps): ReactElement {
     {
       ref: scrollerRef,
       role: "grid",
+      tabIndex: -1,
       "aria-label": label,
       "aria-rowcount": rowCount,
       "aria-colcount": colCount,
       ...(hasBusyRow ? { "aria-busy": "true" } : {}),
       "data-surface-id": surfaceId,
       "data-virtual-table": "",
-      style: gridStyle,
+      style: { ...gridStyle, outlineOffset: "-2px" },
       onScroll: handleScroll,
       onKeyDown: handleKeyDown,
       onFocus: handleFocus,

@@ -193,7 +193,9 @@ export type SurfaceLimits = Readonly<{
     /** Names of local values in a surface. Default 256. */
     maxState?: number;
 }>;
-export type SurfaceCode = "event_too_large" | "invalid_json" | "invalid_event" | "unsupported_event" | "unsupported_op" | "stale_revision" | "retired_epoch" | "missing_epoch" | "revision_gap" | "inactive_surface" | "unknown_node" | "duplicate_id" | "replacement_id_mismatch" | "out_of_range" | "invalid_move" | "invalid_target" | "invalid_path" | "max_surfaces" | "max_nodes" | "max_depth" | "max_text" | "max_data" | "max_held" | "unknown_action" | "disposed";
+export type SurfaceCode = "event_too_large" | "invalid_json" | "invalid_event" | "unsupported_event" | "unsupported_op" | "stale_revision" | "retired_epoch" | "missing_epoch" | "revision_gap" | "inactive_surface" | "unknown_node" | "duplicate_id" | "replacement_id_mismatch" | "out_of_range" | "invalid_move" | "invalid_target" | "invalid_path" | "max_surfaces" | "max_nodes" | "max_depth" | "max_text" | "max_data" | "max_held" | "unknown_action" | "disposed"
+/** The host refused the surface, or the event failed in the middle. Since 0.5.0. */
+ | "validation_failed";
 export type ReceiveResult = Readonly<{
     /** applied: committed. held: waits for an earlier event. stale: already known. ignored: not understood, nothing changed.
      * rejected: refused whole, the last good state stays. */
@@ -347,6 +349,29 @@ export type SurfaceView = {
     resolveConflict(nodeId: string, keep: "mine" | "theirs"): boolean;
     act(nodeId: string): ActResult;
 };
+/** The whole surface as it would be after the event: user values, local values and actions are cleaned up already. Read it only during the call. Since 0.5.0. */
+export type SurfaceCandidate = Readonly<{
+    cause: "surface.started" | "surface.updated" | "surface.completed" | "surface.failed" | "restore";
+    id: string;
+    scope?: string;
+    epoch: string | null;
+    revision: number;
+    status: SurfaceStatus;
+    error?: Readonly<{
+        code: string;
+        message: string;
+    }>;
+    missing: readonly string[];
+    /** Nodes without the root. */
+    size: number;
+    getState(): JsonObject;
+}> & Pick<SurfaceView, "getNode" | "getChildIds" | "getParentId" | "getNextId" | "getData" | "snapshot" | "inputs">;
+/** true, or `ok: true`, accepts. Everything else refuses, also nothing, a promise and an exception. */
+export type SurfaceVerdict = boolean | Readonly<{
+    ok: boolean;
+    code?: string;
+    message?: string;
+}>;
 export type SurfaceCheckpoint = Readonly<{
     format: "open-genui-checkpoint";
     version: 1;
@@ -422,6 +447,9 @@ export type SurfaceSessionOptions = Readonly<{
     /** "scope" (default) retains values across steps. "visible" releases them when their controls disappear
      * or become hidden, and prevents new presses from resolving those controls as arguments. */
     inputRetention?: "scope" | "visible";
+    /** Checks each proposed state before it exists for anybody. It must answer at once, and it cannot change the session. After a refusal the last good
+     * state stays, and `onSnapshotNeeded` runs. Not for writes of the user or the host. Since 0.5.0. */
+    validateSurface?: (candidate: SurfaceCandidate) => SurfaceVerdict;
     onSnapshotNeeded?: (request: SnapshotRequest) => void;
     onTrace?: (entry: TraceEntry) => void;
     limits?: Partial<SurfaceLimits>;

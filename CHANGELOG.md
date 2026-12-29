@@ -2,6 +2,24 @@
 
 There are no tags and no npm releases. A version is a commit on `main`.
 
+## 0.5.0
+
+**Compile-time note:** `SurfaceCode` adds `"validation_failed"`. Exhaustive `switch` statements or `Record<SurfaceCode, ...>` maps over `SurfaceCode` must handle `"validation_failed"` (existing hosts without `validateSurface` only see it if an internal cleanup error triggers rollback).
+
+### Added
+
+- `./compile`: `compilePlainTable(input, options?)` and `PLAIN_TABLE_LIMITS` — turns a single plain Markdown table or JSON array of flat objects with at least one non-negative single-unit numeric column into a frozen `PlainTableModel` and deterministic Protocol 2 event stream (reusing the shared table parser extracted into `src/table-text.ts`). Supports thousands separators, currencies, percentages, and English/Chinese units while rejecting dates (also `20261229`), IDs/codes, phone numbers, years, ranks, negative values, mixed units, a unit in the heading that the cells contradict, money such as `1.234 €` that can mean thousands, multi-table prose, and unsafe content with structured `PlainTableReason` results. [API](docs/API.md#plain-tables-and-whole-surface-validation)
+- `./react`: `ComparableTableCard` — read-only comparable table card with zero-based proportional bars drawn via `border-block-start` (visible in `forced-colors: active`), CSP-safe inline styles only, `>= 44×44 px` touch targets, local-only ascending -> descending -> original `aria-sort` cycling, and single-card idempotency across streaming and disconnect/replay. [Renderers](docs/RENDERERS.md#comparabletablecard-and-virtualizedtable)
+- `./surface`: atomic whole-surface `validateSurface(candidate)` (`SurfaceCandidate`, `SurfaceVerdict`) and `SurfaceCode` `"validation_failed"`, running inside the same transaction after tree updates and visibility/input/state cleanup with full rollback of tree content, cached views, inputs, local state, and action answers, plus host re-entrancy guards and validation during `restore`. [Protocol](docs/PROTOCOL.md#limits)
+- `./react`: `createTableWindow` and `VirtualizedTable` — windowed Protocol 2 controller and ARIA grid (`role="grid"`, `aria-rowcount`, `aria-colcount`, `aria-rowindex`, `aria-colindex`, roving `tabIndex`, keyboard navigation, active-row focus pinning) supporting 100,000 × 10 (1,000,000 logical cells) under unmodified `DEFAULT_LIMITS` (`maxNodes: 10,000`, `maxOps: 256`). A cell that is longer than `maxTextLength` is cut with "…", and `lastError` has the answer of the session when it refuses an event.
+- `examples/end-to-end-card/`: zero-paid-model end-to-end Protocol 2 demo (`run.mjs` headless + interactive browser page) combining `compilePlainTable`, `ComparableTableCard`, disconnect/reconnect replay, oversize & malformed JSON fallbacks, and `@phil8-li/open-design-system`'s `ProposalBlock` and `DocumentLink` proving single-execution idempotency on rapid double-click and stale response rejection.
+- Onboarding & compatibility: 30-second Protocol 2 `card.mjs` first-step in `README.md` verified verbatim in an empty directory by `tests/packed-consumer.mjs`, plus `fixtures/consumer-v05.mts`.
+
+### Changed
+
+- `./surface`, `./compile`, and `./react` shipped gzip size budgets were updated honestly for v0.5.0 additions (measured + 3%): `./surface` 43,376 B (budget 44,678, was 41,492 B), `./compile` 43,213 B (budget 44,509, was 37,344 B), and `./react` 15,778 B (budget 16,252, was 2,281 B). `./inspect` grew by 23 B to 6,387 B (within existing budget 6,555). `.`, `./events`, `./tree`, `./dom`, and `./theme` are unchanged. [Sizes](docs/PERFORMANCE.md#size)
+- `README.md` streaming `./dom` quickstart timeouts shortened from 4s/8s to 3s/4s while keeping legacy `example.mjs` and root `index.html` Protocol 1 demos intact.
+
 ## 0.4.0
 
 ### Added

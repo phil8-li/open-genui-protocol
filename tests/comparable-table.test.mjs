@@ -31,7 +31,9 @@ const TRANSIT_TABLE = deepFreeze({
 
 test("renders comparable table card with zero-based bars, aria-sort, caption, and live status", () => {
   const html = renderToStaticMarkup(createElement(ComparableTableCard, { table: TRANSIT_TABLE }))
-  assert.match(html, /<section[^>]*data-comparable-table=""[^>]*data-surface-id="transit"[^>]*aria-label="Ways to the museum"/)
+  assert.match(html, /<section[^>]*data-comparable-table=""[^>]*data-surface-id="transit"/)
+  assert.doesNotMatch(html, /<section[^>]*aria-label=/)
+  assert.match(html, /<div[^>]*role="region"[^>]*tabindex="0"[^>]*aria-label="Ways to the museum"/)
   assert.match(html, /data-comparable-card=""/)
   assert.match(html, /<caption[^>]*>Ways to the museum<\/caption>/)
   assert.doesNotMatch(html, /<style[\s>]/i)
@@ -55,8 +57,12 @@ test("renders comparable table card with zero-based bars, aria-sort, caption, an
   assert.match(html, /data-value="2"[^>]*>[\s\S]*?\$2\.00[\s\S]*?data-bar=""[^>]*aria-hidden="true"[^>]*inline-size:40%/)
   assert.match(html, /data-value="5"[^>]*>[\s\S]*?\$5\.00[\s\S]*?data-bar=""[^>]*aria-hidden="true"[^>]*inline-size:100%/)
 
-  // Bar uses border-block-start for forced-colors resilience.
+  // Bar uses border-block-start and transparent track border for forced-colors resilience.
+  assert.match(html, /border:1px solid transparent/)
   assert.match(html, /data-bar=""[^>]*border-block-start:6px solid/)
+
+  // Unsorted icon opacity is 1 for >= 4.5:1 contrast.
+  assert.match(html, /opacity:1[^>]*>↕<\/span>/)
 
   // Visually hidden polite status region is mounted empty initially.
   assert.match(html, /<span[^>]*role="status"[^>]*><\/span>/)
@@ -282,4 +288,121 @@ test("guards prototype keys in cells and values via Object.hasOwn", () => {
   const html = renderToStaticMarkup(createElement(ComparableTableCard, { table: model }))
   assert.doesNotMatch(html, /function toString/)
   assert.doesNotMatch(html, /data-bar/)
+})
+
+test("skips duplicate column keys safely in both direct and session modes", () => {
+  const model = deepFreeze({
+    surfaceId: "dup",
+    epoch: "t-dup",
+    label: "Duplicate columns",
+    columns: [
+      { key: "c1", label: "Route", align: "start" },
+      { key: "c2", label: "Time", align: "end", unit: "min" },
+      { key: "c2", label: "Duplicate Time", align: "end", unit: "min" },
+    ],
+    rows: [
+      { id: "r1", cells: { c1: "Tram", c2: "15 min" }, values: { c2: 15 } },
+    ],
+  })
+  const html = renderToStaticMarkup(createElement(ComparableTableCard, { table: model }))
+  assert.match(html, /Time/)
+  assert.doesNotMatch(html, /Duplicate Time/)
+  assert.equal((html.match(/<th[^>]*scope="col"/g) ?? []).length, 2)
+
+  const session = createSurfaceSession()
+  session.receive({
+    v: 2,
+    type: "surface.started",
+    data: {
+      surfaceId: "dup-session",
+      revision: 0,
+      root: {
+        children: [
+          {
+            id: "t",
+            type: "table",
+            label: "Session dups",
+            columns: [
+              { key: "c1", label: "Name" },
+              { key: "c2", label: "Cost", align: "end", unit: "USD" },
+              { key: "c2", label: "Cost 2", align: "end", unit: "USD" },
+            ],
+            children: [
+              { id: "r1", type: "row", cells: { c1: "A", c2: "$5" }, values: { c2: 5 } },
+            ],
+          },
+        ],
+      },
+    },
+  })
+  const sessionHtml = renderToStaticMarkup(createElement(ComparableTableCard, { session, surfaceId: "dup-session" }))
+  assert.match(sessionHtml, /Cost/)
+  assert.doesNotMatch(sessionHtml, /Cost 2/)
+  assert.equal((sessionHtml.match(/<th[^>]*scope="col"/g) ?? []).length, 2)
+  session.dispose()
+})
+
+test("session mode: surface.failed renders accessible role=alert and supports custom renderAlert", () => {
+  const session = createSurfaceSession()
+  session.receive({
+    v: 2,
+    type: "surface.started",
+    data: {
+      surfaceId: "fail-card",
+      epoch: "e-1",
+      revision: 0,
+      root: {
+        children: [
+          {
+            id: "t",
+            type: "table",
+            label: "Partial routes",
+            columns: [
+              { key: "c1", label: "Route" },
+              { key: "c2", label: "Time", align: "end", unit: "min" },
+            ],
+            children: [
+              { id: "r1", type: "row", cells: { c1: "Tram", c2: "12 min" }, values: { c2: 12 } },
+            ],
+          },
+        ],
+      },
+    },
+  })
+  session.receive({
+    v: 2,
+    type: "surface.failed",
+    data: {
+      surfaceId: "fail-card",
+      epoch: "e-1",
+      revision: 0,
+      error: { code: "timeout", message: "It took too long." },
+    },
+  })
+
+  const defaultHtml = renderToStaticMarkup(createElement(ComparableTableCard, { session, surfaceId: "fail-card" }))
+  assert.match(defaultHtml, /role="alert"/)
+  assert.match(defaultHtml, /data-comparable-alert="true"/)
+  assert.match(defaultHtml, /timeout: It took too long\./)
+  assert.doesNotMatch(defaultHtml, /aria-busy="true"/)
+
+  const customHtml = renderToStaticMarkup(
+    createElement(ComparableTableCard, {
+      session,
+      surfaceId: "fail-card",
+      renderAlert: (info) => createElement("div", { role: "alert", "data-custom-alert": "true" }, `Custom ${info.status}`),
+    }),
+  )
+  assert.match(customHtml, /data-custom-alert="true"[^>]*>Custom failed<\/div>/)
+  assert.doesNotMatch(customHtml, /data-comparable-alert="true"/)
+
+  const suppressedHtml = renderToStaticMarkup(
+    createElement(ComparableTableCard, {
+      session,
+      surfaceId: "fail-card",
+      renderAlert: () => null,
+    }),
+  )
+  assert.doesNotMatch(suppressedHtml, /role="alert"/)
+  session.dispose()
 })

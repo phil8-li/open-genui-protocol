@@ -68,6 +68,50 @@ Measured in one process in turn (`node bench-v04.mjs <0.3.0-checkout> --browser`
 
 The 240-node answer of H1 has 10,880 bytes as tags and Markdown (707 after gzip), 19,306 as protocol JSON (1,504), and 8,770 as bare HTML (556). The HTML has the same words and tags, and no style, state or behavior.
 
+## v0.5.0 vs v0.4.0
+
+Measured on Apple M5 Pro (15 cores, macOS 27.3.0), Node.js v26.8.2, Chrome 160.0.8195.45 against baseline v0.4.0 (`81a194f`).
+
+**Cost of small updates: v0.5.0 is slower, by 0 to 7% at the median without `validateSurface` and by 2 to 8% with it.** The limit for a change is 10%. `81a194f` and v0.5.0 ran in turn in one process with the same input, and the order changed in each round. "Noise" is a second copy of `81a194f`. Each value is the median of the processes, and a percentage compares with `81a194f` in the same process. The load average was 5 to 7 on 15 cores, so the machine was not idle.
+
+| Workload | Build | CPU median | CPU p95 | Wall median | Wall p95 | CPU median, change | CPU p95, change |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| One session: 100 texts, 50 `set` events, `"scope"` | `81a194f` | 0.106 ms | 0.131 ms | 0.105 ms | 0.129 ms | – | – |
+| | Noise | 0.105 ms | 0.131 ms | 0.104 ms | 0.129 ms | 0.0% | 0.0% |
+| | v0.5.0 | 0.105 ms | 0.126 ms | 0.104 ms | 0.125 ms | 0.0% | -5.0% |
+| | v0.5.0 with a validator | 0.108 ms | 0.131 ms | 0.107 ms | 0.130 ms | +2.9% | -2.2% |
+| The same, `"visible"` | `81a194f` | 0.114 ms | 0.135 ms | 0.113 ms | 0.134 ms | – | – |
+| | Noise | 0.114 ms | 0.134 ms | 0.112 ms | 0.133 ms | 0.0% | 0.0% |
+| | v0.5.0 | 0.115 ms | 0.136 ms | 0.114 ms | 0.134 ms | +0.9% | 0.0% |
+| | v0.5.0 with a validator | 0.118 ms | 0.138 ms | 0.117 ms | 0.137 ms | +3.6% | +1.6% |
+| 100 events that each change one text, JSON text, 100 nodes | `81a194f` | 0.102 ms | 0.141 ms | 0.101 ms | 0.140 ms | – | – |
+| | Noise | 0.103 ms | 0.132 ms | 0.102 ms | 0.131 ms | 0.0% | -2.3% |
+| | v0.5.0 | 0.105 ms | 0.141 ms | 0.104 ms | 0.141 ms | +4.1% | +2.4% |
+| | v0.5.0 with a validator | 0.106 ms | 0.138 ms | 0.105 ms | 0.137 ms | +3.9% | 0.0% |
+| The same, 10,000 nodes | `81a194f` | 0.135 ms | 0.163 ms | 0.134 ms | 0.161 ms | – | – |
+| | Noise | 0.135 ms | 0.161 ms | 0.134 ms | 0.162 ms | -0.6% | +0.9% |
+| | v0.5.0 | 0.138 ms | 0.165 ms | 0.137 ms | 0.164 ms | +2.5% | +1.7% |
+| | v0.5.0 with a validator | 0.147 ms | 0.177 ms | 0.146 ms | 0.179 ms | +8.4% | +7.4% |
+
+The first two workloads have 7 processes of 2,000 rounds after a warmup of 300, and the last two have 9 processes of 600 after 150. The validator reads `candidate.size`; a validator that does more costs more. A second set of the same runs gave median changes of -0.8% to +3.0% without a validator and +1.7% to +7.2% with one, and p95 changes of at most +4.9% and +8.2%.
+
+**100,000 × 10 (1,000,000 logical cells) virtualized grid in Chrome 160 (`CHROME_BIN=... node tests/virtual-table-browser.mjs`, 2,500 measured samples across 5 workloads after 50 warmup each, unmodified `DEFAULT_LIMITS`):**
+
+- Max simultaneously mounted DOM cells (`gridcell` + `columnheader`): **300** (limit: 2,000)
+- Max active nodes in Protocol 2 surface: **30** (max patch ops in one event: **56**, protocol rejections: **0**)
+- Combined update & scroll latency (2,500 samples): **p50 0.3 ms**, **p95 2.1 ms** (limit: 16 ms)
+- Focus losses across scrolling, keyboard navigation, and 500 live `refresh` updates: **0**
+
+**`node bench-wide.mjs`, 30 runs of each build in turn, one process for each run (CPU, median of the runs):**
+
+| Path | `81a194f` median / p95 | v0.5.0 median / p95 | Median, change | Noise |
+| --- | ---: | ---: | ---: | ---: |
+| `./surface`, 100 events that each change one text | 0.137 / 0.154 ms | 0.145 / 0.167 ms | +6.6% | +0.4% |
+| `./surface`, one event with 256 inserts at the front | 0.185 / 0.233 ms | 0.181 / 0.232 ms | -2.2% | -1.6% |
+| `./tree`, one batch of 256 inserts at the front (no change in the code) | 0.700 / 1.128 ms | 0.710 / 1.050 ms | +1.4% | +1.0% |
+
+A run has only 60 rounds, so the start of the process counts more here than in the first table.
+
 ## Memory
 
 Bytes allocated for one local update, median of 30 windows without a garbage collection.
@@ -98,17 +142,17 @@ The first two rows compare the old operation with the new one. The last row comp
 
 Bytes after gzip. "Shipped" is the entry with every file that it imports, measured directly from `dist/` (0.3.0). "Minified" is bundled with esbuild 0.28.1 (last measured at 0.2.1). React is not included.
 
-| Entry | Shipped, 0.1.0 | Shipped, 0.2.1 | Shipped, 0.3.0 | Shipped, 0.4.0 | Minified, 0.2.1 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `./surface` | – | 32,433 | 33,363 | 41,492 | 23,572 |
-| `./compile` | – | – | – | 37,344 | – |
-| `./dom` | – | 15,309 | 15,502 | 31,306 | 10,844 |
-| `./theme` | – | – | – | 6,663 | – |
-| `./react` | – | 1,868 | 1,937 | 2,281 | 1,402 |
-| `./inspect` | – | 3,143 | 3,191 | 6,364 | 2,600 |
-| `.` | 27,338 | 33,992 | 33,992 | 34,055 | 23,921 |
-| `./events` | 4,413 | 3,905 | 3,905 | 3,905 | 2,979 |
-| `./tree` | 10,837 | 14,734 | 14,734 | 14,752 | 8,497 |
+| Entry | Shipped, 0.1.0 | Shipped, 0.2.1 | Shipped, 0.3.0 | Shipped, 0.4.0 | Shipped, 0.5.0 | Minified, 0.2.1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `./surface` | – | 32,433 | 33,363 | 41,492 | 43,376 | 23,572 |
+| `./compile` | – | – | – | 37,344 | 43,213 | – |
+| `./dom` | – | 15,309 | 15,502 | 31,306 | 31,306 | 10,844 |
+| `./theme` | – | – | – | 6,663 | 6,663 | – |
+| `./react` | – | 1,868 | 1,937 | 2,281 | 15,778 | 1,402 |
+| `./inspect` | – | 3,143 | 3,191 | 6,364 | 6,387 | 2,600 |
+| `.` | 27,338 | 33,992 | 33,992 | 34,055 | 34,055 | 23,921 |
+| `./events` | 4,413 | 3,905 | 3,905 | 3,905 | 3,905 | 2,979 |
+| `./tree` | 10,837 | 14,734 | 14,734 | 14,752 | 14,752 | 8,497 |
 
 | A page that imports only | Minified, before | Minified, after |
 | --- | ---: | ---: |
@@ -120,6 +164,7 @@ Bytes after gzip. "Shipped" is the entry with every file that it imports, measur
 We wanted `./surface` at 18,432 bytes, `./dom` at 14,336 bytes, `./inspect` at 3,072 bytes and the file `tree.js` at 9,216 bytes (it has 11,115). All four targets are missed: checkpoints, the action list, recovery, the checks of what the user sees, the redaction by position and the new tree operations need the code.
 `tests/size.test.mjs` fails when an entry grows by more than 3%. Version 0.2.1 added 285 bytes to `./surface`, 353 to `./dom` and 16 to `./react` and kept the limits of 0.2.0 (`./surface` had 22 bytes left and `./dom` 70). Version 0.3.0 added 930 bytes (+2.9%) to `./surface` (budget raised to 34,364), 193 bytes (+1.3%) to `./dom` (budget raised to 15,967), 69 bytes (+3.7%) to `./react` (budget raised to 1,995), and 48 bytes (+1.5%) to `./inspect` (budget kept at 3,237); `.`, `./events`, and `./tree` are unchanged. The limits rose because host-controlled scope isolation (`scope`, `setScope`, scoped action ids, checkpoint scope checks, and `missing_epoch`), `inputRetention: "visible"`, password and metadata redaction, and the `./dom` and `./react` focus, IME composition, and view-keyed remount fixes operate on internal session and renderer state and cannot be built safely outside the library.
 Version 0.4.0 adds local values, 12 components, and the faster store to `./surface` (41,492 bytes, +24.4%, budget 42,702), the streaming compiler and expression engine in `./compile` (37,344 bytes, budget 37,822), the 12 new DOM primitives plus cached attribute/focus checks in `./dom` (31,306 bytes, +101.9%, budget 32,136), the opt-in semantic stylesheet in `./theme` (6,663 bytes, budget 6,767), child-to-parent incremental listener dispatch in `./react` (2,281 bytes, +17.8%, budget 2,350), and `describeSurface`/`createNativeAdapter` plus new enum redaction in `./inspect` (6,364 bytes, +99.4%, budget 6,555). `.`, `./events`, and `./tree` remain within their existing budgets.
+Version 0.5.0 adds whole-surface atomic `validateSurface` rollback to `./surface` (43,376 bytes, +4.5%, budget 44,678), `compilePlainTable` and shared `table-text.js` to `./compile` (43,213 bytes, +15.7%, budget 44,509), and `ComparableTableCard`, `createTableWindow`, and `VirtualizedTable` to `./react` (15,778 bytes, budget 16,252). `./inspect` adds one explanation line for `validation_failed` (6,387 bytes, +23 B, within existing budget 6,555). `.`, `./events`, `./tree`, `./dom`, and `./theme` are unchanged.
 
 ## What to expect at scale
 

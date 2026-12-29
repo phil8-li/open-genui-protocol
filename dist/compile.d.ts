@@ -2,6 +2,8 @@ import { type ExprCode } from "./expr.ts";
 import type { JsonObject, ProtocolEvent, ReactiveSurfaceSession, WireNode, WireRoot } from "./surface-types.ts";
 export { evaluateExpr, EXPR_LIMITS, parseExpr, parseTemplate } from "./expr.ts";
 export type { EvalResult, Expr, ExprCode, ParseExprResult, Scalar } from "./expr.ts";
+export { compilePlainTable, PLAIN_TABLE_LIMITS } from "./plain-table.ts";
+export type * from "./plain-table-types.ts";
 export type CompileCode = ExprCode | "unknown_attribute" | "bad_attribute" | "unclosed_tag" | "unexpected_close" | "dropped_element" | "duplicate_id" | "duplicate_state" | "state_cycle" | "read_only_state" | "static_expression" | "max_source" | "max_pending" | "max_nodes" | "max_depth" | "max_state" | "max_programs" | "max_assets" | "asset_failed"
 /** An expression has no result: too much work, a value of the wrong type, or no finite number. */
  | "budget" | "type" | "not_finite"

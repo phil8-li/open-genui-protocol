@@ -134,10 +134,14 @@ Return `slot` on `DomInstance` if the component accepts child nodes. `dispose` r
 Exports:
 
 - `Surface({ session, surfaceId, components, fallback, renderAlert })`
+- `ComparableTableCard({ table } | { session, surfaceId, nodeId?, announce? })`
+- `createTableWindow({ session, surfaceId, epoch?, label, columns, rowCount, readRows })`
+- `VirtualizedTable({ window, height?, rowHeight?, announce? })`
 - `useSurface(session, surfaceId): SurfaceInfo | undefined`
 - `useSurfaceNode(session, surfaceId, nodeId): ViewNode | undefined`
 - `useSurfaceChildren(session, surfaceId, nodeId): readonly string[]`
 - `type SurfaceComponentProps = { node: ViewNode; view: SurfaceView; children?: ReactNode }`
+- `type ComparableTableCardProps`, `type VirtualizedTableProps`, `type TableWindow`, `type TableWindowColumn`, `type TableWindowOptions`
 
 The adapter keeps one session subscription per `(session, surfaceId)` in a `WeakMap` and dispatches notifications only to the node and child listener sets affected by each `SurfaceChange`. Each hook uses `useSyncExternalStore` with the same snapshot function on client and server. Child nodes render through a memoized component keyed by node id, so updating one leaf in a 1,000-node surface renders one component and leaves unrelated controlled inputs untouched.
 
@@ -190,6 +194,11 @@ What `Surface` shows when your components do not cover it:
 The adapter draws no answers: `action.message` belongs to what the button offers now, and `action.last` is the answer to its last request, also after the offer changed. Keep the `role="status"` element in the page and change only its text, as in the sample. A new element with text in it is often not announced. A refusal can come without a message: `action.last.status` is `rejected` or `failed` then, and your page chooses the words.
 
 Your components decide about a node with `degraded`: it has no `input` and no `action`, so draw its control disabled, as above.
+
+### ComparableTableCard and VirtualizedTable
+
+- **`ComparableTableCard`** renders a read-only comparable table card from either a `PlainTableModel` (`table` prop from `compilePlainTable`) or a live `SurfaceSession` (`session`, `surfaceId`, optional `nodeId`, optional `announce`, optional `renderAlert`). Comparable columns (those with `unit`) draw zero-based proportional bars using CSS `border-block-start` (so bars and tracks stay visible under `forced-colors: active`), inline styles only (CSP-safe, no `<style>` injection), `>= 44×44 px` header button hit targets, keyboard-focusable horizontal scroll region, local-only ascending -> descending -> original (`aria-sort`) sorting that resets on table identity change and never mutates the session or model, and an accessible `role="alert"` banner (`data-comparable-alert="true"`, customizable via `renderAlert`) when a live surface enters `failed`. When no column is comparable, it renders a plain `<table>` without card chrome. To use it inside `Surface`, pass `components={{ table: ({ node, view }) => <ComparableTableCard session={session} surfaceId={view.id} nodeId={node.id} /> }}`.
+- **`createTableWindow` + `VirtualizedTable`** render up to 300,000 logical rows (verified at 100,000 × 10 = 1,000,000 cells) without relaxing `DEFAULT_LIMITS`. The window keeps at most 120 active rows plus 2 pinned rows in the Protocol 2 surface, and `VirtualizedTable` mounts only the visible viewport plus overscan (`<= 2,000` DOM cells) with `role="grid"`, `aria-rowcount`, `aria-colcount`, `aria-rowindex`, `aria-colindex`, roving `tabIndex`, keyboard navigation (Arrows, PageUp/PageDown, Home/End, Ctrl/Meta+Home/End), and active-row pinning so focus never drops during scrolling or live `refresh` updates.
 
 ## Native platform mapping (guidance)
 

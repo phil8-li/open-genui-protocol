@@ -5,10 +5,10 @@ Every public name of every entry point. The declaration files in `dist/` have th
 | Entry | Names |
 | --- | --- |
 | [`./surface`](#surface) | `createSurfaceSession`, `readProtocolEvent`, `toFlatState`, `coreCatalog`, `commonProps`, `DEFAULT_LIMITS` |
-| [`./compile`](#compile) | `createStreamCompiler`, `compileStream`, `compileDocument`, `parseExpr`, `parseTemplate`, `evaluateExpr`, `COMPILE_LIMITS`, `EXPR_LIMITS` |
+| [`./compile`](#compile) | `createStreamCompiler`, `compileStream`, `compileDocument`, `compilePlainTable`, `parseExpr`, `parseTemplate`, `evaluateExpr`, `COMPILE_LIMITS`, `PLAIN_TABLE_LIMITS`, `EXPR_LIMITS` |
 | [`./dom`](#dom) | `mountSurface` |
 | [`./theme`](#theme) | `themeTokens`, `GENUI_THEME_TOKENS`, `GENUI_THEME_CSS`, `createThemeCss`, `getSandboxThemeCss`, `installGenUITheme` |
-| [`./react`](#react) | `Surface`, `useSurface`, `useSurfaceNode`, `useSurfaceChildren` |
+| [`./react`](#react) | `Surface`, `ComparableTableCard`, `VirtualizedTable`, `createTableWindow`, `useSurface`, `useSurfaceNode`, `useSurfaceChildren` |
 | [`./inspect`](#inspect) | `createRecorder`, `createInspector`, `replayInto`, `redactEvent`, `outline`, `describeSurface`, `createNativeAdapter` |
 | [`.`](#main-entry) | `apply`, `replay`, `replaySurfaces`, `render`, `renderKeyed`, `disposeKeyed`, `renderText`, `readFields`, `announce`, `createDraftScope`, `createHistoryBuffer`, `createSelector`, `createSurfaceObserver`, `classifyResyncReason`, `SurfaceError`, limits; also everything of `./events`, and `createTreeSession` |
 | [`./events`](#events) | `parseSurfaceEvent`, `parseSurfaceEventResult`, `encodeSurfaceEventBatch`, `decodeSurfaceEventBatch`, `isSurfaceEventType`, `isNodeId`, `isJsonValue`, `isTransition`, limits |
@@ -52,6 +52,7 @@ The factory throws `RangeError` for an invalid scope, a limit or a timeout that 
 | `inputRetention` | `"scope"` | Keep inputs for the task, including earlier steps. `"visible"` releases any input whose control is no longer offered or is hidden. [Rules and limits](PROTOCOL.md#scope-and-retention). |
 | `scope` | none | Host task or object id for every surface: 1–128 ASCII letters, digits or `. _ : @ / + -`. Appears on `SurfaceInfo`, `ActionRequest`, `ActionRecord` and stored surfaces and actions only when set. |
 | `onSnapshotNeeded(request)` | none | An event is missing. Ask the producer for a `surface.started`. |
+| `validateSurface(candidate)` | none | Synchronous whole-surface check run inside the same atomic transaction after cleanup and before commit. Receives a read-only `SurfaceCandidate` (read the candidate, never mutate the session inside it) and returns a `SurfaceVerdict` (`true` or `{ ok: true }` accepts; anything else or a throw rolls back the tree, inputs, local state, and ledger with `validation_failed`). Runs on surface events and `restore`, not on `setInput`, `setState`, `act`, or `surface.action`. Check completeness only when `candidate.status === "completed"`. |
 | `onTrace(entry)` | none | One `TraceEntry` for each decision, without content. |
 | `catalog` | `coreCatalog` | Components that this consumer knows. |
 | `limits` | `DEFAULT_LIMITS` | Any subset of `SurfaceLimits`. |
@@ -122,7 +123,7 @@ console.log(session.surface("review").getNode("map")) // type "text", degraded: 
 | --- | --- |
 | On the wire | `ProtocolEvent`, `SurfaceOp`, `LocalVerb`, `Scalar`, `WireNode`, `WireRoot`, `SurfaceMeta`, `SurfaceHello`, `Json`, `JsonObject` |
 | Catalog and limits | `Catalog`, `ComponentDefinition`, `PropRule`, `SurfaceLimits` |
-| Session | `SurfaceSession`, `ScopedSurfaceSession`, `ReactiveSurfaceSession`, `SurfaceSessionOptions`, `SurfaceClock`, `ReceiveResult`, `ReadResult`, `SurfaceCode`, `SnapshotRequest`, `SurfaceChange`, `TraceEntry` |
+| Session | `SurfaceSession`, `ScopedSurfaceSession`, `ReactiveSurfaceSession`, `SurfaceSessionOptions`, `SurfaceCandidate`, `SurfaceVerdict`, `SurfaceClock`, `ReceiveResult`, `ReadResult`, `SurfaceCode`, `SnapshotRequest`, `SurfaceChange`, `TraceEntry` |
 | View | `SurfaceView`, `SurfaceInfo`, `SurfaceStatus`, `ViewNode`, `InputView`, `InputValue`, `InputProblem`, `ActionView` |
 | Actions | `ActionRequest`, `ActionOutcome`, `ActionRecord`, `ActResult`, `ActCode` |
 | Storage | `SurfaceCheckpoint`, `RestoreResult` |
@@ -183,6 +184,7 @@ Everything else is shown as it is typed: addresses without brackets, references 
 | `createStreamCompiler(options?)` | A `StreamCompiler`. `write(chunk)` and `end()` return a `CompileStep` with the `events` of that step. `pipe(session, options?)` sends everything made so far and each new event, keeps the expressions alive, and returns the stop function. It works with one session at a time. `diagnostics()` has the first 100 problems, `dispose()` stops. |
 | `compileStream(source, options?)` | For a server: an async iterable of events from an iterable of texts. Expressions become the values that they have, so for live ones send the text and compile in the page. A `state` that comes after its readers sends each changed property once for each chunk. When these repeats took more than 65,536 characters and four times the source, the rest waits for the end, so many late states cannot send a long text again and again. Declare the state first to avoid them. |
 | `compileDocument(source, options?)` | One finished text as `{ root, diagnostics }`. Also takes nodes that are built in code, with `{ $expr: "count * 2" }`, `{ $state: "count" }` and `"${count} items"`, and `state` nodes that declare names. |
+| `compilePlainTable(input, options?)` | Turns one plain Markdown table or JSON array of flat objects (`PlainTableInput`) with at least one non-negative single-unit numeric column into `{ ok: true, table, events }` (`PlainTableModel` + Protocol 2 events) or `{ ok: false, reason, message }` (`PlainTableResult`, `PlainTableReason`). Never throws on input (only invalid host `PlainTableOptions` throw `RangeError`). A link with a web address keeps its label and loses its address. [What stays text](#plain-tables-and-whole-surface-validation). Bounded by `PLAIN_TABLE_LIMITS` (`PlainTableLimits`: `maxSource: 262_144`, `maxRows: 1_000`, `maxColumns: 32`, `maxCell: 500`). |
 | `parseExpr(text)`, `parseTemplate(text)`, `evaluateExpr(expr, scope, { maxSteps? })` | The expression language alone. `ParseExprResult` has an `Expr` or an `ExprCode` with its place. `EvalResult` has a value or `budget`, `type`, `not_finite` or `missing`. None of them throws. |
 
 | `CompileOptions` | Meaning |
@@ -222,6 +224,46 @@ Two more limits are fixed. A tag whose name has more than 128 characters is left
 
 `EXPR_LIMITS` are 2,048 characters, 256 parts and 32 levels for an expression, 1,000 steps for one result, 10,000 for one round after a change, and 4,096 characters for a result. An expression past a limit has no result, and the node shows its empty form.
 
+### Plain tables and whole-surface validation
+
+`compilePlainTable` replaces hand-written Markdown/JSON table parsers, currency/unit regexes, and replay deduplication, while `validateSurface` replaces host-side snapshot cloning and manual rollback:
+
+```js
+import { compilePlainTable } from "@phil8-li/open-genui-protocol/compile"
+import { createSurfaceSession } from "@phil8-li/open-genui-protocol/surface"
+
+const compiled = compilePlainTable(`
+# Ways to the museum
+| Route | Time | Fare |
+| --- | ---: | ---: |
+| Tram 4 | 24 min | $2.50 |
+| Bus 9 | 31 min | $2.00 |
+`, { surfaceId: "routes" })
+if (!compiled.ok) throw new Error(compiled.reason)
+
+const session = createSurfaceSession({
+  validateSurface: (candidate) =>
+    candidate.status !== "completed" || candidate.getChildIds("t").length >= 2
+      ? true
+      : { ok: false, code: "too_few_rows", message: "Need at least 2 routes" },
+})
+for (const event of compiled.events) session.receive(event)
+const replay = session.receive(compiled.events[0])
+console.log(compiled.table.columns.filter((c) => c.unit !== undefined).map((c) => `${c.label}:${c.unit}`).join(","), replay.outcome)
+```
+
+A column is comparable only when each filled cell is a number of 0 or more in one unit. These columns stay text, because a bar would mean nothing or something wrong:
+
+- Numbers without a unit that name something: under a heading such as "ID", "Release", "Support ticket", "Employee", "PIN" or "Season", or when each one is a year or a day of the calendar such as `20261229`. The plural counts ("Tickets"), and so does the word before another noun ("Ticket price").
+- Money with one point and exactly three digits after it, such as `1.234 €` or `$1.234`, because it is 1234 in one country and 1.234 in another. `$0.125` and `$1,234.50` have one meaning and are compared.
+- Cells that contradict the unit in the parentheses of the heading, such as `$10` under "Cost (EUR)". `¥10` under "Price (CNY)" is CNY.
+
+The words are a closed list, so a name or a code under an unusual heading can still get a bar. Give such a column a prefix (`#1042`) or leave it out.
+
+In JSON text, the last value of a repeated key counts, as in `JSON.parse`: `[{ "p": 1, "p": 9 }, …]` shows 9, and no result says that there was a 1. Text such as `{{ name }}` or `<%= name %>` is ordinary text: it is shown as it is written, and nothing in this library runs it. Do not put it into a page through a template engine of your own. `${` is refused as `unsafe_content`.
+
+Plain table types: `PlainTableCell`, `PlainTableInput`, `PlainTableLimits`, `PlainTableOptions`, `PlainTableColumn`, `PlainTableRow`, `PlainTableModel`, `PlainTableReason`, `PlainTableResult`.
+
 ## `./dom`
 
 `mountSurface(root, session, surfaceId, options?)` draws one surface and follows it. It may run before the first event. A second mount on the same root throws `RangeError`. The guarantees, a stylesheet and custom components are in [RENDERERS.md](RENDERERS.md).
@@ -258,10 +300,23 @@ Needs `react` 18 or newer in your project. See [the example](RENDERERS.md#react-
 | Name | Meaning |
 | --- | --- |
 | `Surface` | Props `session`, `surfaceId`, `components`, `fallback` and `renderAlert(info)`. Draws the surface with your components, and [text for everything else](RENDERERS.md#react-adapter-phil8-liopen-genui-protocolreact). `renderAlert` replaces the alert of a failed surface, or leaves it out with `() => null`. |
+| `ComparableTableCard` | Read-only comparable table card (`ComparableTableCardProps`) taking either `{ table }` (`PlainTableModel`) or `{ session, surfaceId, nodeId? }`, plus optional `announce` and `renderAlert(info)`. Renders zero-based proportional bars, local-only ascending/descending/original sort (`aria-sort`) reset when table identity changes, 44px touch targets, keyboard-focusable horizontal scroll region, failed-surface `role="alert"` banner, and forced-colors safe borders. Renders a plain table without card chrome when no column is comparable. |
+| `createTableWindow(options)` | Windowed Protocol 2 controller (`TableWindowOptions` -> `TableWindow`, with `TableWindowColumn`) keeping at most 120 active rows in a surface (`DEFAULT_LIMITS` unmodified) while exposing up to 300,000 logical rows (`show`, `refresh`, `setRowCount`, `lastError`, `dispose`). [When a cell or an event is too large](#a-table-window-and-its-limits). |
+| `VirtualizedTable` | ARIA grid (`VirtualizedTableProps`) bound to a `TableWindow` (`role="grid"`, `aria-rowcount`, `aria-colcount`, `aria-rowindex`, `aria-colindex`, roving `tabIndex`, keyboard navigation, pinned active row so focus never drops across scroll or streaming `refresh`). |
 | `useSurface(session, surfaceId)` | `SurfaceInfo`, or `undefined` before the start |
 | `useSurfaceNode(session, surfaceId, nodeId)` | `ViewNode`, or `undefined` |
 | `useSurfaceChildren(session, surfaceId, nodeId)` | Child ids |
 | `SurfaceComponentProps` | Type of the props of your component: `node`, `view`, `children` |
+
+### A table window and its limits
+
+One long cell does not stop a `TableWindow`:
+
+- A text that is longer than `maxTextLength` of the session (262,144 characters by default) is cut to that length and ends with "…". `readRows` still has the whole text.
+- When the rows of the window are together larger than `maxEventBytes`, the window is sent again with an equal share of text for each cell. Longer texts are cut to the share and end with "…".
+- For every other refusal, `show`, `refresh` and `setRowCount` return `false`, the last good rows stay, and `lastError` has the `ReceiveResult` of the session with its `code` and `message`. After a call that worked it is `undefined`.
+
+`createTableWindow` throws `RangeError` only for wrong options. When the session refuses the first event, for example because it has `maxSurfaces` already, the surface does not exist and `lastError` says why. The next `show` sends the start again. So read `lastError` once after `createTableWindow`, and when a method returns `false`.
 
 ## `./inspect`
 

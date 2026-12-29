@@ -1,6 +1,6 @@
 # Open GenUI Protocol
 
-Open GenUI Protocol (`v0.4.0`, active 0.x release) is an MIT-licensed TypeScript library by [Phil Li (Haoyang Li)](https://www.haoyangli.com) ([`@phil8-li`](https://github.com/phil8-li)) that turns a stream of JSON events or Markdown + declarative tags into an interactive interface. A model, a tool or a server describes forms, tables, charts, diagrams, metrics and controls. Your application shows them, keeps what the user types while the stream goes on, and decides which actions run.
+Open GenUI Protocol (`v0.5.0`, active 0.x release) is an MIT-licensed TypeScript library by [Phil Li (Haoyang Li)](https://www.haoyangli.com) ([`@phil8-li`](https://github.com/phil8-li)) that turns a stream of JSON events or Markdown + declarative tags into an interactive interface. A model, a tool or a server describes forms, tables, charts, diagrams, metrics and controls. Your application shows them, keeps what the user types while the stream goes on, and decides which actions run.
 
 [Interactive demo](https://phil8-li.github.io/open-genui-protocol/) · [Setup guide](https://phil8-li.github.io/open-genui-protocol/setup.md) · [Compare approaches](https://phil8-li.github.io/open-genui-protocol/compare/) · [Agent index](https://phil8-li.github.io/open-genui-protocol/llms.txt)
 
@@ -22,18 +22,46 @@ There is no runtime dependency. React is an optional peer, only for the `./react
 
 ## Install
 
-The package is not on the npm registry. Install one commit from GitHub:
+The package is not on the npm registry. Install one commit from GitHub (omit `react react-dom` if you only use `./surface`, `./compile`, or `./dom`):
 
 ```sh
 mkdir genui-quickstart
 cd genui-quickstart
 npm init -y
-npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/c2f72307b191a0f5074d6c1cf6e7e73f2a848c05
+npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/c2f72307b191a0f5074d6c1cf6e7e73f2a848c05 react react-dom
 ```
 
 You need Node.js 22 or newer for the tools. The code is ES modules only.
 
-## Quickstart
+## First card in 30 seconds (Protocol 2)
+
+Save this as `card.mjs` in the same folder. It compiles a plain Markdown table into a Protocol 2 comparable card with zero-based bars:
+
+```js
+import { createElement } from "react"
+import { renderToStaticMarkup } from "react-dom/server"
+import { compilePlainTable } from "@phil8-li/open-genui-protocol/compile"
+import { ComparableTableCard } from "@phil8-li/open-genui-protocol/react"
+
+const answer = `
+| Route | Time | Fare |
+| --- | ---: | ---: |
+| Tram 4 | 24 min | $2.50 |
+| Bus 9 | 31 min | $2.00 |
+| Ferry | 18 min | $6.25 |`
+
+const result = compilePlainTable(answer)
+if (!result.ok) throw new Error(result.message)
+console.log(`<!doctype html><meta charset="utf-8"><title>Card</title>${renderToStaticMarkup(createElement(ComparableTableCard, { table: result.table }))}`)
+```
+
+Run it and open the generated file (no server and no wait; interactive column sorting activates when React runs in the page):
+
+```sh
+node card.mjs > card.html
+```
+
+## Streaming form quickstart (`./dom`)
 
 Save this as `index.html` in the same folder. A form arrives, the price changes while you type, and the button works when the producer is done.
 
@@ -69,8 +97,8 @@ Save this as `index.html` in the same folder. A form arrives, the price changes 
       { id: "sum", type: "text", text: { $bind: "/total" } },
       { id: "book", type: "button", text: "Book", action: { name: "book", args: { who: { $input: "name" }, total: { $bind: "/total" } } } },
     ] } })
-    setTimeout(() => send("surface.updated", { baseRevision: 0, nextRevision: 1, patch: [{ op: "data", path: "/total", value: "$118" }] }), 4000)
-    setTimeout(() => send("surface.completed", { revision: 1 }), 8000)
+    setTimeout(() => send("surface.updated", { baseRevision: 0, nextRevision: 1, patch: [{ op: "data", path: "/total", value: "$118" }] }), 3000)
+    setTimeout(() => send("surface.completed", { revision: 1 }), 4000)
   </script>
 </body>
 </html>
@@ -82,9 +110,9 @@ Serve the folder with any static server and open `http://127.0.0.1:8080/`:
 python3 -m http.server 8080 --bind 127.0.0.1
 ```
 
-Type a name at once. The price goes from $120 to $118 and your text, cursor and focus stay. After 8 seconds, press Book.
+Type a name at once. The price goes from $120 to $118 and your text, cursor and focus stay. After 4 seconds, press Book.
 
-Next: [connect your transport](docs/PROTOCOL.md), [style the elements or use React](docs/RENDERERS.md), or run without a DOM (`node examples/headless.mjs` in a clone). [examples/interactive-surface](examples/interactive-surface/README.md) is a whole page: four agents, one connection, a service with a ledger, and a reload.
+Next: [connect your transport](docs/PROTOCOL.md), [style the elements or use React](docs/RENDERERS.md), run the Protocol 2 examples in a clone (`node examples/headless.mjs`, `node examples/end-to-end-card/run.mjs`, [examples/end-to-end-card](examples/end-to-end-card/README.md), and [examples/interactive-surface](examples/interactive-surface/README.md)). Legacy Protocol 1 compatibility demos remain in `example.mjs` and root `index.html`.
 
 ## Main concepts
 
@@ -103,11 +131,11 @@ Next: [connect your transport](docs/PROTOCOL.md), [style the elements or use Rea
 
 | Entry point | Use it for |
 | --- | --- |
-| `@phil8-li/open-genui-protocol/surface` | The headless session for nested interfaces (protocol 2). Start here. |
-| `@phil8-li/open-genui-protocol/compile` | Streaming compiler from Markdown, tags, and reactive state to protocol 2 events |
+| `@phil8-li/open-genui-protocol/surface` | The headless session for nested interfaces (protocol 2), with atomic whole-surface `validateSurface` rollback. Start here. |
+| `@phil8-li/open-genui-protocol/compile` | Streaming compiler from Markdown, tags, and reactive state to protocol 2 events, plus `compilePlainTable` for plain Markdown/JSON tables |
 | `@phil8-li/open-genui-protocol/dom` | The DOM renderer for a session (25 built-in components) |
 | `@phil8-li/open-genui-protocol/theme` | Optional zero-specificity light/dark semantic stylesheet for `./dom` |
-| `@phil8-li/open-genui-protocol/react` | Hooks and a component for a session, with your own React components |
+| `@phil8-li/open-genui-protocol/react` | Hooks, `Surface`, read-only `ComparableTableCard`, and 1M-cell windowed `createTableWindow` + `VirtualizedTable` |
 | `@phil8-li/open-genui-protocol/inspect` | Recording, redaction, replay, trace reading, and native descriptors |
 | `@phil8-li/open-genui-protocol` | Version 0.1.0: flat surfaces with 4 item types, replay and a keyed renderer (protocol 1) |
 | `@phil8-li/open-genui-protocol/events` | The strict protocol 1 parser and the compact frame |

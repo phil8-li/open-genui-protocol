@@ -266,3 +266,6 @@ export function Surface(props) {
         fallback,
     })), info.status !== "failed" ? null : renderAlert ? renderAlert(info) : createElement("p", { role: "alert", "data-surface-alert": "true" }, info.error ? `${info.error.code}: ${info.error.message}` : "Surface failed."));
 }
+export { ComparableTableCard } from "./react-comparable-table.js";
+export { VirtualizedTable } from "./react-virtual-table.js";
+export { createTableWindow } from "./table-window.js";

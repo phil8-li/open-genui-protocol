@@ -4,38 +4,44 @@ For the next maintainer. How to work on the code is in [AGENTS.md](../AGENTS.md)
 
 ## State
 
-Version 0.3.0 has two generations in one package:
+Version 0.5.0 ships nine ES module entry points across two protocol generations with zero runtime dependencies (React is an optional peer for `./react`):
 
-- **Protocol 1**: `.`, `./events` and `./tree`, from 0.1.0. They get corrections and no new features. Do not remove them. Consumers pin commits, so nobody can count them.
-- **Protocol 2**: `./surface`, `./dom`, `./react` and `./inspect`. New work goes here.
+- **Protocol 1 (frozen contract)**: `.`, `./events`, and `./tree`, from 0.1.0. Bugfixes only; do not add new features or remove exports. Legacy `example.mjs`, root `index.html`, `fixtures/consumer.mts`, `test.mjs`, `tests/tree-events.test.mjs`, and `tests/renderer-conflicts.test.mjs` remain intact.
+- **Protocol 2 (active)**: `./surface`, `./compile`, `./dom`, `./theme`, `./react`, and `./inspect`. All new work lands here.
 
-## Checked for 0.2.0
+## Checked for 0.4.0
 
-- Clean clones on Node.js 22.24.0, 24.24.0 and 26.8.2, with all tests, the packed archive and the site checks.
-- The 74 tests, both browser scripts and the consumer of 0.1.0 pass with the new `dist/`.
-- 100,000 random operations against a simple tree for each of the two trees, 3,000 streams in random order, and 600 seconds in real time: 0 wrong states.
-- Old, new and old version on 1,000 surfaces and on 1,000 stored states: no difference.
+- Streaming compiler (`./compile`) from Markdown, declarative JSX-like tags, and closed step-bounded arithmetic expressions (`./expr`) to Protocol 2 events, with async asset resolution and chunk-split determinism.
+- Local reactive values (`root.state`, `state` op, `$state`, `stateKey`, `localAction`, `getState`, `setState`) and 12 new built-in components (`card`, `metric`, `badge`, `tabs`, `tab`, `slider`, `stepper`, `diff`, `timeline`, `markdown`, `diagram`, `sandbox`) with opt-in zero-specificity `./theme` stylesheet and `describeSurface` / `createNativeAdapter` in `./inspect`.
+- Hot-path optimizations (P1–P13) verified against 0.3.0 (`bench-v04.mjs`), plus Node.js 22, 24, and 26 clean-clone verification and Chrome 160 integration checks.
 
-## Checked for 0.2.1
+## Checked for 0.5.0
 
-- `action.last`, every order of results, late answers of earlier attempts, and two pages with one id: a random test against a simple list, and 24 breaks of one line each that the tests notice.
-- Checkpoints from 0.2.0 to this version and back, with the real files of both.
-- The answer at each control in Chromium: one text change in one `role="status"` element, and the description of the control.
+- **Plain Table -> Comparable Card (`./compile` + `./react`)**:
+  - `compilePlainTable` reuses the single shared table parser extracted into `src/table-text.ts` (zero duplicate parser).
+  - Two labeled sets, written by a generator from templates, checked by a second author and locked by checksum: 100 samples (35 TP / 0 FP / 65 TN / 0 FN) and 1,000 samples (420 TP / 0 FP / 580 TN / 0 FN, 0 unsafe passed). **The 100% precision and recall are results on this template data.** They show that the code follows the written rules. They do not measure real answers of a model.
+  - Review found columns outside the templates that got a wrong bar: compact dates, releases, ticket and employee numbers, PINs, standings, `1.234 €`, and cells that contradict the heading. They are refused now and have their own tests. The list of heading words is closed, so other names of codes can still pass.
+  - `ComparableTableCard` verified in real Chrome 160 across 390 px mobile and 1280 px desktop, light, dark, and `forced-colors: active` (bar borders visible without background colors), `>= 44×44 px` header button targets, keyboard navigation (`Tab`, `Enter`, `Space`), full `aria-sort` cycle (`ascending` -> `descending` -> `none`), read-only checkpoint invariance, and strictly single-card rendering across streaming disconnect & reconnect/replay.
+- **Whole-Surface Atomic Validation & Rollback (`./surface`)**:
+  - `validateSurface(candidate)` (`SurfaceCandidate`, `SurfaceVerdict`, `SurfaceCode` `"validation_failed"`) runs inside the commit transaction after cleanup and before notifications, guarded against host re-entrancy, and also validates each surface during `restore`.
+  - 100,000 injected faults (`SURFACE_VALIDATION_FAULTS=100000`, seed `20261230`: patch errors, limits, validator refusals, validator throws, cleanup faults, re-entrant callbacks across all four surface events and held-event drains) against a twin session: **0 leaked partial states**.
+  - Small updates against `81a194f`, in turn: 0 to 7% slower at the CPU median without a validator, and 2 to 8% slower with one (limit 10%). [All numbers](PERFORMANCE.md#v050-vs-v040)
+- **1,000,000 Cells (100,000 × 10) Virtualized Grid (`./react`)**:
+  - `createTableWindow` + `VirtualizedTable` keep `DEFAULT_LIMITS` completely unmodified (`maxNodes: 10,000`, `maxOps: 256`, `maxEventBytes: 4 MiB`), maintaining at most 120 active rows + 2 pinned rows in the surface.
+  - **Protocol sweep (`tests/virtual-table.test.mjs`)**: all 1,000,000 cells go through a real session in windows of 120 rows, and each value is compared: 835 events, at most 240 operations in one, 0 refusals, 0 wrong values.
+  - **Growth in Chrome (`tests/virtual-table-browser.mjs`)**: 391 calls of `setRowCount`, 256 rows more each time, bring the list to 100,000 rows. These events carry the row count and not the cells. Only rows that a test scrolls to are sent.
+  - Chrome 160 on that 100,000 × 10 list: max **300** simultaneously mounted DOM cells (budget `<= 2,000`), combined p95 update/scroll latency **2.1 ms** (p50 **0.3 ms**, budget `<= 16 ms`), **0** focus losses across wheel scroll, jump scroll, keyboard navigation, and 500 live `refresh` calls, and verified Chromium `Accessibility.getFullAXTree` grid semantics (`role="grid"`, `aria-rowcount="100000"`, `aria-colcount="10"`, `aria-rowindex`, `aria-colindex`, roving `tabIndex`).
+- **End-to-End Example & Onboarding**:
+  - `examples/end-to-end-card/` (zero paid model): headless `run.mjs` wired into `npm run test:smoke` + browser page using `@phil8-li/open-design-system`'s `ProposalBlock` and `DocumentLink` (pinned to `ee0f5a3`), proving disconnect/replay single-card rendering, `too_large` & `malformed_json` plain-text fallbacks, single-execution idempotency on rapid double-click, and stale revision / stale action-failure rejection.
+  - `README.md` 30-second Protocol 2 `card.mjs` first step extracted and executed verbatim in a clean empty directory against the packed tarball inside `tests/packed-consumer.mjs` alongside `consumer.mts` (0.1.0), `consumer-session.mts` (0.2.0), `consumer-v04.mts` (0.4.0), and `consumer-v05.mts` (0.5.0).
+  - Full unit suite: **578 tests passing**, clean `dist/`, `site/check.mjs --only static`, and `site/aeo-gen.mjs --check`.
 
-## Checked for 0.3.0
+## Not checked, or open gaps
 
-- Host-controlled scopes (`scope`, `setScope`), scoped action ids, `scope_mismatch` restore checks, `missing_epoch` after closing a previously scoped surface, retired-epoch retention across restore, and `inputRetention: "visible"`.
-- Password redaction across reclassified text-to-password fields (including restored ledger items), metadata tag allowlisting in `redactEvent` / `createRecorder`, and password omission in `toFlatState`.
-- `./dom` opening-bound controls, deferred composition flush on control removal, composition healing precaution, deferred-removal queue cleanup, hidden-container focus recovery, closed-surface root attribute cleanup, and password conflict masking (`"Updated."`, including mid-composition).
-- `./react` view-keyed remounting on close/reopen and scope switch in the same task, verified in Node and Chrome 159.
-- Seeded adversarial multi-scope isolation tests, Chrome 159 integration tests (including CDP IME composition), packed consumer compatibility checks, and `node examples/palette-scopes.mjs`.
-
-## Not checked, or not good enough
-
-- Everything that [COMPATIBILITY.md](COMPATIBILITY.md) marks as not tested. First of all: Safari, Firefox, a system input method, a screen reader, React 18 in a browser, and Node.js 26 locally (covered in CI).
-- `npm audit` did not run. Run it once.
-- Four size targets and one memory target are missed; 0.3.0 raised the `./surface`, `./dom`, and `./react` size budgets for scope isolation, retention, secret redaction, and renderer fixes. [The values](PERFORMANCE.md#size)
-- The wall-clock values were measured on a busy machine.
+- Everything that [COMPATIBILITY.md](COMPATIBILITY.md) marks as not tested: Safari as an application, Firefox, physical mobile touch keypads, system input methods, real assistive technology / screen readers (Chromium AXTree proves ARIA semantics only), and React 18 in a browser.
+- `examples/end-to-end-card/` streams bare Protocol 2 events through `src/feed.mjs`; chat reply-profile envelope framing waits on `open-resumable-chat-stream` PR #1 merging `examples/reply-profile/` to `main`.
+- Pre-release pin step: after merging to `main`, run `node site/pin.mjs <release commit> && node site/aeo-gen.mjs` in its own commit (see [AGENTS.md](../AGENTS.md#release)) so `node site/aeo-audit.mjs` clears the pinned-commit version check.
+- Local verification ran on Node.js v26.8.2 and Chrome 160 on macOS; run CI across Node.js 22, 24, and 26 on Linux before publishing.
 
 ## Limits that come from the protocol
 

@@ -22,6 +22,7 @@ export class Entry {
     placed = 0;
     listed = 0;
     settled = 0;
+    kept = 0;
     wire;
     made;
     constructor(id, type, wire, props, parent, at, born) {
@@ -191,6 +192,7 @@ export class LiveTree {
     batch;
     invalid;
     longest = 0;
+    open;
     constructor(id, limits, rules) {
         this.root = new Entry(id, "", undefined, {}, null, 0, 0);
         this.root.kids = [];
@@ -213,11 +215,15 @@ export class LiveTree {
         throw new Error("The child list lost a node");
     }
     childIds(entry) {
-        return entry.ids ??= entry.kids?.length ? Object.freeze(entry.kids.map((kid) => kid.id)) : NONE;
+        if (entry.ids)
+            return entry.ids;
+        this.keep(entry);
+        return entry.ids = entry.kids?.length ? Object.freeze(entry.kids.map((kid) => kid.id)) : NONE;
     }
     snapshot(entry = this.root) {
         if (entry.snap)
             return entry.snap;
+        this.keep(entry);
         const { source } = entry, node = { id: entry.id, type: entry.type };
         for (const key in source)
             if (key !== "id" && key !== "type" && key !== "children")
@@ -227,6 +233,7 @@ export class LiveTree {
         return entry.snap = Object.freeze(node);
     }
     viewOf(entry) {
+        this.keep(entry);
         const props = { ...entry.props };
         put(props, entry.links.quick, entry.shown);
         entry.shown = undefined;
@@ -239,6 +246,67 @@ export class LiveTree {
     }
     allCells() { return this.cells; }
     get hasState() { return this.names > 0; }
+    hold() { this.open = { stamp: ++this.stamp, marks: [], log: undefined, pool: undefined, fresh: undefined }; }
+    seal() { this.open = undefined; }
+    keep(entry) {
+        const { open } = this;
+        if (!open || entry.kept === open.stamp || entry.born === open.stamp)
+            return;
+        entry.kept = open.stamp;
+        open.marks.push({ entry, view: entry.view, shown: entry.shown, snap: entry.snap, ids: entry.ids, links: entry.links, acting: this.acting.has(entry) });
+    }
+    revert() {
+        const { open } = this;
+        if (!open)
+            return;
+        this.open = undefined;
+        const { stamp, marks, log, pool, fresh } = open;
+        for (let i = marks.length - 1; i >= 0; i--) {
+            const mark = marks[i], { entry } = mark;
+            if (!entry) {
+                const { list, was, views } = mark;
+                for (let at = mark.from; at < mark.to; at++) {
+                    list[at].view = undefined;
+                    list[at].shown = was;
+                }
+                for (let at = 0; at < views.length; at += 2) {
+                    const one = views[at];
+                    one.view = views[at + 1];
+                    one.shown = undefined;
+                }
+                continue;
+            }
+            if (entry.links !== mark.links) {
+                this.unlink(entry);
+                if (mark.links)
+                    this.attach(entry, mark.links);
+            }
+            if (mark.acting)
+                this.acting.add(entry);
+            else
+                this.acting.delete(entry);
+            entry.view = mark.view;
+            entry.shown = mark.shown;
+            entry.snap = mark.snap;
+            entry.ids = mark.ids;
+        }
+        if (log)
+            for (let i = log.length - 1; i >= 0; i--)
+                this.undo(log[i]);
+        if (fresh)
+            for (const entry of fresh) {
+                this.unlink(entry);
+                this.index.delete(entry.id);
+            }
+        if (pool) {
+            for (const entry of pool.values())
+                if (entry.born !== stamp) {
+                    this.index.set(entry.id, entry);
+                    this.adopt(entry);
+                }
+            this.adopt(this.root);
+        }
+    }
     apply(patch, longest = 0) {
         return this.run(longest, () => {
             for (let i = 0; i < patch.length; i++) {
@@ -266,32 +334,25 @@ export class LiveTree {
         });
     }
     run(longest, work) {
-        this.stamp++;
+        this.hold();
         this.longest = longest;
+        const open = this.open;
+        let done = false;
         try {
             work();
             this.place();
-            return this.commit();
-        }
-        catch (error) {
-            this.place();
-            if (this.log)
-                for (let i = this.log.length - 1; i >= 0; i--)
-                    this.undo(this.log[i]);
-            if (this.fresh)
-                for (const { id } of this.fresh)
-                    this.index.delete(id);
-            if (this.pool) {
-                for (const entry of this.pool.values())
-                    if (entry.born !== this.stamp) {
-                        this.index.set(entry.id, entry);
-                        this.adopt(entry);
-                    }
-                this.adopt(this.root);
-            }
-            throw error;
+            const commit = this.commit();
+            done = true;
+            return commit;
         }
         finally {
+            if (!done)
+                this.place();
+            open.log = this.log;
+            open.pool = this.pool;
+            open.fresh = this.fresh;
+            if (!done)
+                this.revert();
             this.log = this.pool = this.fresh = this.paths = this.invalid = this.batch = undefined;
         }
     }
@@ -698,6 +759,10 @@ export class LiveTree {
         }
         if (names > this.maxState || size > 2 * this.maxState + 1024 || (stateBytes > this.stateBytes && this.dataBytes + stateBytes > this.limits.maxDataBytes))
             return undefined;
+        if (this.open) {
+            (this.open.log ??= []).push({ op: "cells", cells: this.cells, names: this.names, bytes: this.stateBytes });
+            this.cells = new Map(this.cells);
+        }
         this.names = names;
         this.stateBytes = stateBytes;
         this.stamp++;
@@ -723,13 +788,19 @@ export class LiveTree {
     }
     attached(entry) { return this.index.get(entry.id) === entry; }
     link(entry) {
-        if (this.rules.acts(entry.type))
-            this.acting.add(entry);
-        const links = entry.links = linksOf(entry.source, this.rules.keyed(entry.type));
-        if (!links)
-            return;
-        if (links.quick !== undefined && !this.rules.quick(entry.type, entry.source, links.quick))
+        const acts = this.rules.acts(entry.type), links = linksOf(entry.source, this.rules.keyed(entry.type));
+        if (links?.quick !== undefined && !this.rules.quick(entry.type, entry.source, links.quick))
             links.quick = undefined;
+        if (!acts && !links)
+            return;
+        this.keep(entry);
+        if (acts)
+            this.acting.add(entry);
+        if (links)
+            this.attach(entry, links);
+    }
+    attach(entry, links) {
+        entry.links = links;
         for (const keys of links.paths)
             this.bound.add(keys, entry);
         for (const name of links.names) {
@@ -748,6 +819,7 @@ export class LiveTree {
         }
     }
     unlink(entry) {
+        this.keep(entry);
         this.acting.delete(entry);
         const { links } = entry;
         if (!links)
@@ -767,9 +839,11 @@ export class LiveTree {
         }
     }
     stale(entry) {
-        entry.snap = undefined;
-        for (let up = entry.parent; up?.snap; up = up.parent)
-            up.snap = undefined;
+        for (let up = entry; up && (up === entry || up.snap); up = up.parent)
+            if (up.snap) {
+                this.keep(up);
+                up.snap = undefined;
+            }
     }
     moved(entry, placed) {
         if (entry.placed === this.stamp || (this.pool && !this.attached(entry)) || (entry.born === this.stamp && entry.parent.born === this.stamp))
@@ -778,6 +852,8 @@ export class LiveTree {
         placed.push(entry);
     }
     reorder(entry) {
+        if (entry.ids)
+            this.keep(entry);
         entry.ids = undefined;
         this.stale(entry);
     }
@@ -901,7 +977,8 @@ export class LiveTree {
         this.reorder(entry);
     }
     touch(entries, before, after, updated, other) {
-        const { stamp, rules } = this;
+        const { stamp, rules, open } = this;
+        let group, old;
         let same, type, prop, look, usable = false, equalLook = false;
         for (const entry of entries) {
             if (entry.listed === stamp || entry.born === stamp)
@@ -911,7 +988,11 @@ export class LiveTree {
                 if (type !== entry.type || prop !== quick) {
                     type = entry.type;
                     prop = quick;
-                    const was = rules.fit(type, prop, before);
+                    if (group) {
+                        group.to = updated.length;
+                        group = undefined;
+                    }
+                    const was = old = rules.fit(type, prop, before);
                     look = rules.fit(type, prop, after);
                     usable = was !== undefined && look !== undefined;
                     equalLook = usable && equal(was, look);
@@ -919,6 +1000,10 @@ export class LiveTree {
                 if (usable) {
                     if (equalLook)
                         continue;
+                    if (!group && open)
+                        open.marks.push(group = { list: updated, from: updated.length, to: 0, was: old, views: [] });
+                    if (group && entry.shown === undefined)
+                        group.views.push(entry, entry.view);
                     entry.view = undefined;
                     entry.shown = look;
                     entry.settled = entry.listed = stamp;
@@ -930,9 +1015,15 @@ export class LiveTree {
                 continue;
             if (entry.shown !== undefined)
                 this.viewOf(entry);
+            if (group) {
+                group.to = updated.length;
+                group = undefined;
+            }
             entry.listed = stamp;
             updated.push(entry);
         }
+        if (group)
+            group.to = updated.length;
     }
     isSettled(entry) { return entry.settled === this.stamp; }
 }

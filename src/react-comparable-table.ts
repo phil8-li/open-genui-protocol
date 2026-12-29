@@ -1,4 +1,5 @@
 import {
+  Fragment,
   createElement,
   useCallback,
   useMemo,
@@ -6,6 +7,7 @@ import {
   useSyncExternalStore,
   type CSSProperties,
   type ReactElement,
+  type ReactNode,
 } from "react"
 import type { PlainTableColumn, PlainTableModel, PlainTableRow } from "./plain-table-types.ts"
 import type { SurfaceChange, SurfaceInfo, SurfaceSession, SurfaceView, ViewNode, WireRoot } from "./surface-types.ts"
@@ -13,6 +15,8 @@ import type { SurfaceChange, SurfaceInfo, SurfaceSession, SurfaceView, ViewNode,
 export type ComparableTableCardProps = Readonly<{
   /** What a screen reader hears after a sort. Default: English. `sort` is "none" for the original order. */
   announce?: (column: string, sort: "ascending" | "descending" | "none") => string
+  /** Draws the message of a failed surface in place of the default alert. Return null when the page says it already. */
+  renderAlert?: (info: SurfaceInfo) => ReactNode
 }> & (
   | Readonly<{ table: PlainTableModel; session?: undefined; surfaceId?: undefined; nodeId?: undefined }>
   /** Follows the surface. `nodeId` names the table. Default: the first `table` in document order. */
@@ -22,6 +26,36 @@ export type ComparableTableCardProps = Readonly<{
 type SortDirection = "ascending" | "descending"
 type SortState = Readonly<{ key: string; direction: SortDirection }>
 type SurfaceToken = Readonly<{ view: SurfaceView; snap: WireRoot; info: SurfaceInfo }>
+type TableIdentity = Readonly<{
+  mode: "table" | "session"
+  session: SurfaceSession | undefined
+  view: SurfaceView | undefined
+  surfaceId: string | undefined
+  nodeId: string | undefined
+  epoch: string
+  tableSig: string
+}>
+
+function sameIdentity(a: TableIdentity, b: TableIdentity): boolean {
+  return (
+    a.mode === b.mode &&
+    a.session === b.session &&
+    a.view === b.view &&
+    a.surfaceId === b.surfaceId &&
+    a.nodeId === b.nodeId &&
+    a.epoch === b.epoch &&
+    a.tableSig === b.tableSig
+  )
+}
+
+function tableSignature(model: PlainTableModel): string {
+  let sig = model.label
+  for (let i = 0; i < model.columns.length; i++) {
+    const col = model.columns[i]
+    sig += `\0${col.key}:${col.label}`
+  }
+  return sig
+}
 
 const NOOP = (): void => {}
 const tokenCache = new WeakMap<SurfaceView, SurfaceToken>()
@@ -81,10 +115,12 @@ function readSurfaceTable(token: SurfaceToken, nodeId: string | undefined): Plai
     : "Table"
 
   const rawCols = Array.isArray(tableNode.props.columns) ? tableNode.props.columns : []
+  const seenKeys = new Set<string>()
   const columns: PlainTableColumn[] = []
   for (let i = 0; i < rawCols.length; i++) {
     const item = rawCols[i]
-    if (!isRecord(item) || typeof item.key !== "string" || item.key.length === 0) continue
+    if (!isRecord(item) || typeof item.key !== "string" || item.key.length === 0 || seenKeys.has(item.key)) continue
+    seenKeys.add(item.key)
     columns.push({
       key: item.key,
       label: typeof item.label === "string" ? item.label : item.key,
@@ -158,6 +194,8 @@ const SCROLL_BOX_STYLE: CSSProperties = {
   maxInlineSize: "100%",
   overflowX: "auto",
   boxSizing: "border-box",
+  borderRadius: "inherit",
+  outlineOffset: "-2px",
 }
 
 const TABLE_STYLE: CSSProperties = {
@@ -244,8 +282,22 @@ const BAR_TRACK_STYLE: CSSProperties = {
   inlineSize: "100%",
   marginBlockStart: "6px",
   lineHeight: 0,
+  border: "1px solid transparent",
   borderRadius: "3px",
+  boxSizing: "border-box",
   background: "var(--genui-sunken, color-mix(in srgb, CanvasText 10%, transparent))",
+  backgroundClip: "padding-box",
+}
+
+const ALERT_STYLE: CSSProperties = {
+  margin: 0,
+  paddingBlock: "var(--genui-space-3, 12px)",
+  paddingInline: "var(--genui-space-4, 16px)",
+  borderTop: "1px solid var(--genui-negative, currentColor)",
+  background: "var(--genui-negative-soft, Canvas)",
+  color: "var(--genui-negative, CanvasText)",
+  fontSize: "var(--genui-text-sm, 13px)",
+  lineHeight: 1.4,
 }
 
 const SR_ONLY_STYLE: CSSProperties = {
@@ -261,14 +313,11 @@ const SR_ONLY_STYLE: CSSProperties = {
 }
 
 export function ComparableTableCard(props: ComparableTableCardProps): ReactElement | null {
-  const { announce } = props
+  const { announce, renderAlert } = props
   const directTable = "table" in props ? props.table : undefined
   const session = "session" in props ? props.session : undefined
   const surfaceId = "surfaceId" in props ? props.surfaceId : undefined
   const nodeId = "nodeId" in props ? props.nodeId : undefined
-
-  const [sort, setSort] = useState<SortState | null>(null)
-  const [statusText, setStatusText] = useState("")
 
   const subscribe = useCallback(
     (onChange: () => void) => {
@@ -292,15 +341,60 @@ export function ComparableTableCard(props: ComparableTableCardProps): ReactEleme
 
   const model = directTable ?? surfaceModel
 
-  const comparableKeys = useMemo(() => {
-    const keys = new Set<string>()
-    if (!model) return keys
+  const currentIdentity: TableIdentity = directTable
+    ? {
+        mode: "table",
+        session: undefined,
+        view: undefined,
+        surfaceId: directTable.surfaceId,
+        nodeId: undefined,
+        epoch: directTable.epoch,
+        tableSig: tableSignature(directTable),
+      }
+    : {
+        mode: "session",
+        session,
+        view: token?.view,
+        surfaceId,
+        nodeId,
+        epoch: token?.info.epoch ?? "",
+        tableSig: "",
+      }
+
+  const [local, setLocal] = useState<{
+    id: TableIdentity
+    sort: SortState | null
+    statusText: string
+  }>(() => ({ id: currentIdentity, sort: null, statusText: "" }))
+
+  const identityChanged = !sameIdentity(local.id, currentIdentity)
+  if (identityChanged) {
+    setLocal({ id: currentIdentity, sort: null, statusText: "" })
+  }
+  const sort = identityChanged ? null : local.sort
+  const statusText = identityChanged ? "" : local.statusText
+
+  const columns = useMemo(() => {
+    if (!model) return []
+    const seen = new Set<string>()
+    const out: PlainTableColumn[] = []
     for (let i = 0; i < model.columns.length; i++) {
       const col = model.columns[i]
+      if (!col || typeof col.key !== "string" || col.key.length === 0 || seen.has(col.key)) continue
+      seen.add(col.key)
+      out.push(col)
+    }
+    return out
+  }, [model])
+
+  const comparableKeys = useMemo(() => {
+    const keys = new Set<string>()
+    for (let i = 0; i < columns.length; i++) {
+      const col = columns[i]
       if (typeof col.unit === "string") keys.add(col.key)
     }
     return keys
-  }, [model])
+  }, [columns])
 
   const activeSort = sort && comparableKeys.has(sort.key) ? sort : null
 
@@ -350,7 +444,23 @@ export function ComparableTableCard(props: ComparableTableCardProps): ReactEleme
     }
   }
 
-  if (!model) return null
+  const failedInfo = !directTable && token?.info.status === "failed" ? token.info : null
+  const alertNode: ReactNode =
+    failedInfo === null
+      ? null
+      : renderAlert
+        ? renderAlert(failedInfo)
+        : createElement(
+            "p",
+            { role: "alert", "data-comparable-alert": "true", style: ALERT_STYLE },
+            failedInfo.error ? `${failedInfo.error.code}: ${failedInfo.error.message}` : "Surface failed.",
+          )
+
+  if (!model) {
+    return alertNode === null || alertNode === undefined || typeof alertNode === "boolean"
+      ? null
+      : createElement(Fragment, null, alertNode)
+  }
 
   const streaming = !directTable && token?.info.status === "streaming"
   const isComparable = comparableKeys.size > 0
@@ -369,11 +479,11 @@ export function ComparableTableCard(props: ComparableTableCardProps): ReactEleme
       next = null
       nextDir = "none"
     }
-    setSort(next)
-    setStatusText(announce ? announce(col.label, nextDir) : defaultAnnouncement(col.label, nextDir))
+    const nextStatus = announce ? announce(col.label, nextDir) : defaultAnnouncement(col.label, nextDir)
+    setLocal({ id: currentIdentity, sort: next, statusText: nextStatus })
   }
 
-  const headCells = model.columns.map((col) => {
+  const headCells = columns.map((col) => {
     const colComparable = comparableKeys.has(col.key)
     const alignEnd = col.align === "end" || colComparable
     if (!colComparable) {
@@ -421,7 +531,8 @@ export function ComparableTableCard(props: ComparableTableCardProps): ReactEleme
       textAlign: "center",
       flexShrink: 0,
       color: isSorted ? "var(--genui-accent, currentColor)" : "inherit",
-      opacity: isSorted ? 1 : 0.55,
+      fontWeight: isSorted ? 700 : undefined,
+      opacity: 1,
     }
     return createElement(
       "th",
@@ -450,7 +561,7 @@ export function ComparableTableCard(props: ComparableTableCardProps): ReactEleme
     return createElement(
       "tr",
       { key: row.id, "data-row-id": row.id },
-      model.columns.map((col, colIndex) => {
+      columns.map((col, colIndex) => {
         const text = readCellText(row.cells, col.key)
         const colComparable = comparableKeys.has(col.key)
         const isRowHeader = colIndex === 0
@@ -531,7 +642,9 @@ export function ComparableTableCard(props: ComparableTableCardProps): ReactEleme
     createElement("tbody", null, bodyRows),
   )
 
-  if (!isComparable) return tableEl
+  if (!isComparable) {
+    return alertNode ? createElement(Fragment, null, tableEl, alertNode) : tableEl
+  }
 
   return createElement(
     "section",
@@ -539,10 +652,19 @@ export function ComparableTableCard(props: ComparableTableCardProps): ReactEleme
       "data-comparable-table": "",
       "data-comparable-card": "",
       "data-surface-id": model.surfaceId,
-      "aria-label": model.label || "Table",
       style: CARD_STYLE,
     },
-    createElement("div", { style: SCROLL_BOX_STYLE }, tableEl),
+    createElement(
+      "div",
+      {
+        role: "region",
+        tabIndex: 0,
+        "aria-label": model.label || "Table",
+        style: SCROLL_BOX_STYLE,
+      },
+      tableEl,
+    ),
+    alertNode,
     createElement("span", { role: "status", style: SR_ONLY_STYLE }, statusText),
   )
 }

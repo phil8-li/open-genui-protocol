@@ -222,6 +222,98 @@ test("100,000 rows x 10 cols (1,000,000 logical cells) fed in 256-row batches un
   assert.equal(session.surface("inventory"), undefined)
 })
 
+test("a full sweep sends all 1,000,000 cells through a real session with DEFAULT_LIMITS, each with its own value", () => {
+  const ROWS = 100_000, session = createSurfaceSession(), send = session.receive, seen = new Uint8Array(ROWS * 10)
+  let events = 0, refused = 0, wrong = 0, maxOps = 0
+  assert.deepEqual(session.hello().limits, DEFAULT_LIMITS)
+  session.receive = (event) => {
+    const result = send(event)
+    events++
+    if (result.outcome !== "applied") refused++
+    maxOps = Math.max(maxOps, event.data.patch?.length ?? 0)
+    return result
+  }
+  // Each cell holds its own number, so a cell in a wrong place cannot pass.
+  const win = createTableWindow({ session, surfaceId: "sweep", label: "Stock", columns: COLUMNS_10, rowCount: ROWS, readRows: (start, end) => Array.from({ length: end - start }, (_, i) => COLUMNS_10.map((_, c) => (start + i) * 10 + c)) })
+  const view = session.surface("sweep")
+  for (let first = 0; first < ROWS; first += 120) {
+    assert.equal(win.show(first, 120), true)
+    const ids = view.getChildIds("t")
+    assert.equal(ids.length, Math.min(120, ROWS - first))
+    ids.forEach((id, i) => {
+      const { index, cells } = view.getNode(id).props
+      if (index !== first + i) wrong++
+      COLUMNS_10.forEach(({ key }, c) => {
+        const value = (first + i) * 10 + c
+        if (cells[key] === value) seen[value] = 1
+        else wrong++
+      })
+    })
+  }
+  assert.deepEqual({ cells: seen.reduce((sum, one) => sum + one, 0), wrong, refused, events, maxOps, last: win.lastError }, { cells: 1_000_000, wrong: 0, refused: 0, events: 835, maxOps: 240, last: undefined })
+  win.dispose()
+})
+
+test("a cell that is longer than a text can be is cut, and the window goes on", () => {
+  const max = DEFAULT_LIMITS.maxTextLength, long = new Map([[2, "x".repeat(max + 1)], [200, "y".repeat(max * 2)], [201, "z".repeat(max)], [202, "a".repeat(max - 2) + "😀b"]])
+  const session = createSurfaceSession(), win = createTableWindow({ session, surfaceId: "long", label: "Notes", columns: [{ key: "a", label: "A" }], rowCount: 1000, readRows: (s, e) => Array.from({ length: e - s }, (_, i) => [long.get(s + i) ?? "ok"]) })
+  const textOf = (row) => session.surface("long").getNode(`r${row}`).props.cells.a
+  // The first window has one.
+  assert.deepEqual([win.start, win.end, win.lastError], [0, 32, undefined])
+  assert.equal(textOf(2), "x".repeat(max - 1) + "…")
+  assert.equal(win.show(190, 30), true)
+  assert.deepEqual([win.start, win.end, win.lastError], [190, 220, undefined])
+  assert.equal(textOf(200), "y".repeat(max - 1) + "…")
+  assert.equal(textOf(201), long.get(201))
+  // Never half of a character.
+  assert.equal(textOf(202), "a".repeat(max - 2) + "…")
+  assert.equal(textOf(199), "ok")
+  // The limit is that of the session, and a refresh without a change sends nothing.
+  const small = createSurfaceSession({ limits: { maxTextLength: 8 } }), narrow = createTableWindow({ session: small, surfaceId: "s", label: "Notes", columns: [{ key: "a", label: "A" }], rowCount: 3, readRows: (s, e) => Array.from({ length: e - s }, () => ["123456789"]) })
+  assert.equal(small.surface("s").getNode("r0").props.cells.a, "1234567…")
+  const { revision } = small.surface("s").info()
+  assert.equal(narrow.refresh(), true)
+  assert.equal(small.surface("s").info().revision, revision)
+})
+
+test("a window that is larger than one event gets an equal share for each cell", () => {
+  const session = createSurfaceSession(), text = "\u0001".repeat(DEFAULT_LIMITS.maxTextLength)
+  const win = createTableWindow({ session, surfaceId: "wide", label: "Notes", columns: COLUMNS_10, rowCount: 1000, readRows: (s, e) => Array.from({ length: e - s }, (_, i) => COLUMNS_10.map((_, c) => c ? text : `row ${s + i}`)) })
+  assert.deepEqual([win.end, win.lastError], [32, undefined])
+  assert.equal(win.show(500, 120, [0, 999]), true)
+  assert.deepEqual([win.start, win.end, win.lastError], [500, 620, undefined])
+  const { cells } = session.surface("wide").getNode("r500").props
+  assert.equal(cells.c1, "row 500")
+  assert.ok(cells.c2.length > 100 && cells.c2.endsWith("…"))
+  const { revision } = session.surface("wide").info()
+  assert.equal(win.refresh(), true)
+  assert.equal(session.surface("wide").info().revision, revision)
+  win.dispose()
+})
+
+test("a refusal that no shorter cell can cure is in lastError, and the window recovers when the cause is gone", () => {
+  const session = createSurfaceSession({ limits: { maxTextLength: 3 } }), readRows = (s, e) => Array.from({ length: e - s }, () => ["ok"])
+  const win = createTableWindow({ session, surfaceId: "bad", label: "Notes", columns: [{ key: "a", label: "A" }], rowCount: 50, readRows })
+  assert.deepEqual([win.lastError.outcome, win.lastError.code, session.surface("bad"), win.end], ["rejected", "max_text", undefined, 0])
+  // No call says that an absent surface is up to date.
+  assert.deepEqual([win.show(0, 0), win.show(0, 20), win.refresh(), win.setRowCount(0)], [false, false, false, false])
+  assert.equal(win.lastError.code, "max_text")
+
+  const good = createSurfaceSession(), send = good.receive
+  good.receive = () => ({ outcome: "rejected", surfaceId: "g", revision: null, code: "max_surfaces", message: "Full" })
+  const later = createTableWindow({ session: good, surfaceId: "g", label: "Notes", columns: [{ key: "a", label: "A" }], rowCount: 50, readRows })
+  assert.equal(later.lastError.code, "max_surfaces")
+  good.receive = send
+  assert.equal(later.show(10, 20), true)
+  assert.deepEqual([later.lastError, later.start, later.end, good.surface("g").getChildIds("t").length], [undefined, 10, 30, 20])
+  good.receive = () => ({ outcome: "rejected", surfaceId: "g", revision: 1, code: "disposed", message: "Disposed" })
+  assert.equal(later.show(20, 20), false)
+  assert.deepEqual([later.lastError.code, later.start, later.end], ["disposed", 10, 30])
+  good.receive = send
+  // The rows of the window are there still.
+  assert.deepEqual([later.show(10, 20), later.lastError], [true, undefined])
+})
+
 test("window sliding, empty diffs, and bounds clamping", () => {
   const { session, stats } = createMonitoredSession()
   const win = createTableWindow({

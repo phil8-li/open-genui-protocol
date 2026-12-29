@@ -27,6 +27,8 @@ export declare class Entry {
     placed: number;
     listed: number;
     settled: number;
+    /** The transaction that wrote down its caches. */
+    kept: number;
     /** The node as it came, until somebody needs its properties. Most nodes of a long list are never read. */
     private wire;
     private made;
@@ -116,6 +118,7 @@ export declare class LiveTree {
     private batch;
     private invalid;
     private longest;
+    private open;
     constructor(id: string, limits: SurfaceLimits, rules: StoreRules);
     get size(): number;
     get(id: string): Entry | undefined;
@@ -131,7 +134,15 @@ export declare class LiveTree {
     local(name: string): Cell | undefined;
     allCells(): Iterable<[string, Cell]>;
     get hasState(): boolean;
-    /** Applies every operation or none. Throws a Fault after it restored the state. */
+    /** Opens a transaction without an operation. */
+    hold(): void;
+    /** The transaction is final. */
+    seal(): void;
+    /** Before a write to a cache of this node. New nodes go away as a whole, so they need no record. */
+    keep(entry: Entry): void;
+    /** Ends the transaction as if it never began. Every node has the same cached objects again. */
+    revert(): void;
+    /** Applies every operation or none. Throws after it restored the state. After a success the transaction is open. */
     apply(patch: readonly SurfaceOp[], longest?: number): Commit;
     /** Takes a full snapshot. Nodes are matched by id, and what did not change stays the same object. */
     reset({ children, data, state }: WireRoot, longest?: number): Commit;
@@ -175,12 +186,13 @@ export declare class LiveTree {
     private restate;
     private attached;
     private link;
+    private attach;
     private unlink;
     /** An ancestor has a cached snapshot only while all its descendants have one. */
     private stale;
     private moved;
     private reorder;
-    /** Every check passed. From here nothing can fail. */
+    /** Every check passed. From here only a catalog of the host with accessors can fail. */
     private commit;
     /** True when a node from before really has other properties now. */
     private refresh;

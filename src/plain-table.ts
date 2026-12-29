@@ -17,7 +17,7 @@ const MAX_NUMBER = 40
 const MESSAGES: Readonly<Record<PlainTableReason, string>> = {
   too_large: "The table is larger than a limit for its text, rows, columns or cells.",
   no_table: "There is no table. Send one Markdown table, or an array of flat objects.",
-  unsafe_content: "The text has markup, a script address, a template, a hidden character or a forbidden name.",
+  unsafe_content: "The text has markup, a script address, the start of a template (`${`), a hidden character or a forbidden name.",
   malformed_json: "The text begins like JSON and is not valid JSON.",
   malformed_table: "The table needs two or more rows, a name for each column, and the same columns in each row.",
   multiple_tables: "There is more than one table.",
@@ -38,11 +38,13 @@ const HIDDEN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202
 const SCRIPT = /(?:java|vb)script:|data:(?:text\/html|image\/svg|application\/xhtml)|__(?:proto|(?:define|lookup)[gs]etter)__|constructor(?:\.|\[["'`]?)prototype/i
 
 /** Entities that `decode` leaves alone can still hide a character of markup. */
-const reveal = (text: string): string => text.includes("&") ? decode(text).replace(/&(?:#0*(\d{1,7})|#x0*([\da-f]{1,6})|(lt|gt|colon|tab|newline));?/gi, (found, decimal?: string, hex?: string, name?: string) => {
+const revealOnce = (text: string): string => text.includes("&") ? decode(text).replace(/&(?:#0*(\d{1,7})|#x0*([\da-f]{1,6})|(lt|gt|colon|tab|newline));?/gi, (found, decimal?: string, hex?: string, name?: string) => {
   if (name) return ({ lt: "<", gt: ">", colon: ":" } as Record<string, string>)[name.toLowerCase()] ?? " "
   const code = decimal ? Number(decimal) : parseInt(hex!, 16)
   return code <= 0x10ffff ? String.fromCodePoint(code) : found
 }) : text
+/** Twice, because an entity can hide the `&` of another one. A card draws the text as it is, so this guards a host that decodes it again. */
+const reveal = (text: string): string => revealOnce(revealOnce(text))
 
 const looksUnsafe = (text: string): boolean => MARKUP.test(text) || HIDDEN.test(text) || SCRIPT.test(text.replace(/[\u0000- ]+/g, ""))
 /** Checks the text as it is, without its entities, and without the marks of Markdown that could stand inside a word of markup. */
@@ -274,18 +276,28 @@ function readQuantity(text: string): Quantity | undefined {
 const set = (text: string): ReadonlySet<string> => new Set(text.split(" "))
 /** Any of these words says that the numbers are names, dates or ranks. Their plurals count something, so they are not here. */
 const NAMING = set("id ids uid uuid guid sku isbn ean upc code codes zip postal postcode phone telephone tel mobile fax year yr fy date day month quarter week weekday rank ranking position pos place seed version build serial port lat lon lng latitude longitude room gate platform line route flight train track chapter page level floor seat index")
-/** As the last word: "Order number", "Account". But "Number of books" counts books. */
-const NAMING_LAST = set("no num nr number account barcode contact ext extension hotline invoice ref reference")
+/** As the last word: "Order number", "Support ticket". But "Number of books" counts books, and "Ticket price" is a price. */
+const NAMING_LAST = set("no num nr number account barcode contact ext extension hotline invoice ref reference release ticket employee member batch case pin landline call standing season episode")
 /** Alone: "Order" is a place in a row, and "Order value" is a quantity. */
 const NAMING_ALONE = set("n order step stop 年 月 日 周")
-const NAMING_CHINESE = /编号|编码|代码|代号|序号|号码|电话|手机|热线|邮编|条码|账号|工号|学号|年份|年度|日期|月份|星期|排名|排行|名次|位次|版本|型号|单号|房间|楼层|车次|线路|站台|航班/
+const NAMING_CHINESE = /编号|编码|代码|代号|序号|号码|电话|手机|热线|座机|邮编|条码|账号|工号|学号|年份|年度|日期|月份|星期|排名|排行|名次|位次|版本|型号|单号|房间|楼层|车次|线路|站台|航班/
+
+/** "Cost per day" is a cost. */
+const wordsOf = (heading: string): string[] => titled(heading).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word, i, all) => word && word !== "per" && all[i - 1] !== "per")
 
 function namesSomething(heading: string): boolean {
   if (NAMING_CHINESE.test(heading) || /[#№]$/.test(heading)) return true
-  const parts = titled(heading).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)
-  // "Cost per day" is a cost.
-  const words = parts.filter((word, i) => word !== "per" && parts[i - 1] !== "per")
-  return words.some((word) => NAMING.has(word)) || NAMING_LAST.has(words[words.length - 1]) || (words.length === 1 && NAMING_ALONE.has(words[0]))
+  const words = wordsOf(heading)
+  // The last word of "Standing (east)" is "standing".
+  return words.some((word) => NAMING.has(word)) || [heading, heading.replace(/\([^()]*\)$/, "")].some((text) => NAMING_LAST.has(wordsOf(text).at(-1) ?? "")) || (words.length === 1 && NAMING_ALONE.has(words[0]))
+}
+
+/** `20261229`, when the calendar has that day. */
+function isCompactDate(digits: string): boolean {
+  const found = /^((?:1[89]|2[01])\d\d)(\d\d)(\d\d)$/.exec(digits)
+  if (!found) return false
+  const month = Number(found[2]), day = Number(found[3])
+  return month > 0 && month < 13 && day > 0 && day <= new Date(Date.UTC(Number(found[1]), month, 0)).getUTCDate()
 }
 
 /** The unit and the numbers of a column that can be compared. */
@@ -296,7 +308,12 @@ function measure(cells: readonly string[], title: string, isFirst: boolean): { u
     const text = narrow(cell), quantity = text ? readQuantity(text) : undefined
     if (text && !quantity) return undefined
     if (quantity) {
-      quantity.unit ||= common
+      // The heading says which currency the sign stands for.
+      if (!quantity.unit || (quantity.unit === "¥" && (common === "CNY" || common === "JPY"))) quantity.unit = common
+      // "Cost (EUR)" over "$10": one of the two is wrong.
+      if (common && quantity.unit !== common && !(common === "¥" && (quantity.unit === "CNY" || quantity.unit === "JPY"))) return undefined
+      // `1.234 €` is 1234 in half of Europe. `$0.125` has one meaning.
+      if (MONEY_FORMS.has(quantity.unit) && /^[1-9]\d{0,2}\.\d{3}$/.test(quantity.digits)) return undefined
       if (filled.length && filled[0].unit !== quantity.unit) return undefined
       filled.push(quantity)
     }
@@ -307,6 +324,7 @@ function measure(cells: readonly string[], title: string, isFirst: boolean): { u
   // A number without a unit is often a name, so it has more to prove.
   if (!unit && (isFirst || namesSomething(heading)
     || filled.every(({ digits }) => /^(?:19\d\d|20\d\d|2100)$/.test(digits))
+    || filled.every(({ digits }) => isCompactDate(digits))
     || filled.some(({ digits }) => /^\d{10}/.test(digits))
     || (filled.length > 2 && filled.every(({ value }, i) => value === i + 1)))) return undefined
   return { unit, values }

@@ -1,6 +1,6 @@
 {
   "name": "@phil8-li/open-genui-protocol",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -60,10 +60,10 @@
   "scripts": {
     "build": "tsc && tsc --declaration false --removeComments",
     "test": "npm run build && node --test test.mjs tests/*.test.mjs",
-    "test:smoke": "npm run build && node example.mjs && node examples/headless.mjs",
+    "test:smoke": "npm run build && node example.mjs && node examples/headless.mjs && node examples/end-to-end-card/run.mjs",
     "test:regression": "npm test",
     "test:browser": "npm run build && node tests/browser-cdp.mjs",
-    "test:integration": "npm run build && node tests/browser-cdp.mjs && node fixtures/browser-ime.mjs && node tests/surface-browser.mjs --session real && node site/browser-test.mjs",
+    "test:integration": "npm run build && node tests/browser-cdp.mjs && node fixtures/browser-ime.mjs && node tests/surface-browser.mjs --session real && node tests/comparable-table-browser.mjs && node tests/virtual-table-browser.mjs && node site/browser-test.mjs",
     "test:performance": "node --expose-gc bench-extended.mjs",
     "test:stress": "npm run build && node tests/stress/surface-stress.mjs --seconds 30",
     "test:soak": "npm run build && node tests/stress/surface-stress.mjs --seconds 600",

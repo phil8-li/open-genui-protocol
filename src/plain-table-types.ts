@@ -5,7 +5,8 @@ import type { ProtocolEvent, Scalar } from "./surface-types.ts"
 export type PlainTableCell = Scalar
 
 /** Markdown text, JSON text of an array of flat objects, or that array. Every row has the same keys. The first row gives their order, and a key is the
- * heading of its column: `[{ "Route": "Tram 4", "Fare": "$2.50" }, { "Route": "Bus 9", "Fare": "$2.00" }]`. */
+ * heading of its column: `[{ "Route": "Tram 4", "Fare": "$2.50" }, { "Route": "Bus 9", "Fare": "$2.00" }]`. When an object in JSON text has a key twice,
+ * the last value counts and nothing says so, as in `JSON.parse`. */
 export type PlainTableInput = string | readonly Readonly<Record<string, PlainTableCell>>[]
 
 export type PlainTableLimits = Readonly<{
@@ -57,7 +58,8 @@ export type PlainTableReason =
   | "too_large"
   /** No table, a table in a code fence or a quote, or an input that is no text and no array. */
   | "no_table"
-  /** Markup, a script address, a hidden control character, a template or a key such as "__proto__". */
+  /** Markup, a script address, a hidden control character, the start of a JavaScript template (`${`) or a key such as "__proto__". Tokens of other template
+   * languages, `{{ … }}` and `<%= … %>`, are no reason: they stay plain text in a cell, and nothing in this library runs them. */
   | "unsafe_content"
   /** The text begins like JSON and is not valid JSON. */
   | "malformed_json"

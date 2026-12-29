@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noEmit": true,
+    "allowJs": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "paths": {
+      "@phil8-li/open-genui-protocol": ["../../dist/index.d.ts"],
+      "@phil8-li/open-genui-protocol/*": ["../../dist/*.d.ts"]
+    }
+  },
+  "include": ["src"]
+}

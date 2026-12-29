@@ -34,7 +34,7 @@ for (const entry of inspector.entries()) console.log(entry.kind, entry.outcome, 
 | The elements have no style | The package has no stylesheet | Start from [the example](RENDERERS.md#example-stylesheet). |
 | Focus or text is lost on each update | The application builds the root again | Call `mountSurface` once and keep the root in the page. |
 | `Cannot find package 'react'` | `./react` needs your React | Install `react`, or use `./dom`. |
-| `ERR_PACKAGE_PATH_NOT_EXPORTED` | The import names a file inside the package | Use one of the seven entries. |
+| `ERR_PACKAGE_PATH_NOT_EXPORTED` | The import names a file inside the package | Use one of the nine entries. |
 | A script ends before the snapshot request | The timers of a session do not keep Node.js alive | Keep the process alive with your own connection. |
 | Main entry: buttons stay disabled | They work only after `surface.completed`, and never after a failure | Send it, or use `./surface` with `liveAction`. |
 | Main entry: memory grows in a long `replay` | It keeps every snapshot | Set `maxSnapshots`. |
@@ -62,6 +62,7 @@ An event is applied whole or changes nothing. When the last column says "asks", 
 | `rejected` | `max_nodes`, `max_depth`, `max_text`, `max_data` | The surface gets too large | Asks. Send less, or raise the limit. |
 | `rejected` | `max_surfaces` | Too many open surfaces | Close one. |
 | `rejected` | `max_held` | Too many early events | Asks. The snapshot replaces what was refused. |
+| `rejected` | `validation_failed` | Host `validateSurface` returned false / `{ ok: false }` / threw, or an internal cleanup failure rolled the event back | Asks. Nothing changed (tree, inputs, local state, and ledger rolled back). Check `message` for the host code/reason, or validate completeness only on `candidate.status === "completed"`. |
 | `rejected` | `disposed` | The session is disposed | Create a new one, and restore a checkpoint. |
 
 A refused `surface.started` of a new surface asks for nothing: send a corrected one. A text that is not JSON, or that is too large, names no surface, so nothing is asked for at that moment. The next event of the surface opens a gap, and then the session asks. If no event follows, only the producer knows that something was lost: send the end of the run again after a reconnect.

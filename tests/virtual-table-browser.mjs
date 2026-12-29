@@ -583,7 +583,8 @@ async function main() {
     assert.ok(scrollFocusCheck.mountedBottom <= 2000, `mountedBottom=${scrollFocusCheck.mountedBottom}`)
     assert.match(scrollFocusCheck.liveText, /of 100,000$/, `Expected scroll status announcement, got "${scrollFocusCheck.liveText}"`)
 
-    // 6. List shrink below active row recovers focus to new last row in same commit
+    // 6. List shrink below active row recovers focus to new last row in same commit,
+    //    AND shrink to 0 rows keeps focus on the grid (never document.body) and restores cell focus when rows return (Opus M4).
     const shrinkCheck = await page.evaluate(async () => {
       const vt = window.__VT__
       const grid = document.querySelector('[role="grid"]')
@@ -600,14 +601,63 @@ async function main() {
       const afterRow = afterEl?.getAttribute("data-row")
       const afterCol = afterEl?.getAttribute("data-col")
 
-      // Restore 100,000 rows
-      vt.flushSync(() => { vt.win.setRowCount(100_000) })
+      // Shrink list to 0 rows -> focus moves to grid (NEVER document.body!)
+      vt.flushSync(() => { vt.win.setRowCount(0) })
       await new Promise((r) => requestAnimationFrame(r))
-      return { beforeRow, afterRow, afterCol }
+      const atZeroIsBody = document.activeElement === document.body
+      const atZeroIsGrid = document.activeElement === grid
+      const atZeroStatus = document.querySelector('[role="status"]')?.textContent ?? ""
+
+      // Restore 1,000 rows -> focus restores to active cell (5, 2)!
+      vt.flushSync(() => { vt.win.setRowCount(1000) })
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      const afterReturnEl = document.activeElement
+      const afterReturnIsBody = afterReturnEl === document.body
+      const afterReturnRole = afterReturnEl?.getAttribute("role")
+      const afterReturnRow = afterReturnEl?.getAttribute("data-row")
+      const afterReturnCol = afterReturnEl?.getAttribute("data-col")
+
+      // Neon F2: rapid streaming growth across separate renders (100 -> 256 -> 512 -> 100,000)
+      // must announce final total "100,000" after the 2s growth throttle settles!
+      vt.flushSync(() => { vt.win.setRowCount(100) })
+      vt.flushSync(() => { vt.win.setRowCount(256) })
+      vt.flushSync(() => { vt.win.setRowCount(512) })
+      vt.flushSync(() => { vt.win.setRowCount(100_000) })
+      await new Promise((r) => setTimeout(r, 2150))
+      const afterRapidGrowthStatus = document.querySelector('[role="status"]')?.textContent ?? ""
+      const ariaRowCountAfterGrowth = grid.getAttribute("aria-rowcount")
+
+      return {
+        beforeRow,
+        afterRow,
+        afterCol,
+        atZeroIsBody,
+        atZeroIsGrid,
+        atZeroStatus,
+        afterReturnIsBody,
+        afterReturnRole,
+        afterReturnRow,
+        afterReturnCol,
+        afterRapidGrowthStatus,
+        ariaRowCountAfterGrowth,
+      }
     })
     assert.equal(shrinkCheck.beforeRow, "10")
     assert.equal(shrinkCheck.afterRow, "5", "Focus must recover to new last row on shrink")
     assert.equal(shrinkCheck.afterCol, "2")
+    assert.equal(shrinkCheck.atZeroIsBody, false, "setRowCount(0) must never drop focus to document.body")
+    assert.equal(shrinkCheck.atZeroIsGrid, true, "setRowCount(0) must move focus to role=grid container")
+    assert.equal(shrinkCheck.atZeroStatus, "No rows")
+    assert.equal(shrinkCheck.afterReturnIsBody, false, "setRowCount(1000) must never drop focus to document.body")
+    assert.equal(shrinkCheck.afterReturnRole, "gridcell", "Focus must return to active gridcell when rows return")
+    assert.equal(shrinkCheck.afterReturnRow, "5")
+    assert.equal(shrinkCheck.afterReturnCol, "2")
+    assert.equal(shrinkCheck.ariaRowCountAfterGrowth, "100000")
+    assert.match(
+      shrinkCheck.afterRapidGrowthStatus,
+      /100,?000/,
+      `Rapid growth live status must announce final row count 100,000, got "${shrinkCheck.afterRapidGrowthStatus}"`,
+    )
 
     const bodyFocusIns = await page.evaluate(() => window.__VT__.getBodyFocusIns())
     assert.equal(bodyFocusIns, 0, `Expected 0 focusin events on document.body, got ${bodyFocusIns}`)

@@ -14,10 +14,10 @@ The time is one run on a busy development machine (Apple M5 Pro), with the build
 
 | Command | Time | What it proves |
 | --- | ---: | --- |
-| `npm run test:smoke` | 35 s | The two examples run. |
+| `npm run test:smoke` | 35 s | Legacy `example.mjs`, `examples/headless.mjs`, and `examples/end-to-end-card/run.mjs` run. |
 | `npm test`, `npm run test:regression` | 52 s | Build, then every test in `test.mjs` and `tests/*.test.mjs` |
-| `npm run test:integration` | 56 s | Four scripts in a real Chromium: the main entry, a composition, `./dom` with `./react`, `inspector.html` and the quick start of the README, and the project site. Needs `CHROME_BIN`. |
-| `npm run test:compatibility` | 75 s | Packs the archive and installs it in empty folders, with and without React. A consumer of 0.1.0 and two of 0.2.0 compile and run. |
+| `npm run test:integration` | 75 s | Six scripts in a real Chromium: the main entry, a composition, `./dom` with `./react`, `inspector.html` and the quick start of the README, `ComparableTableCard`, `VirtualizedTable` (100k × 10), and the project site. Needs `CHROME_BIN`. |
+| `npm run test:compatibility` | 75 s | Packs the archive and installs it in empty folders, with and without React. Consumers of 0.1.0, 0.2.0, 0.4.0, and 0.5.0 compile and run, and the README's first copy-paste `card.mjs` runs verbatim. |
 | `npm run test:performance` | 54 s | Old and new paths in turn. Needs the full Git history. |
 | `npm run test:stress` | 51 s | 30 seconds of events in real time with loss, repeats, late events and a busy user |
 | `npm run test:soak` | 10 min | The same for 600 seconds with a reload each minute. The heap must not grow by more than 2 MB. |
@@ -60,10 +60,14 @@ Two long random tests have a switch for quick local work: `SURFACE_RANDOM_OPS` (
 | `tests/dom-scope-ime.test.mjs` | `./dom` opening-bound controls, deferred composition cleanup, focus recovery, password conflict masking, and `./react` view-keyed remounting (8, 13) |
 | `tests/flat-recovery.test.mjs`, `tests/flat-input.test.mjs` | New options of the main entry |
 | `tests/tree-operations.test.mjs` | New operations of `./tree` against a simple reference tree |
+| `tests/surface-validation.test.mjs` | Whole-surface `validateSurface`, re-entrancy guards, cleanup failures, `restore` validation, and 100,000 injected faults (`SURFACE_VALIDATION_FAULTS`, seed 20261230) against a twin session (1, 4, 5, 11) |
+| `tests/plain-table.test.mjs` | `compilePlainTable` Markdown & JSON parsing, unit canonicalization, non-quantity exclusions, unsafe content, 256-row batching, replay idempotency, and shared parser reuse (9, 10) |
+| `tests/comparable-table.test.mjs`, `tests/comparable-table-browser.mjs` | `ComparableTableCard` zero-based bars, local sort (`aria-sort`), 44px hit targets, 390px/1280px light/dark/forced-colors, and disconnect/replay single-card rendering |
+| `tests/virtual-table.test.mjs`, `tests/virtual-table-browser.mjs` | `createTableWindow` + `VirtualizedTable` 100,000 × 10 under unmodified `DEFAULT_LIMITS`: a full sweep that sends all 1,000,000 cells through a session and compares each one, cells and events over a limit, ARIA grid & Chromium AXTree semantics, keyboard navigation, <= 2,000 mounted cells, <= 16 ms p95, and 0 focus loss |
 | `tests/inspect.test.mjs`, `tests/interfaces.test.mjs` | Recorder, redaction and inspector, and nine complete interfaces |
 | `tests/size.test.mjs` | The size budgets |
-| `tests/docs.test.mjs` | Every code sample runs, every public name and code is documented, every link has a target |
-| `tests/packed-consumer.mjs`, `fixtures/consumer*.mts` | The packed archive |
+| `tests/docs.test.mjs` | Every code sample runs, every public name and code is documented, every link has a target, and every lockfile has public addresses only |
+| `tests/packed-consumer.mjs`, `fixtures/consumer*.mts` | The packed archive and README first-step verbatim execution |
 
 The numbers are those of the [invariants](ARCHITECTURE.md#invariants). Random tests use the seed 20261223, so a failure repeats.
 

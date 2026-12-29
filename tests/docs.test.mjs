@@ -31,6 +31,7 @@ const start = JSON.stringify({ v: 2, type: "surface.started", data: { surfaceId:
 
 /** For each page the js samples in order: what a host has before the sample, a check after it, and what the output must match. */
 const samples = {
+  "README.md": [["", "", /<table[\s\S]*aria-sort="none"[\s\S]*Tram 4/]],
   "docs/API.md": [
     ["", "", /opened \[\][\s\S]*pending[\s\S]*Approved 40[\s\S]*already_done/],
     ["", "", /rating[\s\S]*unknown_component/],
@@ -38,6 +39,7 @@ const samples = {
     [`import { createSurfaceSession } from "@phil8-li/open-genui-protocol/surface"; import { createStreamCompiler } from "@phil8-li/open-genui-protocol/compile"
       const text = "<state n={1} twice={n * 2} />\\n<slider label=\\"n\\" bind=\\"n\\" max={9} />\\n<metric label=\\"Twice\\" value={twice} />", first = createSurfaceSession(); { const compiler = createStreamCompiler(); compiler.pipe(first); compiler.write(text); compiler.end() }
       first.surface("answer").setInput("c-1", "4"); const stored = { text, checkpoint: first.checkpoint() }, session = createSurfaceSession()`, `console.log(session.surface("answer").getNode("c-2").props.value)`, /^8\n$/],
+    ["", "", /^Time:min,Fare:USD stale\n$/],
     ["", "", /^4 completed 2[\s\S]*Leave at the door/],
     [`import { createSyntheticDom } from "./fixtures/dom.mjs"; import { checkoutEvents } from "./fixtures/checkout-replay.mjs"
       const dom = createSyntheticDom(), document = { querySelector: () => dom.root }`, `checkoutEvents.forEach(onEvent); console.log(root.children.length, state.status)`, /^\d+ completed/],
@@ -188,6 +190,10 @@ test("TROUBLESHOOTING.md has every code", () => {
     .flatMap(([file, name]) => union(file, name))
   assert.ok(codes.length > 50)
   assert.deepEqual([...codes, "invalid_checkpoint", "unsupported_checkpoint", "surface_exists", "scope_mismatch"].filter((code) => !page.includes(`\`${code}\``)), [])
+  const receiveSection = page.split("## Codes of `receive`")[1]?.split("\n## ")[0] ?? ""
+  const treeSection = page.split("## Categories of `./tree`")[1]?.split("\n## ")[0] ?? ""
+  assert.ok(receiveSection.includes("`validation_failed`"), "TROUBLESHOOTING.md must document validation_failed under Codes of receive")
+  assert.ok(treeSection.includes("`validation_failed`"), "TROUBLESHOOTING.md must document validation_failed under Categories of ./tree")
 })
 
 test("every link inside the repository has a target", () => {
@@ -200,6 +206,20 @@ test("every link inside the repository has a target", () => {
     if (!existsSync(join(root, target)) || (id && !ids(read(target)).has(id))) broken.push(`${page}: ${link}`)
   }
   assert.deepEqual(broken, [])
+})
+
+test("every tracked lockfile has public addresses only", () => {
+  const files = execFileSync("git", ["ls-files", "--", "package-lock.json", "*/package-lock.json"], { cwd: root, encoding: "utf8" }).split("\n").filter(Boolean)
+  assert.deepEqual(files.sort(), ["examples/end-to-end-card/package-lock.json", "examples/interactive-surface/package-lock.json", "package-lock.json"])
+  // The host alone proves nothing: a mirror can keep its own path behind the public host.
+  const registry = /^https:\/\/registry\.npmjs\.org\/(@[^/]+\/)?[^/]+\/-\/[^/]+\.tgz$/, source = /^https:\/\/codeload\.github\.com\/phil8-li\/[^/]+\/tar\.gz\/[0-9a-f]{40}$/
+  for (const file of files) {
+    const found = Object.entries(JSON.parse(read(file)).packages).filter(([, { resolved }]) => resolved !== undefined)
+    assert.ok(found.length > 0, file)
+    assert.deepEqual(found.filter(([, { resolved }]) => !registry.test(resolved) && !source.test(resolved)).map(([name, { resolved }]) => `${name}: ${resolved}`), [], file)
+    // The name and the version in the address are those of the package.
+    assert.deepEqual(found.filter(([path, { name = path.split("node_modules/").at(-1), version, resolved }]) => registry.test(resolved) && resolved !== `https://registry.npmjs.org/${name}/-/${name.split("/").at(-1)}-${version}.tgz`).map(([path]) => path), [], file)
+  }
 })
 
 test("one place has the install pin, and the changelog has the present version", () => {

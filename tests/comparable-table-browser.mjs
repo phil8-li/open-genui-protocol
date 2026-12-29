@@ -40,7 +40,7 @@ ${code}
 })(exports, () => { throw new Error("unexpected require"); }, module, process);
 const R = module.exports;
 export default R;
-export const { Fragment, StrictMode, createElement, memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } = R;
+export const { Fragment, StrictMode, createElement, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } = R;
 `
   }
   if (name === "react-dom-client.js") {
@@ -144,6 +144,15 @@ function relLuminance([r, g, b]) {
     return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
   })
   return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+}
+
+function blendRgb(fg, bg, alpha) {
+  const a = Math.max(0, Math.min(1, alpha))
+  return [
+    fg[0] * a + bg[0] * (1 - a),
+    fg[1] * a + bg[1] * (1 - a),
+    fg[2] * a + bg[2] * (1 - a),
+  ]
 }
 
 function contrastRatio(c1, c2) {
@@ -698,6 +707,254 @@ try {
   assert.deepEqual(streamReport.insideSurface, { cards: 1, fallbacks: 0, rows: 4 })
   checks += 1
 
+  // ------------------------------------------------------------------ 3b. Failed stream alert (Opus M3), table identity sort reset (Neon F3), and keyboard scroll region (Neon F4)
+  const extraChecks = await page.evaluate(async () => {
+    const { React, ComparableTableCard, createSurfaceSession } = window.__kit
+    const waitFrame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+
+    // Opus M3: surface.failed renders role="alert" with error code & message (and default fallback + custom renderAlert)
+    const failSession = createSurfaceSession()
+    failSession.receive({
+      v: 2,
+      type: "surface.started",
+      data: {
+        surfaceId: "fail-1",
+        epoch: "ef-1",
+        revision: 0,
+        root: {
+          children: [
+            {
+              id: "t",
+              type: "table",
+              label: "Routes",
+              columns: [
+                { key: "c1", label: "Route" },
+                { key: "c2", label: "Time", align: "end", unit: "min" },
+              ],
+              children: [
+                { id: "r1", type: "row", cells: { c1: "Tram", c2: "12 min" }, values: { c2: 12 } },
+                { id: "r2", type: "row", cells: { c1: "Bus", c2: "25 min" }, values: { c2: 25 } },
+              ],
+            },
+          ],
+        },
+      },
+    })
+    failSession.receive({
+      v: 2,
+      type: "surface.failed",
+      data: {
+        surfaceId: "fail-1",
+        epoch: "ef-1",
+        revision: 0,
+        error: { code: "timeout", message: "It took too long." },
+      },
+    })
+    window.__root.render(React.createElement(ComparableTableCard, { session: failSession, surfaceId: "fail-1" }))
+    await waitFrame()
+    const alertEl = document.querySelector('[role="alert"][data-comparable-alert="true"]')
+    const failedAlertText = alertEl?.textContent ?? null
+    const failedBusy = document.querySelector("table")?.getAttribute("aria-busy") ?? null
+    const failedRowCount = document.querySelectorAll("tbody tr").length
+
+    // Custom renderAlert override
+    window.__root.render(
+      React.createElement(ComparableTableCard, {
+        session: failSession,
+        surfaceId: "fail-1",
+        renderAlert: (info) =>
+          React.createElement("div", { role: "alert", "data-custom-alert": "true" }, `Custom:${info.error?.code}`),
+      }),
+    )
+    await waitFrame()
+    const customAlertText = document.querySelector('[role="alert"][data-custom-alert="true"]')?.textContent ?? null
+
+    // Neon F3: sorting table A then switching to table B resets aria-sort and [role="status"]
+    const sA = createSurfaceSession()
+    sA.receive({
+      v: 2,
+      type: "surface.started",
+      data: {
+        surfaceId: "card",
+        epoch: "epoch-a",
+        revision: 0,
+        root: {
+          children: [
+            {
+              id: "t",
+              type: "table",
+              label: "Transit",
+              columns: [
+                { key: "c1", label: "Route" },
+                { key: "c2", label: "Time", align: "end", unit: "min" },
+              ],
+              children: [
+                { id: "r1", type: "row", cells: { c1: "Bus", c2: "30 min" }, values: { c2: 30 } },
+                { id: "r2", type: "row", cells: { c1: "Tram", c2: "15 min" }, values: { c2: 15 } },
+              ],
+            },
+          ],
+        },
+      },
+    })
+    const sB = createSurfaceSession()
+    sB.receive({
+      v: 2,
+      type: "surface.started",
+      data: {
+        surfaceId: "card",
+        epoch: "epoch-b",
+        revision: 0,
+        root: {
+          children: [
+            {
+              id: "t",
+              type: "table",
+              label: "Books",
+              columns: [
+                { key: "c1", label: "Title" },
+                { key: "c2", label: "Pages", align: "end", unit: "pages" },
+              ],
+              children: [
+                { id: "r1", type: "row", cells: { c1: "Atlas", c2: "420 pages" }, values: { c2: 420 } },
+                { id: "r2", type: "row", cells: { c1: "Notes", c2: "180 pages" }, values: { c2: 180 } },
+              ],
+            },
+          ],
+        },
+      },
+    })
+
+    window.__root.render(React.createElement(ComparableTableCard, { session: sA, surfaceId: "card" }))
+    await waitFrame()
+    document.querySelector("thead th:nth-child(2) button").click()
+    await waitFrame()
+    const beforeSwitch = {
+      ariaSort: document.querySelector("thead th:nth-child(2)")?.getAttribute("aria-sort"),
+      status: document.querySelector('[role="status"]')?.textContent ?? "",
+      rows: [...document.querySelectorAll("tbody tr")].map((tr) => tr.dataset.rowId),
+    }
+
+    // Streaming update on the SAME surface+epoch preserves sort!
+    sA.receive({
+      v: 2,
+      type: "surface.updated",
+      data: {
+        surfaceId: "card",
+        epoch: "epoch-a",
+        baseRevision: 0,
+        nextRevision: 1,
+        patch: [
+          { op: "insert", parentId: "t", node: { id: "r3", type: "row", cells: { c1: "Ferry", c2: "10 min" }, values: { c2: 10 } } },
+        ],
+      },
+    })
+    await waitFrame()
+    const afterSameSurfaceUpdate = {
+      ariaSort: document.querySelector("thead th:nth-child(2)")?.getAttribute("aria-sort"),
+      rows: [...document.querySelectorAll("tbody tr")].map((tr) => tr.dataset.rowId),
+    }
+
+    // Switching to session B resets sort and status cleanly!
+    window.__root.render(React.createElement(ComparableTableCard, { session: sB, surfaceId: "card" }))
+    await waitFrame()
+    const afterSessionSwitch = {
+      ariaSort: document.querySelector("thead th:nth-child(2)")?.getAttribute("aria-sort"),
+      status: document.querySelector('[role="status"]')?.textContent ?? "",
+      rows: [...document.querySelectorAll("tbody tr")].map((tr) => tr.dataset.rowId),
+    }
+
+    // Direct model identity switch resets sort and status too!
+    const directA = {
+      surfaceId: "d1",
+      epoch: "e1",
+      label: "Direct A",
+      columns: [
+        { key: "c1", label: "Item", align: "start" },
+        { key: "c2", label: "Cost", align: "end", unit: "USD" },
+      ],
+      rows: [
+        { id: "r1", cells: { c1: "Big", c2: "$20" }, values: { c2: 20 } },
+        { id: "r2", cells: { c1: "Small", c2: "$5" }, values: { c2: 5 } },
+      ],
+    }
+    const directB = {
+      surfaceId: "d2",
+      epoch: "e2",
+      label: "Direct B",
+      columns: [
+        { key: "c1", label: "Item", align: "start" },
+        { key: "c2", label: "Weight", align: "end", unit: "kg" },
+      ],
+      rows: [
+        { id: "r1", cells: { c1: "Heavy", c2: "10 kg" }, values: { c2: 10 } },
+        { id: "r2", cells: { c1: "Light", c2: "2 kg" }, values: { c2: 2 } },
+      ],
+    }
+    window.__root.render(React.createElement(ComparableTableCard, { table: directA }))
+    await waitFrame()
+    document.querySelector("thead th:nth-child(2) button").click()
+    await waitFrame()
+    window.__root.render(React.createElement(ComparableTableCard, { table: directB }))
+    await waitFrame()
+    const afterDirectSwitch = {
+      ariaSort: document.querySelector("thead th:nth-child(2)")?.getAttribute("aria-sort"),
+      status: document.querySelector('[role="status"]')?.textContent ?? "",
+      rows: [...document.querySelectorAll("tbody tr")].map((tr) => tr.dataset.rowId),
+    }
+
+    // Neon F4: single keyboard-focusable scroll region (outer section has no aria-label)
+    const section = document.querySelector("section[data-comparable-table]")
+    const scrollRegion = section?.querySelector(':scope > div[role="region"][tabindex="0"]')
+    scrollRegion?.focus()
+    const regionCheck = {
+      outerHasAriaLabel: section?.hasAttribute("aria-label") ?? true,
+      hasScrollRegion: Boolean(scrollRegion),
+      regionLabel: scrollRegion?.getAttribute("aria-label"),
+      regionFocused: document.activeElement === scrollRegion,
+    }
+    scrollRegion?.blur()
+
+    failSession.dispose()
+    sA.dispose()
+    sB.dispose()
+
+    return {
+      failedAlertText,
+      failedBusy,
+      failedRowCount,
+      customAlertText,
+      beforeSwitch,
+      afterSameSurfaceUpdate,
+      afterSessionSwitch,
+      afterDirectSwitch,
+      regionCheck,
+    }
+  })
+
+  assert.equal(extraChecks.failedAlertText, "timeout: It took too long.")
+  assert.equal(extraChecks.failedBusy, null)
+  assert.equal(extraChecks.failedRowCount, 2)
+  assert.equal(extraChecks.customAlertText, "Custom:timeout")
+  assert.equal(extraChecks.beforeSwitch.ariaSort, "ascending")
+  assert.deepEqual(extraChecks.beforeSwitch.rows, ["r2", "r1"])
+  assert.match(extraChecks.beforeSwitch.status, /Sorted by Time, ascending/)
+  assert.equal(extraChecks.afterSameSurfaceUpdate.ariaSort, "ascending")
+  assert.deepEqual(extraChecks.afterSameSurfaceUpdate.rows, ["r3", "r2", "r1"])
+  assert.equal(extraChecks.afterSessionSwitch.ariaSort, "none")
+  assert.equal(extraChecks.afterSessionSwitch.status, "")
+  assert.deepEqual(extraChecks.afterSessionSwitch.rows, ["r1", "r2"])
+  assert.equal(extraChecks.afterDirectSwitch.ariaSort, "none")
+  assert.equal(extraChecks.afterDirectSwitch.status, "")
+  assert.deepEqual(extraChecks.afterDirectSwitch.rows, ["r1", "r2"])
+  assert.deepEqual(extraChecks.regionCheck, {
+    outerHasAriaLabel: false,
+    hasScrollRegion: true,
+    regionLabel: "Direct B",
+    regionFocused: true,
+  })
+  checks += 1
+
   // ------------------------------------------------------------------ 4. Visual, responsive, theme, reduced-motion, and forced-colors matrix
   const mountShowcase = async (useTheme, dataTheme) => {
     await page.evaluate(async ({ useTheme, dataTheme }) => {
@@ -764,6 +1021,7 @@ try {
       const caption = card.querySelector("caption")
       const rowCell = card.querySelector("tbody th")
       const headerBtn = card.querySelector("thead th button")
+      const sortIcon = headerBtn.querySelector('span[aria-hidden="true"]')
       const bars = [...card.querySelectorAll("[data-bar]")]
       const maxBar = bars.find((b) => b.style.inlineSize === "100%")
       const maxBarRect = maxBar.getBoundingClientRect()
@@ -771,6 +1029,9 @@ try {
       const cardBg = getComputedStyle(card).backgroundColor
       const textFg = getComputedStyle(rowCell).color
       const headerFg = getComputedStyle(headerBtn).color
+      const iconStyle = getComputedStyle(sortIcon)
+      const iconFg = iconStyle.color
+      const iconOpacity = parseFloat(iconStyle.opacity)
       const btnBoxes = [...card.querySelectorAll("thead th button")].map((b) => {
         const r = b.getBoundingClientRect()
         return { width: r.width, height: r.height }
@@ -781,6 +1042,8 @@ try {
         cardBg,
         textFg,
         headerFg,
+        iconFg,
+        iconOpacity,
         hasCaption: Boolean(caption),
         btnBoxes,
         maxBarRect: { x: maxBarRect.x, y: maxBarRect.y, width: maxBarRect.width, height: maxBarRect.height },
@@ -799,16 +1062,23 @@ try {
       assert.ok(box.height >= 44, `${sc.name}: button height ${box.height} < 44`)
     }
 
-    // Contrast >= 4.5:1 for primary text and sortable headers in normal themes.
+    // Contrast >= 4.5:1 for primary text, sortable headers, and unsorted sort indicator (Neon F1, WCAG 1.4.11 >= 3.0 & 1.4.3 >= 4.5).
     if (sc.forcedColors !== "active") {
       const bg = parseRgb(metrics.cardBg)
       const fg = parseRgb(metrics.textFg)
       const hfg = parseRgb(metrics.headerFg)
-      assert.ok(bg && fg && hfg, `${sc.name}: expected parsable rgb colors`)
+      const ifg = parseRgb(metrics.iconFg)
+      assert.ok(bg && fg && hfg && ifg, `${sc.name}: expected parsable rgb colors`)
       const bodyRatio = contrastRatio(fg, bg)
       const headerRatio = contrastRatio(hfg, bg)
+      const iconRatio = contrastRatio(blendRgb(ifg, bg, metrics.iconOpacity), bg)
       assert.ok(bodyRatio >= 4.5, `${sc.name}: body text contrast ${bodyRatio.toFixed(2)} < 4.5`)
       assert.ok(headerRatio >= 4.5, `${sc.name}: header text contrast ${headerRatio.toFixed(2)} < 4.5`)
+      assert.ok(iconRatio >= 3.0, `${sc.name}: sort icon contrast ${iconRatio.toFixed(2)} < 3.0`)
+      assert.ok(iconRatio >= 4.5, `${sc.name}: sort icon contrast ${iconRatio.toFixed(2)} < 4.5`)
+      if (sc.name === "light-1280" || sc.name === "light-1280-notheme") {
+        console.log(`comparable-table-browser: ${sc.name} sort icon contrast = ${iconRatio.toFixed(2)}:1`)
+      }
     }
 
     // Reduced motion check: no active transition duration.

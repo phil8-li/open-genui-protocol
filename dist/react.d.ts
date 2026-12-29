@@ -16,3 +16,6 @@ export declare function Surface(props: {
     /** Draws the message of a failed surface in place of the default alert. Return null when the page says it already. */
     renderAlert?: (info: SurfaceInfo) => ReactNode;
 }): ReactElement | null;
+export { ComparableTableCard, type ComparableTableCardProps } from "./react-comparable-table.ts";
+export { VirtualizedTable, type VirtualizedTableProps } from "./react-virtual-table.ts";
+export { createTableWindow, type TableWindow, type TableWindowColumn, type TableWindowOptions } from "./table-window.ts";

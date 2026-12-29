@@ -80,6 +80,12 @@ test("JSON numbers are exact, null is empty, and a heading is the key as it is",
   assert.equal(compilePlainTable([{ a: "x", b: -0 }, { a: "y", b: 4 }]).table.rows[0].cells.c2, "0")
 })
 
+test("of a repeated key in JSON text the last value counts, as in JSON.parse", () => {
+  const result = compilePlainTable('[{"a":"x","p":1,"p":9},{"a":"y","p":4}]')
+  assert.deepEqual(result.table.columns.map(({ label }) => label), ["a", "p"])
+  assert.deepEqual(result.table.rows.map(({ cells, values }) => [cells.c2, values.c2]), [["9", 9], ["4", 4]])
+})
+
 // ---------------------------------------------------------------- numbers and units
 
 test("numbers: groups of three, decimals and full-width characters", () => {
@@ -136,6 +142,9 @@ test("a unit in the heading counts for cells without one", () => {
   assert.equal(unitOf(["5", "7 kg"], "重量（kg）"), "kg")
   assert.equal(unitOf(["5", "7"], "Share (%)"), "%")
   assert.equal(unitOf(["5 g", "7"], "Weight (kg)"), NONE)
+  // The heading and the cells name two units, so one of them is wrong.
+  for (const [heading, ...cells] of [["Cost (EUR)", "$10", "$20"], ["Cost (€)", "10 USD", "20 USD"], ["Weight (kg)", "5 g", "7 g"], ["Time (h)", "20 min", "45 min"], ["Share (%)", "$5", "$6"], ["金额（万元）", "¥10", "¥20"]]) assert.equal(unitOf(cells, heading), NONE, heading)
+  for (const [unit, heading, ...cells] of [["EUR", "Cost (EUR)", "€10", "20 EUR"], ["kg", "Weight (kilograms)", "5 kg", "7"], ["CNY", "Price (CNY)", "¥10", "¥20"], ["CNY", "价格（元）", "¥10", "20元"], ["JPY", "Price (JPY)", "¥900", "800"], ["CNY", "Price (¥)", "10元", "20元"]]) assert.equal(unitOf(cells, heading), unit, heading)
   // Words that are no unit change nothing.
   assert.equal(unitOf(["5", "7"], "Visitors (thousands)"), "")
   assert.equal(unitOf(["5", "7"], "Room (east)"), NONE)
@@ -145,6 +154,15 @@ test("an empty cell is missing, and any other text ends the column", () => {
   assert.deepEqual(valuesOf(["$5", "", "$7"]), [5, undefined, 7])
   assert.equal(valuesOf(["$5", "", ""]), NONE)
   for (const text of ["-", "—", "N/A", "TBD", "varies", "free", "?", "null"]) assert.equal(unitOf(["$5", text, "$7"]), NONE, text)
+})
+
+test("money with one point and three digits after it can be thousands, so the column stays text", () => {
+  for (const cells of [["1.234 €", "999 €"], ["$1.234", "$2"], ["12.500 EUR", "8.000 EUR"], ["£3", "", "£999.999"], ["1.234元", "5元"]]) assert.equal(unitOf(cells), NONE, cells.join())
+  assert.equal(unitOf(["1.234", "2.5"], "Price (€)"), NONE)
+  // These have one meaning only.
+  assert.deepEqual(valuesOf(["$0.125", "$0.002"]), [0.125, 0.002])
+  assert.deepEqual(valuesOf(["$1,234.50", "$1.23", "$1.2345"]), [1234.5, 1.23, 1.2345])
+  assert.deepEqual(valuesOf(["1.234 km", "2.5 km"]), [1.234, 2.5])
 })
 
 // ---------------------------------------------------------------- what is no quantity
@@ -163,6 +181,20 @@ test("whole numbers under a heading that names a code, a date or a rank are no q
     "#", "No.", "No", "Number", "Order", "Step", "Stop", "Order number", "Order No.", "Ticket #", "Account", "编号", "商品编号", "邮编", "电话号码", "年份", "年度", "日期", "排名", "名次", "版本", "房间号码", "车次"]) assert.equal(unitOf(["412", "87"], heading), NONE, heading)
   // The same words with a unit, in a plural, or behind "per" are quantities.
   for (const [heading, unit, ...cells] of [["Day", "h", "3 h", "4 h"], ["Pages", "", "412", "87"], ["Days", "", "12", "9"], ["Seats", "", "40", "62"], ["Stops", "", "12", "9"], ["Cost per day", "", "12", "9"], ["Number of books", "", "12", "9"], ["Visitors", "", "412", "87"], ["数量", "", "12", "9"], ["Year (kg)", "kg", "12", "9"], ["Dates sold", "", "12", "9"]]) assert.equal(unitOf(cells, heading), unit, heading)
+})
+
+test("a compact date is no quantity, and eight digits that are no date can be one", () => {
+  for (const heading of ["Due", "When", "Opened"]) for (const cells of [["20261229", "20261230"], ["20240229", "", "20261231"]]) assert.equal(unitOf(cells, heading), NONE, heading)
+  assert.equal(reasonOf([{ Task: "Read", Due: 20261229 }, { Task: "Write", Due: 20261230 }]), NONE)
+  for (const cells of [["20261229", "20261330"], ["20260229", "20260301"], ["20261229", "412"], ["20,261,229", "20,261,230"], ["12345678", "87654321"]]) assert.equal(unitOf(cells, "Visitors"), "", cells.join())
+  assert.equal(unitOf(["$20261229", "$20261230"], "Budget"), "USD")
+})
+
+test("more headings that name something: releases, tickets, people, batches, calls and standings", () => {
+  for (const [heading, ...cells] of [["Release", "1.2", "1.3", "1.10"], ["Latest release", "1.2", "1.10"], ["Employee", "1001", "1002"], ["Ticket", "1001", "1002"], ["Support ticket", "1001", "1002"], ["Batch", "1001", "1002"], ["Case", "1001", "1002"], ["Member", "1001", "1002"], ["Landline", "5550199", "5550123"], ["Call", "5550199", "5550123"],
+    ["PIN", "1234", "9876"], ["Door PIN", "1234", "9876"], ["Standing", "1", "3", "2"], ["Standing (east)", "1", "3", "2"], ["Season", "4", "7"], ["Episode", "12", "3"], ["座机", "5550199", "5550123"]]) assert.equal(unitOf(cells, heading), NONE, heading)
+  // The same words count something in a plural, before another noun, or with a unit.
+  for (const [heading, unit, ...cells] of [["Tickets", "", "412", "87"], ["Members", "", "412", "87"], ["Ticket price", "", "12", "9"], ["Batch size", "", "64", "128"], ["Cost per call", "", "12", "9"], ["Call", "min", "12 min", "9 min"], ["Season", "USD", "$120", "$90"]]) assert.equal(unitOf(cells, heading), unit, heading)
 })
 
 test("years, long digits, a count from one and the first column are no quantities", () => {
@@ -237,7 +269,7 @@ test("limits: the largest table passes and one more does not", () => {
 // ---------------------------------------------------------------- hostile content
 
 test("unsafe content never becomes a card, wherever it is", () => {
-  const payloads = ["<script>alert(1)</script>", "<img src=x onerror=alert(1)>", "<b>x</b>", "a<br>b", "</td>", "<!-- x -->", "<?xml", "<https://example.com>", "&lt;script&gt;", "&amp;lt;script&gt;", "&#60;script>", "&#x3c;script>", "<**script>", "java`script:alert(1)", "javascript:alert(1)", "JaVaScRiPt:alert(1)", "java script:alert(1)", "java\tscript:alert(1)", "javascript&colon;alert(1)", "[x](javascript:alert(1))", "vbscript:x", "data:text/html,x", "[x](data:text/html;base64,eA==)",
+  const payloads = ["<script>alert(1)</script>", "<img src=x onerror=alert(1)>", "<b>x</b>", "a<br>b", "</td>", "<!-- x -->", "<?xml", "<https://example.com>", "&lt;script&gt;", "&amp;lt;script&gt;", "&#60;script>", "&#x3c;script>", "&#x26;lt;script>", "&#38;#60;script>", "&amp;#x26;lt;img src=x>", "java&#x26;#115;cript:alert(1)", "<**script>", "java`script:alert(1)", "javascript:alert(1)", "JaVaScRiPt:alert(1)", "java script:alert(1)", "java\tscript:alert(1)", "javascript&colon;alert(1)", "[x](javascript:alert(1))", "vbscript:x", "data:text/html,x", "[x](data:text/html;base64,eA==)",
     "data:image/svg+xml,x", "![x](https://example.com/a.png)", "${name}", 'x" onclick="alert(1)', "onmouseover = go()", "a\u0000b", "a\u001bb", "a\u007fb", "a\u202eb", "a\u2066b", "__proto__", "constructor.prototype", 'constructor["prototype"]']
   for (const payload of payloads) {
     for (const input of [md(["Route", "Fare"], [payload, "$5"], ["b", "$6"]), md([payload, "Fare"], ["a", "$5"], ["b", "$6"]), `# ${payload}\n\n${md(["Route", "Fare"], ["a", "$5"], ["b", "$6"])}`, [{ Route: payload, Fare: "$5" }, { Route: "b", Fare: "$6" }], [{ [payload]: "a", Fare: "$5" }, { [payload]: "b", Fare: "$6" }], [{ Route: "a", Fare: "$5", x: { y: [payload] } }, { Route: "b", Fare: "$6", x: 1 }]]) {
@@ -255,6 +287,8 @@ test("unsafe content never becomes a card, wherever it is", () => {
   // Text that only looks close to it is legal.
   for (const text of ["a < b", "x > y", "< 5", "once = 1", "Data: text", "The prototype", "Constructor", "a &copy; b", "A & B", "on time", "$ {x}"]) assert.equal(reasonOf(md(["Route", "Fare"], [text, "$5"], ["b", "$6"])), "converted", text)
   assert.equal(reasonOf(md(["Constructor", "Points"], ["a", "50"], ["b", "61"])), "converted")
+  // A template of another language is text like any other. Nothing here or in a renderer reads it.
+  for (const text of ["{{ user.name }}", "<%= user.name %>"]) assert.equal(compilePlainTable(md(["Route", "Fare"], [text, "$5"], ["b", "$6"])).table.rows[0].cells.c1, text)
 })
 
 test("an array with accessors, a proxy or a cycle runs no code and throws nothing", () => {
