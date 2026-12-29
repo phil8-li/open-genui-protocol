@@ -9,7 +9,7 @@ import { cut, deepFreeze, detach, equal, fail, Fault, freezeProps, isRecord, isS
 import type {
   ActCode, ActionOutcome, ActionRecord, ActionRequest, ActionView, ActResult, InputProblem, InputValue, InputView, Json, JsonObject, ProtocolEvent, ReactiveSurfaceSession, ReceiveResult,
   RestoreResult, SnapshotRequest, SurfaceChange, SurfaceCheckpoint, SurfaceClock, SurfaceCode, SurfaceHello, SurfaceInfo, SurfaceLimits, SurfaceMeta, SurfaceOp,
-  SurfaceSessionOptions, SurfaceStatus, SurfaceView, TraceEntry, ViewNode, WireRoot,
+  SurfaceCandidate, SurfaceSessionOptions, SurfaceStatus, SurfaceView, TraceEntry, ViewNode, WireRoot,
 } from "./surface-types.ts"
 
 export { commonProps, coreCatalog } from "./catalog.ts"
@@ -62,6 +62,8 @@ type Surface = {
   /** The answer of `getState`, and of which version it is. */
   state: JsonObject | undefined
   stateVersion: number
+  /** What `validateSurface` gets. Made for the first check. */
+  candidate: SurfaceCandidate | undefined
   closed: boolean
 }
 
@@ -114,7 +116,7 @@ function readLimits(partial: Partial<SurfaceLimits> | undefined): SurfaceLimits 
 }
 
 export function createSurfaceSession(options: SurfaceSessionOptions = {}): ReactiveSurfaceSession {
-  const { onAction, onSnapshotNeeded, onTrace, clock = systemClock, gapTimeoutMs = 1000, actionTimeoutMs = 60_000, resend = "never", scope: defaultScope } = options
+  const { onAction, onSnapshotNeeded, onTrace, clock = systemClock, gapTimeoutMs = 1000, actionTimeoutMs = 60_000, resend = "never", scope: defaultScope, validateSurface } = options
   const catalog = options.catalog ?? coreCatalog, components = readCatalog(catalog), limits = readLimits(options.limits)
   for (const [name, ms] of [["gapTimeoutMs", gapTimeoutMs], ["actionTimeoutMs", actionTimeoutMs]] as const) {
     if (typeof ms !== "number" || !(ms >= 0)) throw new RangeError(`${name} must be a number of 0 or more`)
@@ -153,6 +155,10 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
   let disposed = false, open = 0, heldBytes = 0, ids: readonly string[] | undefined, salt: string | undefined
   /** What `receive` got, for the size of an event that has to wait. */
   let incoming: unknown
+  /** Set during a transaction: how to put back what belongs to the session and not to the tree. Host code that runs meanwhile cannot change anything. */
+  let undo: (() => void)[] | undefined
+  /** All values of the user before the first one of the transaction went away. */
+  let valuesBefore: Map<string, Owned> | undefined
 
   // ---------------------------------------------------------------- callbacks
 
@@ -311,14 +317,21 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
   function build(s: Surface, entry: Entry): ViewNode {
     const look = shown(s, entry), { definition } = look.component, offered = (definition.owns !== undefined || !!definition.emits) && offers(s, look)
     const input = offered ? inputOf(s, entry, look) : undefined, action = offered ? actionOf(s, entry, look) : undefined
-    if (input?.value && Object.hasOwn(PICKED, look.type)) s.pickers.add(entry)
+    if (input?.value && Object.hasOwn(PICKED, look.type) && !s.pickers.has(entry)) {
+      undo?.push(() => s.pickers.delete(entry))
+      s.pickers.add(entry)
+    }
     const node: { -readonly [K in keyof ViewNode]: ViewNode[K] } = { id: entry.id, type: look.type, props: look.flat ? Object.freeze(look.props) : freezeProps(look.props) }
     if (look.degraded) node.degraded = look.degraded
     if (input) node.input = input
     if (action) node.action = action
     return Object.freeze(node)
   }
-  const viewOf = (s: Surface, entry: Entry): ViewNode => entry.view ??= entry.shown === undefined ? build(s, entry) : s.tree.viewOf(entry)
+  const viewOf = (s: Surface, entry: Entry): ViewNode => {
+    if (entry.view) return entry.view
+    s.tree.keep(entry)
+    return entry.view = entry.shown === undefined ? build(s, entry) : s.tree.viewOf(entry)
+  }
 
   /** Keeps a cached view that is still right. `unseen` also reports nodes that nobody has read yet. */
   function review(s: Surface, entries: Iterable<Entry>, updated: string[], unseen: boolean): void {
@@ -326,10 +339,14 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
       if (entry.view) {
         const next = build(s, entry)
         if (equal(entry.view, next)) continue
+        s.tree.keep(entry)
         entry.view = next
       } else if (!unseen) continue
       // What was on the screen decides what an action sends, so the next change of this node has to be compared.
-      else if (strict) entry.view = build(s, entry)
+      else if (strict) {
+        s.tree.keep(entry)
+        entry.view = build(s, entry)
+      }
       updated.push(entry.id)
     }
   }
@@ -344,6 +361,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
       }
       const state = blocked(s, view!.props, action.name) ?? "ready"
       if (state === action.state) continue
+      s.tree.keep(entry)
       entry.view = Object.freeze({ ...view!, action: Object.freeze({ name: action.name, state }) })
       updated.push(entry.id)
     }
@@ -357,19 +375,30 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
 
   // ---------------------------------------------------------------- user values
 
-  function release(s: Surface, owned: Owned): void { s.inputs.delete(inputKey(owned.owns, owned.nodeId)) }
+  function release(s: Surface, owned: Owned): void {
+    // The order has a meaning, so a value cannot come back at the end.
+    if (undo) valuesBefore ??= new Map(s.inputs)
+    s.inputs.delete(inputKey(owned.owns, owned.nodeId))
+  }
 
   /** The producer wrote this node. Its value can only conflict with the user's, or replace one that was delivered. */
   function syncInput(s: Surface, entry: Entry): void {
     const component = components.get(entry.type), owned = userValue(s, entry.id, component)
     if (!component || !owned) return
     const { props } = resolve(entry.props, s.tree, component.rules), server = ownedValue(component, props)
+    if (undo) {
+      const was = { ...owned }
+      undo.push(() => Object.assign(owned, was))
+    }
     if (!owned.secret && props.kind === "password") {
       owned.secret = true
       const key = inputKey(owned.owns, owned.nodeId)
       // A restored request can predate edits or a change of button. Its input keys are unknown.
       for (const item of ledger.all()) {
-        if (item.record.surfaceId === s.id && (item.restored || item.sent?.has(key))) item.secret = true
+        if (item.record.surfaceId === s.id && (item.restored || item.sent?.has(key)) && !item.secret) {
+          undo?.push(() => { item.secret = false })
+          item.secret = true
+        }
       }
     }
     owned.number = isNumeric(component, props)
@@ -418,7 +447,12 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
     // Without such a change every control is where it was, so nothing about the other nodes has to be read again.
     const moved = strict && (whole || commit.placed.length > 0 || commit.removed.length > 0 || commit.updated.some((entry) => screenChanged(s, entry)))
     // A node that comes back later is a new one. An answer that arrives while it is away waits for it. Without an answer no node needs its name here.
-    if (ledger.answers.size) for (const nodeId of commit.removed) ledger.show(placeOf(s.id, s.epoch, nodeId))
+    if (ledger.answers.size) for (const nodeId of commit.removed) {
+      const place = placeOf(s.id, s.epoch, nodeId), answer = ledger.answers.get(place)
+      if (!answer) continue
+      undo?.push(() => ledger.show(place, answer))
+      ledger.show(place)
+    }
     if (s.inputs.size) {
       for (const entry of commit.updated) if (!s.tree.isSettled(entry)) syncInput(s, entry)
       for (const entry of commit.fresh) syncInput(s, entry)
@@ -439,7 +473,10 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
     // Every cached view is right again from here on, so a table does not resolve its row anew.
     const pick = (picker: Entry) => {
       const input = picker.view?.input
-      if (s.tree.get(picker.id) !== picker || !input?.value) s.pickers.delete(picker)
+      if (s.tree.get(picker.id) !== picker || !input?.value) {
+        undo?.push(() => s.pickers.add(picker))
+        s.pickers.delete(picker)
+      }
       else if (hasChoice(s, picker, String(input.value), viewOf) === (input.problem === "not_an_option")) review(s, [picker], updated, false)
     }
     if (s.pickers.size) {
@@ -528,9 +565,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
     writeLocal(s, values, "local", entry.id)
   }
 
-  function getState(id: string): JsonObject | undefined {
-    const s = slots.get(id)?.surface
-    if (!s) return undefined
+  function stateOf(s: Surface): JsonObject {
     if (!s.state || s.stateVersion !== s.tree.stateVersion) {
       const state: Record<string, Json> = {}
       for (const [name, cell] of s.tree.allCells()) if (cell.declared && !isDerived(name)) state[name] = cell.value!
@@ -541,6 +576,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
   }
 
   function setState(id: string, values: JsonObject, as: "host" | "user" | "derived" = "host"): boolean {
+    if (undo) return false
     const s = slots.get(id)?.surface, writes = new Map<string, Pick<Cell, "value" | "touched" | "text" | "by">>()
     if (!s || disposed || !isRecord(values)) return false
     let own: unknown
@@ -554,6 +590,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
   }
 
   function setInput(s: Surface, nodeId: string, value: InputValue): boolean {
+    if (undo) return false
     const entry = s.closed ? undefined : s.tree.get(nodeId), look = entry && shown(s, entry)
     if (!entry || !look || !offers(s, look) || look.component.definition.owns === undefined || !holds(look.component, value)) return false
     if ((typeof value === "string" && value.length > limits.maxTextLength) || (strict && !onScreen(s, entry))) return false
@@ -595,6 +632,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
     return entry && owned && { entry, owned }
   }
   function clearInput(s: Surface, nodeId: string, outcome: string): boolean {
+    if (undo) return false
     const entry = s.closed ? undefined : s.tree.get(nodeId), look = entry && shown(s, entry), local = look && offers(s, look) ? keyed(s, entry!, look) : undefined
     if (local) return local.cell.touched && writeLocal(s, new Map([[local.name, null]]), outcome, nodeId)
     const found = ownedOf(s, nodeId)
@@ -611,7 +649,10 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
     return Object.freeze({ ok: false, code, message, ...(problems?.length ? { problems: Object.freeze(problems) } : {}) })
   }
 
+  const BUSY: ActResult = Object.freeze({ ok: false, code: "waiting", message: "An event is being checked. Act after validateSurface returned." })
+
   function act(s: Surface, nodeId: string): ActResult {
+    if (undo) return BUSY
     if (disposed || s.closed) return refuse(undefined, nodeId, "disposed", "The surface is closed. Open it again with a new surface.started.")
     const entry = s.tree.get(nodeId)
     if (!entry) return refuse(s, nodeId, "unknown_node", `The surface has no node "${nodeId}". Read the ids again with getChildIds.`)
@@ -738,6 +779,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
   })
 
   function retryAction(id: string): ActResult {
+    if (undo) return BUSY
     const item = ledger.get(id), record = item?.record, s = record && slots.get(record.surfaceId)?.surface
     if (disposed) return refuse(s, id, "disposed", "The session is disposed. Create a new one.")
     if (!item || !record) return refuse(s, id, "no_action", "There is no action with this id. Read the ids with actions().")
@@ -881,6 +923,65 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
     }
   }
 
+  // ---------------------------------------------------------------- transactions
+
+  let cause: SurfaceCandidate["cause"]
+  /** One object for all checks of a surface: a new one for each would cost more than a small event. */
+  function candidateOf(s: Surface): SurfaceCandidate {
+    const { id, scope, tree, view: { getNode, getChildIds, getParentId, getNextId, getData, snapshot, inputs } } = s
+    return Object.freeze<SurfaceCandidate>({ id, ...(scope === undefined ? {} : { scope }), getNode, getChildIds, getParentId, getNextId, getData, snapshot, inputs, getState: () => stateOf(s),
+      get cause() { return cause }, get epoch() { return s.epoch }, get revision() { return s.revision }, get status() { return s.status }, get error() { return s.error }, get missing() { return s.missing }, get size() { return tree.size } })
+  }
+  /** The host's answer, read once. An exception, also one of an accessor, is a refusal. */
+  function check(s: Surface): void {
+    if (!validateSurface) return
+    let ok = false, more = ""
+    try {
+      const verdict: unknown = validateSurface(s.candidate ??= candidateOf(s))
+      ok = verdict === true || (isRecord(verdict) && verdict.ok === true)
+      if (!ok && isRecord(verdict)) {
+        const { code, message } = verdict
+        more = `${isTag(code) ? ` (${code})` : ""}${typeof message === "string" && message ? `: ${cut(message)}` : ""}`
+      }
+    } catch { more = ": validateSurface failed" }
+    if (!ok) fail("validation_failed", `The host refused revision ${s.revision}${more}`)
+  }
+
+  /** Changes a surface, cleans up and asks the host. Returns undefined, or why nothing happened: then every value, cached object and answer is as it was.
+   * `work` opens a transaction of the tree. `watching`: the status or the epoch can change, so it gets the nodes with an action. `trial`: nothing stays in any case. */
+  function attempt(s: Surface, by: SurfaceCandidate["cause"], watching: boolean, work: (watched: readonly Entry[]) => void, trial = false): Fault | undefined {
+    const { epoch, revision, status, error, requires, missing, fallback, retired, info, wire, state, stateVersion } = s
+    let failure: unknown
+    try {
+      const watched = watching ? watch(s) : NONE
+      undo = []
+      s.info = undefined
+      work(watched)
+      cause = by
+      check(s)
+      if (!trial) {
+        s.tree.seal()
+        return undefined
+      }
+    } catch (error) {
+      // Only a catalog with accessors can throw something else. What it says can have content.
+      failure = error instanceof Fault ? error : new Fault("validation_failed", "The event could not be applied")
+    } finally {
+      const steps = undo ?? NONE, values = valuesBefore
+      undo = valuesBefore = undefined
+      if (failure || trial) {
+        s.tree.revert()
+        for (let i = steps.length - 1; i >= 0; i--) steps[i]()
+        if (values) {
+          s.inputs.clear()
+          for (const [key, owned] of values) s.inputs.set(key, owned)
+        }
+        Object.assign(s, { epoch, revision, status, error, requires, missing, fallback, retired, info, wire, state, stateVersion })
+      }
+    }
+    return failure as Fault | undefined
+  }
+
   function advance(read: Read, event: OrderedEvent): Step {
     const { data } = event, epoch = data.epoch ?? null, base = revisionOf(event), slot = slots.get(data.surfaceId), s = slot?.surface
     if (!slot || !s) {
@@ -902,28 +1003,29 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
     if (event.type !== "surface.updated") {
       const status = event.type === "surface.completed" ? "completed" : "failed", updated: string[] = []
       if (s.status === status) return stale("stale_revision", "The surface is already completed.")
-      const watched = watch(s)
-      s.status = status
-      s.error = event.type === "surface.failed" ? deepFreeze(event.data.error) : undefined
-      restate(s, watched, updated)
+      const failure = attempt(s, event.type, true, (watched) => {
+        s.tree.hold()
+        s.status = status
+        s.error = event.type === "surface.failed" ? deepFreeze(event.data.error) : undefined
+        restate(s, watched, updated)
+      })
+      if (failure) return at(failure.code, `${failure.message}. ${again(s)}`)
       return { outcome: "applied", change: changed(s, "status", updated, true, undefined, event.meta) }
     }
-    const watched = s.status === "completed" ? watch(s) : undefined
-    let commit: Commit
-    try {
+    let commit!: Commit, updated!: string[], invalid: readonly string[] | undefined
+    const failure = attempt(s, event.type, s.status === "completed", (watched) => {
       if (read.must) fail("unsupported_op", unsupportedOp(read.must))
       commit = s.tree.apply(event.data.patch, read.longest)
-    } catch (error) {
-      if (!(error instanceof Fault)) throw error
-      return at(error.code, `${error.message}. ${again(s)}`)
-    }
-    s.revision = event.data.nextRevision
-    s.status = "streaming"
+      s.revision = event.data.nextRevision
+      s.status = "streaming"
+      updated = absorb(s, commit, event.data.patch)
+      restate(s, watched, updated)
+      if (onTrace) invalid = invalidNodes(s, commit)
+    })
+    if (failure) return at(failure.code, `${failure.message}. ${again(s)}`)
     slot.broken = false
     if (!slot.held.size) slot.waiting = "no"
-    const updated = absorb(s, commit, event.data.patch)
-    if (watched) restate(s, watched, updated)
-    return { outcome: "applied", change: changed(s, "event", updated, true, commit, event.meta), invalid: onTrace && invalidNodes(s, commit) }
+    return { outcome: "applied", change: changed(s, "event", updated, true, commit, event.meta), invalid }
   }
 
   function start(read: Read, event: StartEvent): Step {
@@ -943,34 +1045,33 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
       if (!wanted || (epoch !== null && revision !== s.revision)) return stale("stale_revision", `The surface is already at revision ${s.revision}.`)
     }
     slot ??= createSlot(id)
-    const next = s ?? createSurface(slot), watched = s && watch(s), wasMissing = next.missing.length > 0
-    let commit: Commit
-    try {
+    const next = s ?? createSurface(slot), wasMissing = next.missing.length > 0
+    let commit!: Commit, updated!: string[], invalid: readonly string[] | undefined
+    const failure = attempt(next, event.type, !!s, (watched) => {
       commit = next.tree.reset(root, read.longest)
-    } catch (error) {
-      if (!(error instanceof Fault)) throw error
-      return at(error.code, `${error.message}. ${s ? again(s) : "Send a corrected surface.started."}`)
-    }
-    if (s && s.epoch !== epoch && s.epoch !== null) s.retired = [...s.retired, s.epoch].slice(-MAX_RETIRED)
-    if (!s) next.retired = [...closed.get(id) ?? []]
+      if (s && s.epoch !== epoch && s.epoch !== null) s.retired = [...s.retired, s.epoch].slice(-MAX_RETIRED)
+      if (!s) next.retired = [...closed.get(id) ?? []]
+      next.epoch = epoch
+      next.revision = revision
+      next.status = "streaming"
+      next.error = undefined
+      readRoot(next, root)
+      updated = absorb(next, commit, NONE, true)
+      restate(next, watched, updated)
+      if (s && wasMissing !== next.missing.length > 0) review(next, next.tree.entries(), updated, false)
+      if (onTrace) invalid = invalidNodes(next, commit)
+    })
+    if (failure) return at(failure.code, `${failure.message}. ${s ? again(s) : "Send a corrected surface.started."}`)
     // The host asked for one run and got another one, so the run that it asked for is over.
     const over = slot.waiting === "snapshot" ? slot.asked!.request.epoch : epoch
-    next.epoch = epoch
-    next.revision = revision
-    next.status = "streaming"
-    next.error = undefined
-    readRoot(next, root)
     dropOld(slot, next, over)
     slot.broken = false
     slot.place = undefined
     slot.cancelTimer?.()
     slot.cancelTimer = undefined
     if (!slot.held.size) slot.waiting = "no"
-    const updated = absorb(next, commit, NONE, true)
-    if (watched) restate(next, watched, updated)
-    if (s && wasMissing !== next.missing.length > 0) review(next, next.tree.entries(), updated, false)
     if (!s) install(slot, next)
-    return { outcome: "applied", change: changed(next, s ? "snapshot" : "opened", updated, true, commit, event.meta), invalid: onTrace && invalidNodes(next, commit) }
+    return { outcome: "applied", change: changed(next, s ? "snapshot" : "opened", updated, true, commit, event.meta), invalid }
   }
 
   function readRoot(s: Surface, { requires, fallback }: WireRoot): void {
@@ -1007,6 +1108,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
 
   function receive(raw: unknown): ReceiveResult {
     if (disposed) return { outcome: "rejected", surfaceId: null, revision: null, code: "disposed", message: "The session is disposed. Create a new one." }
+    if (undo) return { outcome: "rejected", surfaceId: null, revision: null, code: "validation_failed", message: "Another event is being checked. Send this one again after validateSurface returned." }
     // JSON cannot make such an instance, so input from outside always takes the full check.
     const read: Reading = raw instanceof OwnedEvent ? { ok: true, event: raw.event, bytes: -1, skipped: [], longest: raw.longest, must: undefined } : readEvent(raw, wireLimits)
     if (!read.ok) return unreadable(read)
@@ -1042,6 +1144,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
   // ---------------------------------------------------------------- surfaces
 
   function setScope(id: string, scope?: string): boolean {
+    if (undo) return false
     checkScope(scope)
     if (!isNodeId(id)) throw new RangeError("setScope needs the id of a surface")
     if (disposed || (scope ?? defaultScope) === scopeOf(id)) return false
@@ -1057,7 +1160,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
     const { id } = slot, tree = new LiveTree(id, limits, rules), scope = scopeOf(id)
     const s: Surface = {
       id, scope, tree, slot, inputs: new Map(), pickers: new Set(), epoch: null, revision: 0, status: "streaming", error: undefined, requires: undefined, missing: NONE, fallback: undefined,
-      retired: [], info: undefined, wire: undefined, state: undefined, stateVersion: -1, closed: false,
+      retired: [], info: undefined, wire: undefined, state: undefined, stateVersion: -1, candidate: undefined, closed: false,
       view: Object.freeze<SurfaceView>({
         id,
         get size() { return tree.size },
@@ -1090,6 +1193,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
         setInput: (nodeId, value) => setInput(s, nodeId, value),
         clearInput: (nodeId) => clearInput(s, nodeId, "cleared"),
         resolveConflict(nodeId, keep) {
+          if (undo) return false
           const found = ownedOf(s, nodeId)
           if (!found?.owned.conflict) return false
           if (keep === "theirs") return clearInput(s, nodeId, "theirs")
@@ -1116,6 +1220,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
   }
 
   function close(id: string): boolean {
+    if (undo) return false
     const slot = slots.get(id), s = slot?.surface
     if (slot) {
       slots.delete(id)
@@ -1141,7 +1246,11 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
 
   // ---------------------------------------------------------------- checkpoint
 
+  /** For calls that have no answer for "not now". */
+  const mustRest = (): void => { if (undo) throw new Error("An event is being checked. Call this after validateSurface returned.") }
+
   function checkpoint({ inputs = true }: { inputs?: boolean } = {}): SurfaceCheckpoint {
+    mustRest()
     const surfaces: SurfaceCheckpoint["surfaces"][number][] = []
     for (const { surface: s } of slots.values()) if (s) {
       const values = inputs ? [...s.inputs.values()].filter(({ secret }) => !secret) : []
@@ -1167,6 +1276,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
   }
 
   function restore(raw: unknown): RestoreResult {
+    if (undo) return Object.freeze({ ok: false, code: "invalid_checkpoint", message: "An event is being checked. Restore after validateSurface returned." })
     const refused = (code: Extract<RestoreResult, { ok: false }>["code"], message: string): RestoreResult => {
       trace({ kind: "restore", outcome: "rejected", surfaceId: null, code })
       return Object.freeze({ ok: false, code, message })
@@ -1195,6 +1305,11 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
     }
     const unsettled = [...ledger.all(), ...actions].filter(({ record }) => !isSettled(record)).length
     if (unsettled > limits.maxActions) return refused("invalid_checkpoint", `The checkpoint has more than ${limits.maxActions} actions without a result.`)
+    // A stored file cannot go around the check. Nothing of it stays: the views do not know the actions of the file yet.
+    if (validateSurface) for (const s of made) {
+      const failure = attempt(s, "restore", false, () => s.tree.hold(), true)
+      if (failure) return refused("invalid_checkpoint", `The checkpoint cannot be used: ${failure.message}.`)
+    }
     // Every surface is there before a listener hears of the first one.
     together(() => {
       const touched: LedgerEntry[] = []
@@ -1233,6 +1348,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
     const { data } = read.event as StartEvent
     const s = createSurface(slots.get(id) ?? createSlot(id))
     s.tree.reset(data.root, read.longest)
+    s.tree.seal()
     readRoot(s, data.root)
     if (saved.state !== undefined) {
       if (!isRecord(saved.state) || !Object.keys(saved.state).every(isStateName) ||
@@ -1289,7 +1405,7 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
     },
     actions: (surfaceId) => Object.freeze(Array.from(ledger.all(), ({ record }) => record).filter((record) => surfaceId === undefined || record.surfaceId === surfaceId)),
     settleAction(id, outcome) {
-      const item = ledger.get(id)
+      const item = undo ? undefined : ledger.get(id)
       return !!item && settle(item, outcome)
     },
     retryAction,
@@ -1298,9 +1414,13 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
     setScope,
     hello: (): SurfaceHello => Object.freeze({ protocol: Object.freeze({ min: 1, max: 2 }), catalog: `${catalog.id}@${catalog.version}`, components: Object.freeze([...components.names]), limits }),
     close,
-    getState,
+    getState(id) {
+      const s = slots.get(id)?.surface
+      return s && stateOf(s)
+    },
     setState,
     dispose() {
+      mustRest()
       disposed = true
       listeners = NONE
       jobs.length = 0
