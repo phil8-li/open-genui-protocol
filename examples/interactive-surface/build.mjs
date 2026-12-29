@@ -12,7 +12,7 @@ mkdirSync(at("dist/variants/webp"), { recursive: true })
 // Pictures by meaning. No drawing means failure, so the error state asks for one about going on.
 const [empty] = findIllustrations({ context: "empty", intent: "start", targetWidth: 224, text: "open a new project" })
 const [problem] = [...findIllustrations({ context: "error" }), ...findIllustrations({ context: "recovery", intent: "resume", targetWidth: 160 })]
-const pictures = fileURLToPath(new URL("styles/command-space-ink/variants/webp/", import.meta.resolve("@phil8-li/open-illustration/package.json")))
+const pictures = fileURLToPath(new URL("styles/ink-illustration/variants/webp/", import.meta.resolve("@phil8-li/open-illustration/package.json")))
 for (const { name } of [empty, problem]) {
   for (const file of readdirSync(pictures)) if (new RegExp(`^${name}-\\d+w\\.webp$`).test(file)) copyFileSync(pictures + file, at(`dist/variants/webp/${file}`))
 }
