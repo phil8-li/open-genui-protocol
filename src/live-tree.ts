@@ -1,5 +1,6 @@
 // The store of one surface: mutable child order, position hints, an undo log and lazy snapshots.
-// It runs no host code, so nobody can read it during a transaction. The cost of a change follows the change, not the list.
+// A transaction stays open after `apply` and `reset` until the session calls `seal` or `revert`. Meanwhile the host can read the store, so every
+// write to a cache is in the journal too. The cost of a change follows the change, not the list.
 import { arrayIndex, childOf, deepFreeze, freezeProps, entryBytes, equal, fail, Fault, isRecord, isStateName, jsonBytes, jsonDepth, parsePointer, put, reuse, sharedBytes } from "./protocol.ts"
 import type { Json, JsonObject, SurfaceLimits, SurfaceOp, ViewNode, WireNode, WireRoot } from "./surface-types.ts"
 
@@ -38,6 +39,8 @@ export class Entry {
   placed = 0
   listed = 0
   settled = 0
+  /** The transaction that wrote down its caches. */
+  kept = 0
   /** The node as it came, until somebody needs its properties. Most nodes of a long list are never read. */
   private wire: WireNode | undefined
   private made: JsonObject | undefined
@@ -115,6 +118,14 @@ export type Commit = {
   /** Local values that had no declaration before. */
   declared?: ReadonlySet<string> | undefined
 }
+
+/** The caches of one node before a transaction, or those of many nodes that show one value. */
+type Mark =
+  | { entry: Entry; view: ViewNode | undefined; shown: Json | undefined; snap: WireNode | undefined; ids: readonly string[] | undefined; links: Links | undefined; acting: boolean }
+  /** `list` from `from` up to `to`: each one showed `was`. `views`: a node of them and its view in turn, when it had no `shown`. */
+  | { entry?: undefined; list: readonly Entry[]; from: number; to: number; was: Json | undefined; views: (Entry | ViewNode | undefined)[] }
+/** An open transaction. Host code can run before it ends. */
+type Open = { stamp: number; marks: Mark[]; log: Undo[] | undefined; pool: Map<string, Entry> | undefined; fresh: Entry[] | undefined }
 
 type Undo =
   | { op: "props"; entry: Entry; type: string; props: JsonObject }
@@ -267,6 +278,7 @@ export class LiveTree {
   private batch: { parent: Entry; depth: number; start: number; items: Entry[] } | undefined
   private invalid: string[] | undefined
   private longest = 0
+  private open: Open | undefined
 
   constructor(id: string, limits: SurfaceLimits, rules: StoreRules) {
     this.root = new Entry(id, "", undefined, {}, null, 0, 0)
@@ -294,11 +306,14 @@ export class LiveTree {
   }
 
   childIds(entry: Entry): readonly string[] {
-    return entry.ids ??= entry.kids?.length ? Object.freeze(entry.kids.map((kid) => kid.id)) : NONE
+    if (entry.ids) return entry.ids
+    this.keep(entry)
+    return entry.ids = entry.kids?.length ? Object.freeze(entry.kids.map((kid) => kid.id)) : NONE
   }
 
   snapshot(entry: Entry = this.root): WireNode {
     if (entry.snap) return entry.snap
+    this.keep(entry)
     const { source } = entry, node: Record<string, unknown> = { id: entry.id, type: entry.type }
     for (const key in source) if (key !== "id" && key !== "type" && key !== "children") put(node, key, deepFreeze(source[key]))
     if (entry.kids) node.children = Object.freeze(entry.kids.map((kid) => this.snapshot(kid)))
@@ -307,6 +322,7 @@ export class LiveTree {
 
   /** The view of a node whose only read value changed since the last one. */
   viewOf(entry: Entry): ViewNode {
+    this.keep(entry)
     const props: Record<string, Json> = { ...entry.props }
     put(props, entry.links!.quick!, entry.shown!)
     entry.shown = undefined
@@ -324,7 +340,65 @@ export class LiveTree {
 
   // ---------------------------------------------------------------- transactions
 
-  /** Applies every operation or none. Throws a Fault after it restored the state. */
+  /** Opens a transaction without an operation. */
+  hold(): void { this.open = { stamp: ++this.stamp, marks: [], log: undefined, pool: undefined, fresh: undefined } }
+  /** The transaction is final. */
+  seal(): void { this.open = undefined }
+  /** Before a write to a cache of this node. New nodes go away as a whole, so they need no record. */
+  keep(entry: Entry): void {
+    const { open } = this
+    if (!open || entry.kept === open.stamp || entry.born === open.stamp) return
+    entry.kept = open.stamp
+    open.marks.push({ entry, view: entry.view, shown: entry.shown, snap: entry.snap, ids: entry.ids, links: entry.links, acting: this.acting.has(entry) })
+  }
+  /** Ends the transaction as if it never began. Every node has the same cached objects again. */
+  revert(): void {
+    const { open } = this
+    if (!open) return
+    this.open = undefined
+    const { stamp, marks, log, pool, fresh } = open
+    for (let i = marks.length - 1; i >= 0; i--) {
+      const mark = marks[i], { entry } = mark
+      if (!entry) {
+        const { list, was, views } = mark
+        for (let at = mark.from; at < mark.to; at++) {
+          list[at].view = undefined
+          list[at].shown = was
+        }
+        for (let at = 0; at < views.length; at += 2) {
+          const one = views[at] as Entry
+          one.view = views[at + 1] as ViewNode | undefined
+          one.shown = undefined
+        }
+        continue
+      }
+      // The old links, and not a new calculation: that reads the catalog of the host.
+      if (entry.links !== mark.links) {
+        this.unlink(entry)
+        if (mark.links) this.attach(entry, mark.links)
+      }
+      if (mark.acting) this.acting.add(entry)
+      else this.acting.delete(entry)
+      entry.view = mark.view
+      entry.shown = mark.shown
+      entry.snap = mark.snap
+      entry.ids = mark.ids
+    }
+    if (log) for (let i = log.length - 1; i >= 0; i--) this.undo(log[i])
+    if (fresh) for (const entry of fresh) {
+      this.unlink(entry)
+      this.index.delete(entry.id)
+    }
+    if (pool) {
+      for (const entry of pool.values()) if (entry.born !== stamp) {
+        this.index.set(entry.id, entry)
+        this.adopt(entry)
+      }
+      this.adopt(this.root)
+    }
+  }
+
+  /** Applies every operation or none. Throws after it restored the state. After a success the transaction is open. */
   apply(patch: readonly SurfaceOp[], longest = 0): Commit {
     return this.run(longest, () => {
       for (let i = 0; i < patch.length; i++) {
@@ -352,25 +426,22 @@ export class LiveTree {
   }
 
   private run(longest: number, work: () => void): Commit {
-    this.stamp++
+    this.hold()
     this.longest = longest
+    const open = this.open!
+    let done = false
     try {
       work()
       this.place()
-      return this.commit()
-    } catch (error) {
-      this.place()
-      if (this.log) for (let i = this.log.length - 1; i >= 0; i--) this.undo(this.log[i])
-      if (this.fresh) for (const { id } of this.fresh) this.index.delete(id)
-      if (this.pool) {
-        for (const entry of this.pool.values()) if (entry.born !== this.stamp) {
-          this.index.set(entry.id, entry)
-          this.adopt(entry)
-        }
-        this.adopt(this.root)
-      }
-      throw error
+      const commit = this.commit()
+      done = true
+      return commit
     } finally {
+      if (!done) this.place()
+      open.log = this.log
+      open.pool = this.pool
+      open.fresh = this.fresh
+      if (!done) this.revert()
       this.log = this.pool = this.fresh = this.paths = this.invalid = this.batch = undefined
     }
   }
@@ -741,6 +812,11 @@ export class LiveTree {
     }
     // Names that producers no longer declare, and derived ones, have their own room.
     if (names > this.maxState || size > 2 * this.maxState + 1024 || (stateBytes > this.stateBytes && this.dataBytes + stateBytes > this.limits.maxDataBytes)) return undefined
+    if (this.open) {
+      // A copy, so the names keep their order when the old map comes back.
+      (this.open.log ??= []).push({ op: "cells", cells: this.cells, names: this.names, bytes: this.stateBytes })
+      this.cells = new Map(this.cells)
+    }
     this.names = names
     this.stateBytes = stateBytes
     this.stamp++
@@ -765,10 +841,15 @@ export class LiveTree {
   private attached(entry: Entry): boolean { return this.index.get(entry.id) === entry }
 
   private link(entry: Entry): void {
-    if (this.rules.acts(entry.type)) this.acting.add(entry)
-    const links = entry.links = linksOf(entry.source, this.rules.keyed(entry.type))
-    if (!links) return
-    if (links.quick !== undefined && !this.rules.quick(entry.type, entry.source, links.quick)) links.quick = undefined
+    const acts = this.rules.acts(entry.type), links = linksOf(entry.source, this.rules.keyed(entry.type))
+    if (links?.quick !== undefined && !this.rules.quick(entry.type, entry.source, links.quick)) links.quick = undefined
+    if (!acts && !links) return
+    this.keep(entry)
+    if (acts) this.acting.add(entry)
+    if (links) this.attach(entry, links)
+  }
+  private attach(entry: Entry, links: Links): void {
+    entry.links = links
     for (const keys of links.paths) this.bound.add(keys, entry)
     for (const name of links.names) {
       const readers = this.named.get(name)
@@ -783,6 +864,7 @@ export class LiveTree {
   }
 
   private unlink(entry: Entry): void {
+    this.keep(entry)
     this.acting.delete(entry)
     const { links } = entry
     if (!links) return
@@ -800,8 +882,10 @@ export class LiveTree {
 
   /** An ancestor has a cached snapshot only while all its descendants have one. */
   private stale(entry: Entry): void {
-    entry.snap = undefined
-    for (let up = entry.parent; up?.snap; up = up.parent) up.snap = undefined
+    for (let up: Entry | null = entry; up && (up === entry || up.snap); up = up.parent) if (up.snap) {
+      this.keep(up)
+      up.snap = undefined
+    }
   }
 
   private moved(entry: Entry, placed: Entry[]): void {
@@ -811,11 +895,12 @@ export class LiveTree {
     placed.push(entry)
   }
   private reorder(entry: Entry): void {
+    if (entry.ids) this.keep(entry)
     entry.ids = undefined
     this.stale(entry)
   }
 
-  /** Every check passed. From here nothing can fail. */
+  /** Every check passed. From here only a catalog of the host with accessors can fail. */
   private commit(): Commit {
     const { stamp, log, pool, fresh } = this, first = log?.[0]
     // Most events change one node. They need no lists.
@@ -917,7 +1002,9 @@ export class LiveTree {
 
   /** These nodes read a value that was `before` and is `after`. Lists those that can look different. `other`: more than the value changed. */
   private touch(entries: ReadonlySet<Entry>, before: Json | undefined, after: Json | undefined, updated: Entry[], other: boolean): void {
-    const { stamp, rules } = this
+    const { stamp, rules, open } = this
+    /** One record for each run of such readers: an object for each node would cost more than the change itself. */
+    let group: Extract<Mark, { entry?: undefined }> | undefined, old: Json | undefined
     let same: boolean | undefined, type: string | undefined, prop: string | undefined, look: Json | undefined, usable = false, equalLook = false
     for (const entry of entries) {
       if (entry.listed === stamp || entry.born === stamp) continue
@@ -927,13 +1014,19 @@ export class LiveTree {
         if (type !== entry.type || prop !== quick) {
           type = entry.type
           prop = quick
-          const was = rules.fit(type, prop, before)
+          if (group) {
+            group.to = updated.length
+            group = undefined
+          }
+          const was = old = rules.fit(type, prop, before)
           look = rules.fit(type, prop, after)
           usable = was !== undefined && look !== undefined
           equalLook = usable && equal(was, look)
         }
         if (usable) {
           if (equalLook) continue
+          if (!group && open) open.marks.push(group = { list: updated, from: updated.length, to: 0, was: old, views: [] })
+          if (group && entry.shown === undefined) group.views.push(entry, entry.view)
           entry.view = undefined
           entry.shown = look
           entry.settled = entry.listed = stamp
@@ -943,9 +1036,14 @@ export class LiveTree {
       }
       if (!other && (same ??= equal(before, after))) continue
       if (entry.shown !== undefined) this.viewOf(entry)
+      if (group) {
+        group.to = updated.length
+        group = undefined
+      }
       entry.listed = stamp
       updated.push(entry)
     }
+    if (group) group.to = updated.length
   }
   /** The last transaction already gave this node its new look. */
   isSettled(entry: Entry): boolean { return entry.settled === this.stamp }

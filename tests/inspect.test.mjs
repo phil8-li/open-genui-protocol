@@ -10,7 +10,7 @@ const ALL_SURFACE_CODES = [
   "stale_revision", "retired_epoch", "missing_epoch", "revision_gap", "inactive_surface",
   "unknown_node", "duplicate_id", "replacement_id_mismatch", "out_of_range", "invalid_move", "invalid_target", "invalid_path",
   "max_surfaces", "max_nodes", "max_depth", "max_text", "max_data", "max_held",
-  "unknown_action", "disposed",
+  "unknown_action", "disposed", "validation_failed",
 ]
 
 test("createRecorder enforces maxEvents, maxBytes, clear(), and drops non-serializable inputs safely", () => {

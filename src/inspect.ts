@@ -104,7 +104,7 @@ const EXPLAIN: Readonly<Record<SurfaceCode, string>> = {
   invalid_path: "Invalid pointer; fix path.", max_surfaces: `Surface${LIM}`,
   max_nodes: `Node${LIM}`, max_depth: `Depth${LIM}`, max_text: `Text${LIM}`, max_data: `Data${LIM}`,
   max_held: `Buffer full${RESYNC}`, unknown_action: "Unknown action; ignore.",
-  disposed: "Disposed; new session.",
+  disposed: "Disposed; new session.", validation_failed: `Host refused the surface${RESYNC}`,
 }
 
 export function createInspector(options?: { limit?: number }): {
