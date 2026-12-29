@@ -25,7 +25,7 @@ const updates = [
   [set('price', '$109.00'), set('title', 'Checkout'), set('item', 'Studio headphones')],
 ]
 
-// Produce the same protocol messages for the live checkout, the receipt and the copied example.
+// Produce the same protocol messages for the live checkout, the footer sample and the copied example.
 function stream(createSurfaceSession, surfaceId, onAction) {
   const session = createSurfaceSession({ onAction })
   const send = (type, data) => session.receive(JSON.stringify({
@@ -41,6 +41,7 @@ function stream(createSurfaceSession, surfaceId, onAction) {
   return { session, view, update, complete }
 }
 
+// Keep keyboard focus where the visitor already put it when they click a sample button.
 function keepFocus(trigger, form) {
   trigger.addEventListener('pointerdown', event => {
     if (event.target.closest('button') && form.contains(document.activeElement) && document.activeElement.matches('input')) {
@@ -53,7 +54,8 @@ function install(createSurfaceSession, mountSurface) {
   const run = $('#hero-run')
   const info = $('#hero-status')
   const status = $('#demo-status')
-  const index = $('[data-index]')
+  const outcome = $('#demo-outcome')
+  const tabs = $('#demo [data-tabs]')
   const mount = (id, output) => {
     const form = document.createElement('div')
     const target = document.getElementById(id)
@@ -71,13 +73,11 @@ function install(createSurfaceSession, mountSurface) {
     target.replaceWith(form)
     return { ...order, form }
   }
+
   const hero = mount('order', info)
   keepFocus(run, hero.form)
-  hero.form.addEventListener('focusin', () => {
-    for (const animation of $('#hero-stage').getAnimations()) animation.finish()
-  }, { once: true })
   run.disabled = false
-  info.textContent = 'Edit the promo code, then start updates.'
+  info.textContent = 'Edit the promo code, then start sample updates.'
   run.addEventListener('click', async () => {
     if (run.getAttribute('aria-disabled') === 'true') return
     run.setAttribute('aria-disabled', 'true')
@@ -91,7 +91,9 @@ function install(createSurfaceSession, mountSurface) {
       info.textContent = `Update ${i + 1} of ${updates.length} · Your text did not change`
       if (!reduced.matches) {
         hero.form.querySelector('[data-node-id="price"]').animate(
-          [{ translate: '0 -5px' }, { translate: '0 0' }], { duration: 320, easing: 'ease-out' })
+          [{ translate: '0 -4px', opacity: 0.55 }, { translate: '0 0', opacity: 1 }],
+          { duration: 280, easing: 'cubic-bezier(0.16, 1, 0.3, 1)' },
+        )
       }
       if (i === updates.length - 1) hero.complete()
     }
@@ -99,8 +101,8 @@ function install(createSurfaceSession, mountSurface) {
   })
 
   const demo = mount('preview-form', status)
-  keepFocus(index, demo.form)
-  for (const button of index.querySelectorAll('button')) button.disabled = false
+  keepFocus(tabs, demo.form)
+  for (const button of tabs.querySelectorAll('button')) button.disabled = false
   $('#demo-copy').disabled = false
   function change(value) {
     const { view, form } = demo
@@ -118,10 +120,15 @@ function install(createSurfaceSession, mountSurface) {
       move: [{ op: 'move', nodeId: 'price', parentId, index: priceFirst ? 3 : 2 }],
     }
     const patch = operations[value]
+    if (!patch) return
     const result = demo.update(patch)
     $('#operation').textContent = '[\n  ' + patch.map(op => JSON.stringify(op)).join(',\n  ') + '\n]'
     if (result.outcome !== 'applied') {
-      status.textContent = `Rejected: ${result.code} · Revision ${view.info().revision} and total ${view.getNode('price').props.text} unchanged.`
+      const kept = view.getNode('price').props.text
+      const rev = view.info().revision
+      status.textContent = `Rejected: ${result.code} · Revision ${rev} and total ${kept} unchanged.`
+      outcome.dataset.tone = 'rejected'
+      outcome.textContent = `Rejected (${result.code}). Revision ${rev} and total ${kept} stayed intact.`
       return
     }
     demo.complete()
@@ -131,15 +138,18 @@ function install(createSurfaceSession, mountSurface) {
       move: `Total moved ${priceFirst ? 'below' : 'above'} the promo code.`,
     }
     status.textContent = `Revision ${result.revision} · ${messages[value]}`
+    outcome.dataset.tone = 'applied'
+    outcome.textContent = `Applied · Revision ${result.revision}`
     if (!reduced.matches) form.querySelector(`[data-node-id="${value === 'field' ? 'note' : 'price'}"]`)
-      ?.animate([{ opacity: 0.5 }, { opacity: 1 }], { duration: 200 })
+      ?.animate([{ opacity: 0.45 }, { opacity: 1 }], { duration: 200 })
   }
-  index.addEventListener('index:change', event => change(event.detail.value))
+  tabs.addEventListener('tabs:change', event => change(event.detail.value))
   change('price')
 
-  // Independent replay: neither this receipt nor the clipboard reads either mounted form.
+  // Independent replay: neither the closing scene nor the clipboard reads either mounted form.
   const sample = stream(createSurfaceSession, 'receipt')
   const ledger = $('#ledger')
+  const rows = []
   for (const patch of updates) {
     const result = sample.update(patch)
     if (result.outcome !== 'applied') return
@@ -147,11 +157,12 @@ function install(createSurfaceSession, mountSurface) {
     const revision = document.createElement('span')
     revision.textContent = `0${result.revision}`
     row.append(revision, sample.view.getNode('price').props.text)
-    ledger.append(row)
+    rows.push(row)
   }
   sample.complete()
-  $('.receipt-note').textContent = `Sample checkout · ${sample.view.info().revision} updates`
-  ledger.hidden = false
+  ledger.replaceChildren(...rows)
+  $('.slit-code').textContent = sample.view.getNode('promo').props.value
+  $('.slit-note').textContent = `Sample checkout · ${sample.view.info().revision} updates`
   $('#footer-run').dataset.copy = `<!doctype html>
 <html lang="en">
 <meta charset="utf-8">

@@ -93,8 +93,8 @@ async function hero(page, timed) {
   assert.deepEqual(await page.locator('#ledger li').allTextContents(), amounts.map((price, i) => `0${i + 1}${price}`))
   const example = await page.locator('#footer-run').getAttribute('data-copy')
   assert(example.includes('SUMMER') && !example.includes('DEMO-42'))
-  assert.equal(await page.locator('.receipt strong').textContent(), 'SUMMER')
-  assert.equal(await page.locator('.receipt-note').textContent(), 'Sample checkout · 5 updates')
+  assert.equal(await page.locator('.slit-code').textContent(), 'SUMMER')
+  assert.equal(await page.locator('.slit-note').textContent(), 'Sample checkout · 5 updates')
 }
 
 async function demo(page) {

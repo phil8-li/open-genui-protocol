@@ -186,7 +186,7 @@ console.log(snapshots.length, final.status, final.revision, renderText(final))
 EOF
 \`\`\`
 
-The output starts with \`4 completed 2\` and includes a total of $114.50. Completion does not increment the revision. For the browser version, run \`node site/serve.mjs\`, open the printed URL, press Start updates and type in the Promo code field of the Studio headphones checkout. Confirm the code and focus survive. To try the fixture shown above, open the [standalone replay](${url}replay.html). Stop the server with Ctrl+C.
+The output starts with \`4 completed 2\` and includes a total of $114.50. Completion does not increment the revision. For the browser version, run \`node site/serve.mjs\`, open the printed URL, press Start sample updates and type in the Promo code field of the Studio headphones checkout. Confirm the code and focus survive. To try the fixture shown above, open the [standalone replay](${url}replay.html). Stop the server with Ctrl+C.
 
 ## 4. Handle failures
 
@@ -268,7 +268,7 @@ ${faq.map(([q, a]) => `### ${q}\n\n${a}`).join('\n\n')}
 `
 
 // Share the project links and notices with the landing page, one directory up.
-const utility = read('index.html').split('<div class="utility">')[1].split('</footer>')[0]
+const utility = read('index.html').split('<div class="end">')[1].split('</footer>')[0]
   .replaceAll('href="./', 'href="../').replace('href="../index.md"', 'href="./index.md"')
   .replace('<a href="../compare/">Compare</a>', '<a href="../">Overview</a>')
 const compareHtml = `<!doctype html>
@@ -306,7 +306,7 @@ const compareHtml = `<!doctype html>
 </head>
 <body id="top">
   <a class="skip-link" href="#main">Skip to content</a>
-  <header class="nav" data-nav data-on="paper">
+  <header class="nav" data-nav data-on="white">
     <div class="nav-id"><a class="nav-name" href="../">${name}</a></div>
     <nav class="nav-links" aria-label="Project navigation">
       <a data-wide href="../#demo">Demo</a>
@@ -318,7 +318,7 @@ const compareHtml = `<!doctype html>
     <article class="wrap doc">
       <h1 class="section-title">${h(c.headline)}</h1>
       <p class="section-lead">${h(c.description)}</p>
-      <a class="link" href="../#demo">Try the checkout</a>
+      <div class="links"><a class="link" href="../#demo">Try the checkout</a></div>
       <h2 id="approaches">Choose a rendering approach</h2>
       <div class="table" role="region" aria-labelledby="approaches" tabindex="0">
         <table aria-labelledby="approaches">
@@ -336,15 +336,15 @@ ${c.rows.map(([label, ...cells]) => `            <tr><th scope="row">${h(label)}
       <dl class="answers">
 ${faq.map(([q, a]) => `        <div><dt>${h(q)}</dt><dd>${h(a)}</dd></div>`).join('\n')}
       </dl>
-      <nav class="steps-foot" aria-label="Source and tests">
+      <nav class="links" aria-label="Source and tests">
         <a class="link" href="../#demo">Checkout studio</a>
         <a class="link" href="${docs}/src/index.ts">Renderer source</a>
         <a class="link" href="${docs}/test.mjs">Test cases</a>
       </nav>
     </article>
   </main>
-  <footer class="footer stage-section" data-compact>
-    <div class="utility">${utility}</footer>
+  <footer class="footer" data-scheme="black" data-compact>
+    <div class="end">${utility}</footer>
   <script type="module">
     import { initFamily } from '../family-motion.js'
     initFamily()
