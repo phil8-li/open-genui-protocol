@@ -134,9 +134,11 @@ for (const key of new Set([...documented.keys(), ...declared.keys()])) {
 }
 
 const home = text('index.html')
-for (const marker of [/\sdata-hero(?=[\s>])/g, /\sdata-paper(?=[\s>])/g, /id="footer-stage"/g]) {
+for (const marker of [/\sdata-hero(?=[\s>])/g, /\sdata-paper(?=[\s>])/g, /\sdata-beat(?=[\s>])/g, /id="footer-stage"/g]) {
   check(home.match(marker)?.length === 1, `Expected one ${marker}`)
 }
+const factsList = home.match(/<ul\b[^>]*\bid="facts"[^>]*>([\s\S]*?)<\/ul>/i)?.[1] ?? ''
+check((factsList.match(/<li\b/gi) ?? []).length === 4, 'Expected four items in #facts')
 check(![...files.keys()].some(name => /shader\.js$/.test(name)) && !home.includes('data-shader-host'), 'Retired shader found')
 
 function socialImage(jpg) {

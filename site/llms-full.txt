@@ -125,7 +125,7 @@ console.log(snapshots.length, final.status, final.revision, renderText(final))
 EOF
 ```
 
-The output starts with `4 completed 2` and includes a total of $114.50. Completion does not increment the revision. For the browser version, run `node site/serve.mjs`, open the printed URL, press Start updates and type in the Promo code field of the Studio headphones checkout. Confirm the code and focus survive. To try the fixture shown above, open the [standalone replay](https://phil8-li.github.io/open-genui-protocol/replay.html). Stop the server with Ctrl+C.
+The output starts with `4 completed 2` and includes a total of $114.50. Completion does not increment the revision. For the browser version, run `node site/serve.mjs`, open the printed URL, press Start sample updates and type in the Promo code field of the Studio headphones checkout. Confirm the code and focus survive. To try the fixture shown above, open the [standalone replay](https://phil8-li.github.io/open-genui-protocol/replay.html). Stop the server with Ctrl+C.
 
 ## 4. Handle failures
 
