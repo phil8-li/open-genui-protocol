@@ -9,6 +9,8 @@ import type { Json, JsonObject, LocalVerb, ProtocolEvent, ReactiveSurfaceSession
 
 export { evaluateExpr, EXPR_LIMITS, parseExpr, parseTemplate } from "./expr.ts"
 export type { EvalResult, Expr, ExprCode, ParseExprResult, Scalar } from "./expr.ts"
+export { compilePlainTable, PLAIN_TABLE_LIMITS } from "./plain-table.ts"
+export type * from "./plain-table-types.ts"
 
 export type CompileCode =
   | ExprCode | "unknown_attribute" | "bad_attribute" | "unclosed_tag" | "unexpected_close" | "dropped_element"
