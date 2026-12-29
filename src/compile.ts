@@ -4,6 +4,7 @@
 import { isNodeId } from "./events.ts"
 import { closingBrace, evaluateNode, EXPR_LIMITS, isForbidden, nodeOf, parseCalls, parseData, parseExpr, parseTemplate, type EvalResult, type ExprCode, type Node, type ParseExprResult } from "./expr.ts"
 import { equal, isRecord, isStateName, OwnedEvent } from "./protocol.ts"
+import { cellsOf, decode, ENTITIES, plainText, readRule, titled } from "./table-text.ts"
 import type { Json, JsonObject, LocalVerb, ProtocolEvent, ReactiveSurfaceSession, Scalar, SurfaceOp, WireNode, WireRoot } from "./surface-types.ts"
 
 export { evaluateExpr, EXPR_LIMITS, parseExpr, parseTemplate } from "./expr.ts"
@@ -118,13 +119,6 @@ const isDigit = (c: number): boolean => c >= 48 && c <= 57
 const isWord = (c: number): boolean => isLetter(c) || isDigit(c) || c === 95
 const isSpace = (c: number): boolean => c === 32 || c === 9
 const LF = 10, CR = 13, QUOTE = 34, DOLLAR = 36, AMPERSAND = 38, APOSTROPHE = 39, STAR = 42, MINUS = 45, SLASH = 47, COLON = 58, LESS = 60, EQUALS = 61, MORE = 62, BACKSLASH = 92, TICK = 96, OPEN = 123, PIPE = 124, CLOSE = 125
-
-const ENTITIES: Readonly<Record<string, string>> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", "#39": "'", nbsp: "\u00a0" }
-const decode = (text: string): string => text.includes("&") ? text.replace(/&(amp|lt|gt|quot|apos|#39|nbsp);/g, (_, name: string) => ENTITIES[name]) : text
-const titled = (name: string): string => {
-  const text = name.replace(/_+/g, " ").replace(/([a-z\d])([A-Z])/g, "$1 $2").trim().toLowerCase()
-  return text.slice(0, 1).toUpperCase() + text.slice(1)
-}
 
 // ---------------------------------------------------------------- the compiler
 
@@ -2047,33 +2041,6 @@ function namesOf(node: Node, out: Set<string>): void {
   }
 }
 const literal = (value: Json): Node => Array.isArray(value) ? ["list", value.map(literal)] : isRecord(value) ? ["map", Object.entries(value as JsonObject).filter(([key]) => !isForbidden(key)).map(([key, inner]) => [key, literal(inner)] as const)] : ["value", value as Scalar]
-
-/** The cells of a line with pipes. `\|` is a pipe in a cell. */
-function cellsOf(line: string): string[] {
-  const text = line.trim(), cells: string[] = []
-  let from = text.charCodeAt(0) === PIPE ? 1 : 0
-  for (let i = from; i <= text.length; i++) {
-    const c = i < text.length ? text.charCodeAt(i) : PIPE
-    if (c === BACKSLASH) i++
-    else if (c === PIPE) {
-      if (i < text.length || from < i) cells.push(text.slice(from, i).trim().replaceAll("\\|", "|"))
-      from = i + 1
-    }
-  }
-  return cells
-}
-/** `| --- | ---: |`, or undefined for any other line. */
-function readRule(line: string): ("start" | "end")[] | undefined {
-  if (!line.includes("-") || !line.includes("|")) return undefined
-  const aligns: ("start" | "end")[] = []
-  for (const cell of cellsOf(line)) {
-    if (!/^:?-+:?$/.test(cell)) return undefined
-    aligns.push(cell.endsWith(":") && !cell.startsWith(":") ? "end" : "start")
-  }
-  return aligns.length ? aligns : undefined
-}
-/** A cell shows text, so the marks around words go, and of a link its label stays. */
-const plainText = (text: string): string => decode(text.replace(/\[([^[\]]*)\]\([^()\s]*\)/g, "$1").replaceAll("**", "").replaceAll("`", ""))
 
 function readAsset(value: unknown): AssetResult | undefined {
   if (!isRecord(value) || typeof value.uri !== "string" || typeof value.mediaType !== "string" || !value.uri || !value.mediaType || value.uri.length > MAX_URI || value.mediaType.length > 256) return undefined
