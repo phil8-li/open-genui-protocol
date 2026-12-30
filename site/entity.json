@@ -1,7 +1,7 @@
 {
   "name": "Open GenUI Protocol",
   "version": "0.5.0",
-  "nodeTests": 616,
+  "nodeTests": 617,
   "pinnedCommit": "b493a62c948b88f4ea0c3a0588085ed3dcdd8803",
   "author": {
     "name": "Phil Li",
