@@ -31,4 +31,27 @@ export function readRule(line) {
     }
     return aligns.length ? aligns : undefined;
 }
-export const plainText = (text) => decode(text.replace(/\[([^[\]]*)\]\([^()\s]*\)/g, "$1").replaceAll("**", "").replaceAll("`", ""));
+const joinsDigits = (left, right) => /[0-9０-９]$/.test(left) && /^[.,，．]?[0-9０-９]/.test(right) || /[0-9０-９][.,，．]$/.test(left) && /^[0-9０-９]/.test(right);
+const atom = String.raw `(?:\\.|[^()\\\s])`;
+let destination = atom;
+for (let i = 0; i < 32; i++)
+    destination = `(?:${atom}|\\((?:${destination})*\\))`;
+const title = String.raw `(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))`;
+const link = new RegExp(String.raw `\[([^\[\]]*)\]\(\s*(?=\S)(?:<(?:\\.|[^<>\\])*>|${destination}*)(?:\s+${title})?\s*\)`, "g");
+const marks = /()(?:\*\*|`)+/g;
+function unmark(text, pattern, between) {
+    let from = 0, tail = "";
+    return text.replace(pattern, (match, label, at) => {
+        const left = (tail + text.slice(Math.max(from, at - 2), at)).slice(-2);
+        from = at + match.length;
+        const right = text.slice(from, from + 2);
+        if (between && label)
+            label = unmark(label, marks);
+        const before = joinsDigits(left, label + right), after = joinsDigits(left + label, right);
+        const shown = !before && !after ? label : between === undefined ? match.slice(match.endsWith("`") ? -1 : -2)
+            : label ? (before ? between : "") + label + (after ? between : "") : between;
+        tail = (left + shown).slice(-2);
+        return shown;
+    });
+}
+export const plainText = (text) => decode(unmark(unmark(text, link, " "), marks));

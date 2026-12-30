@@ -2,8 +2,9 @@
 import assert from "node:assert/strict"
 import { readFileSync, readdirSync } from "node:fs"
 import test from "node:test"
-import { compilePlainTable, PLAIN_TABLE_LIMITS } from "../dist/compile.js"
+import { compileDocument, compilePlainTable, PLAIN_TABLE_LIMITS } from "../dist/compile.js"
 import { createSurfaceSession } from "../dist/surface.js"
+import { plainText } from "../dist/table-text.js"
 import { nodesOf } from "./compile-fixtures.mjs"
 import { random } from "./surface-fixtures.mjs"
 
@@ -41,17 +42,17 @@ test("one simple table: the frozen model and a whole run of events", () => {
   assert.match(table.epoch, /^t-[\da-f]{14}$/)
   assert.deepEqual(table, {
     surfaceId: "table", epoch: table.epoch, label: "Ways to the museum",
-    columns: [{ key: "c1", label: "Route", align: "start" }, { key: "c2", label: "Time", align: "end", unit: "min" }, { key: "c3", label: "Fare", align: "end", unit: "USD" }],
+    columns: [{ key: "c1", label: "Route", align: "start" }, { key: "c2", label: "Time", align: "end", unit: "min" }, { key: "c3", label: "Fare", align: "end" }],
     rows: [
-      { id: "r1", cells: { c1: "Tram 4", c2: "24 min", c3: "$2.50" }, values: { c2: 24, c3: 2.5 } },
+      { id: "r1", cells: { c1: "Tram 4", c2: "24 min", c3: "$2.50" }, values: { c2: 24 } },
       { id: "r2", cells: { c1: "Bus 9", c2: "31 min", c3: "" }, values: { c2: 31 } },
-      { id: "r3", cells: { c1: "Ferry", c2: "18 min", c3: "$6.25" }, values: { c2: 18, c3: 6.25 } },
+      { id: "r3", cells: { c1: "Ferry", c2: "18 min", c3: "$6.25" }, values: { c2: 18 } },
     ],
   })
   const { epoch } = table
   assert.deepEqual(events, [
     { v: 2, type: "surface.started", data: { surfaceId: "table", epoch, revision: 0, root: { children: [{ id: "t", type: "table", label: "Ways to the museum",
-      columns: [{ key: "c1", label: "Route" }, { key: "c2", label: "Time", align: "end", unit: "min" }, { key: "c3", label: "Fare", align: "end", unit: "USD" }], children: [] }] } } },
+      columns: [{ key: "c1", label: "Route" }, { key: "c2", label: "Time", align: "end", unit: "min" }, { key: "c3", label: "Fare", align: "end" }], children: [] }] } } },
     { v: 2, type: "surface.updated", data: { surfaceId: "table", epoch, baseRevision: 0, nextRevision: 1, patch: table.rows.map(({ id, cells, values }) => ({ op: "insert", parentId: "t", node: { id, type: "row", cells, values } })) } },
     { v: 2, type: "surface.completed", data: { surfaceId: "table", epoch, revision: 1 } },
   ])
@@ -73,10 +74,12 @@ test("an array, its JSON text and Markdown meet the same decision", () => {
 })
 
 test("JSON numbers are exact, null is empty, and a heading is the key as it is", () => {
-  const result = compilePlainTable([{ book_title: "River", pagesRead: 120, done: true, note: null }, { book_title: "Hill", pagesRead: 88.5, done: false, note: null }, { book_title: "Lake", pagesRead: null, done: true, note: null }])
+  const rows = [{ book_title: "River", pagesRead: 120, done: true, note: null }, { book_title: "Hill", pagesRead: 88.5, done: false, note: null }, { book_title: "Lake", pagesRead: null, done: true, note: null }]
+  assert.equal(reasonOf(rows), NONE)
+  const result = compilePlainTable([...rows.slice(0, 2), { ...rows[2], pagesRead: 0 }])
   assert.equal(result.ok, true)
   assert.deepEqual(result.table.columns, [{ key: "c1", label: "book_title", align: "start" }, { key: "c2", label: "pagesRead", align: "end", unit: "" }, { key: "c3", label: "done", align: "start" }, { key: "c4", label: "note", align: "start" }])
-  assert.deepEqual(result.table.rows.map(({ cells, values }) => [cells.c2, cells.c3, cells.c4, values]), [["120", "true", "", { c2: 120 }], ["88.5", "false", "", { c2: 88.5 }], ["", "true", "", {}]])
+  assert.deepEqual(result.table.rows.map(({ cells, values }) => [cells.c2, cells.c3, cells.c4, values]), [["120", "true", "", { c2: 120 }], ["88.5", "false", "", { c2: 88.5 }], ["0", "true", "", { c2: 0 }]])
   assert.equal(compilePlainTable([{ a: "x", b: -0 }, { a: "y", b: 4 }]).table.rows[0].cells.c2, "0")
 })
 
@@ -151,7 +154,7 @@ test("a unit in the heading counts for cells without one", () => {
 })
 
 test("an empty cell is missing, and any other text ends the column", () => {
-  assert.deepEqual(valuesOf(["$5", "", "$7"]), [5, undefined, 7])
+  assert.equal(valuesOf(["$5", "", "$7"]), NONE)
   assert.equal(valuesOf(["$5", "", ""]), NONE)
   for (const text of ["-", "—", "N/A", "TBD", "varies", "free", "?", "null"]) assert.equal(unitOf(["$5", text, "$7"]), NONE, text)
 })
@@ -179,8 +182,8 @@ test("dates, clock times, versions, codes, phone numbers and ranks are no quanti
 test("whole numbers under a heading that names a code, a date or a rank are no quantities", () => {
   for (const heading of ["ID", "Book ID", "bookId", "book_id", "UUID", "ISBN", "SKU", "Postal code", "ZIP", "Phone", "Mobile", "Year", "Fiscal year", "FY", "Date", "Day", "Month", "Quarter", "Rank", "Ranking", "Position", "Place", "Seed", "Version", "Build", "Serial", "Port", "Latitude", "Room", "Gate", "Platform", "Line", "Flight", "Train", "Chapter", "Page", "Level", "Floor", "Seat", "Index",
     "#", "No.", "No", "Number", "Order", "Step", "Stop", "Order number", "Order No.", "Ticket #", "Account", "编号", "商品编号", "邮编", "电话号码", "年份", "年度", "日期", "排名", "名次", "版本", "房间号码", "车次"]) assert.equal(unitOf(["412", "87"], heading), NONE, heading)
-  // The same words with a unit, in a plural, or behind "per" are quantities.
-  for (const [heading, unit, ...cells] of [["Day", "h", "3 h", "4 h"], ["Pages", "", "412", "87"], ["Days", "", "12", "9"], ["Seats", "", "40", "62"], ["Stops", "", "12", "9"], ["Cost per day", "", "12", "9"], ["Number of books", "", "12", "9"], ["Visitors", "", "412", "87"], ["数量", "", "12", "9"], ["Year (kg)", "kg", "12", "9"], ["Dates sold", "", "12", "9"]]) assert.equal(unitOf(cells, heading), unit, heading)
+  // Only a known unit in the heading overrides identifier words.
+  for (const [heading, unit, ...cells] of [["Day", NONE, "3 h", "4 h"], ["Pages", "", "412", "87"], ["Days", "", "12", "9"], ["Seats", "", "40", "62"], ["Stops", "", "12", "9"], ["Cost per day", NONE, "12", "9"], ["Number of books", NONE, "12", "9"], ["Visitors", "", "412", "87"], ["数量", "", "12", "9"], ["Year (kg)", "kg", "12", "9"], ["Dates sold", "", "12", "9"]]) assert.equal(unitOf(cells, heading), unit, heading)
 })
 
 test("a compact date is no quantity, and eight digits that are no date can be one", () => {
@@ -193,11 +196,11 @@ test("a compact date is no quantity, and eight digits that are no date can be on
 test("more headings that name something: releases, tickets, people, batches, calls and standings", () => {
   for (const [heading, ...cells] of [["Release", "1.2", "1.3", "1.10"], ["Latest release", "1.2", "1.10"], ["Employee", "1001", "1002"], ["Ticket", "1001", "1002"], ["Support ticket", "1001", "1002"], ["Batch", "1001", "1002"], ["Case", "1001", "1002"], ["Member", "1001", "1002"], ["Landline", "5550199", "5550123"], ["Call", "5550199", "5550123"],
     ["PIN", "1234", "9876"], ["Door PIN", "1234", "9876"], ["Standing", "1", "3", "2"], ["Standing (east)", "1", "3", "2"], ["Season", "4", "7"], ["Episode", "12", "3"], ["座机", "5550199", "5550123"]]) assert.equal(unitOf(cells, heading), NONE, heading)
-  // The same words count something in a plural, before another noun, or with a unit.
-  for (const [heading, unit, ...cells] of [["Tickets", "", "412", "87"], ["Members", "", "412", "87"], ["Ticket price", "", "12", "9"], ["Batch size", "", "64", "128"], ["Cost per call", "", "12", "9"], ["Call", "min", "12 min", "9 min"], ["Season", "USD", "$120", "$90"]]) assert.equal(unitOf(cells, heading), unit, heading)
+  // Plurals count things. A cell unit alone cannot override an identifier.
+  for (const [heading, unit, ...cells] of [["Tickets", "", "412", "87"], ["Members", "", "412", "87"], ["Ticket price", NONE, "12", "9"], ["Batch size", NONE, "64", "128"], ["Cost per call", NONE, "12", "9"], ["Call", NONE, "12 min", "9 min"], ["Season", NONE, "$120", "$90"]]) assert.equal(unitOf(cells, heading), unit, heading)
 })
 
-test("years, long digits, a count from one and the first column are no quantities", () => {
+test("years, long digits and row numbers stay text in any column", () => {
   assert.equal(unitOf(["2024", "2025", "2026"], "Season"), NONE)
   assert.equal(unitOf(["1999", "2101"], "Visitors"), "")
   assert.equal(unitOf(["2,024", "2,025"], "Visitors"), "")
@@ -206,7 +209,7 @@ test("years, long digits, a count from one and the first column are no quantitie
   assert.equal(unitOf(["1", "2", "3"], "Entry"), NONE)
   assert.equal(unitOf(["1", "3", "2"], "Entry"), "")
   assert.equal(unitOf(["1", "2"], "Entry"), "")
-  assert.equal(reasonOf(md(["Count", "Name"], ["40", "a"], ["7", "b"])), NONE)
+  assert.equal(compilePlainTable(md(["Count", "Name"], ["40", "a"], ["7", "b"])).table.columns[0].unit, "")
   assert.equal(compilePlainTable(md(["Fare", "Name"], ["$40", "a"], ["$7", "b"])).table.columns[0].unit, "USD")
 })
 
@@ -291,7 +294,7 @@ test("unsafe content never becomes a card, wherever it is", () => {
   for (const text of ["{{ user.name }}", "<%= user.name %>"]) assert.equal(compilePlainTable(md(["Route", "Fare"], [text, "$5"], ["b", "$6"])).table.rows[0].cells.c1, text)
 })
 
-test("an array with accessors, a proxy or a cycle runs no code and throws nothing", () => {
+test("ordinary getters stay idle and throwing proxies and cycles are refused", () => {
   let ran = 0
   const row = () => ({ a: "x", b: 5 }), cycle = [row(), row()]
   cycle[1].b = cycle
@@ -331,10 +334,20 @@ test("random broken and hostile text: no exception, and what converts is accepte
 })
 
 test("the time grows with the length and not with its square", () => {
+  for (const mark of ["**", "`"]) {
+    const run = "`**".repeat(50_000) + mark
+    assert.equal(plainText("1" + run + "2"), "1" + mark + "2")
+    assert.equal(plainText("１," + run + "２"), "１," + mark + "２")
+    assert.equal(plainText("a" + run + "b"), "ab")
+  }
   const time = (text) => { const from = process.cpuUsage().user; for (let i = 0; i < 3; i++) compilePlainTable(text, { maxSource: 1e7, maxCell: 1e7 }); return (process.cpuUsage().user - from) / 3000 }
   for (const piece of ["[", "[a](", "on", "onabc ", "&#0", "#", " #", "|", "| - ", "java", "j ", "1,111", "`", "\\", "&amp;", "constructor", "constructor ", ":-", "\t", "_", "per "]) {
-    const long = piece.repeat(Math.ceil(200_000 / piece.length))
-    for (const text of [md(["Route", "Fare"], [long, "$5"], ["b", "$6"]), md(["Route", long], ["a", "5"], ["b", "6"]), `# ${long}\n${good}`, long]) assert.ok(time(text) < 250, `${piece} ${time(text)} ms`)
+    const texts = (length) => { const long = piece.repeat(Math.ceil(length / piece.length)); return [md(["Route", "Fare"], [long, "$5"], ["b", "$6"]), md(["Route", long], ["a", "5"], ["b", "6"]), `# ${long}\n${good}`, long] }
+    for (const [i, text] of texts(200_000).entries()) {
+      const spent = time(text)
+      // A slow computer may need longer. Then a quarter of the length has to take clearly less than a square would allow.
+      if (spent >= 250) { const quarter = time(texts(50_000)[i]); assert.ok(spent < quarter * 8, `${piece} ${quarter} ms, then ${spent} ms`) }
+    }
   }
 })
 
@@ -385,4 +398,213 @@ test("there is one table parser, and both compilers use it", () => {
   const folder = new URL("../src/", import.meta.url), files = readdirSync(folder).map((name) => [name, readFileSync(new URL(name, folder), "utf8")])
   for (const name of ["cellsOf", "readRule", "plainText", "decode", "titled"]) assert.deepEqual(files.filter(([, text]) => new RegExp(`(?:function|const) ${name}\\b`).test(text)).map(([file]) => file), ["table-text.ts"], name)
   for (const file of ["compile.ts", "plain-table.ts"]) assert.match(files.find(([name]) => name === file)[1], /import \{[^}]*\bcellsOf\b[^}]*\breadRule\b[^}]*\} from "\.\/table-text\.ts"/)
+})
+
+test("known heading units override identifiers and ranks", () => {
+  for (const [title, unit] of [["ISBN13"], ["年份 (years)", "year"], ["Rank (%)", "%"], ["ID (kg)", "kg"],
+    ["Version (h)", "h"], ["Phone (%)", "%"], ["Identifier (%)", "%"], ["Name"]]) {
+    assert.equal(unitOf(["4", "2"], title), unit ?? NONE)
+    const { table } = compilePlainTable([{ [title]: 4, Cost: 5 }, { [title]: 2, Cost: 6 }])
+    assert.deepEqual(table.columns.map(column => column.unit), [unit, ""], title)
+    assert.deepEqual(table.rows.map(row => row.values), unit ? [{ c1: 4, c2: 5 }, { c1: 2, c2: 6 }] : [{ c2: 5 }, { c2: 6 }])
+  }
+})
+
+test("incomplete quantities stay text", () => {
+  assert.equal(reasonOf([2, null, 4].map(Cost => ({ Name: "x", Cost }))), NONE)
+})
+
+test("quantity order is immaterial", () => {
+  for (const first of [true, false]) {
+    const result = compilePlainTable([4, 6].map((Cost, i) => first ? { Cost, Name: names[i] } : { Name: names[i], Cost }))
+    assert.equal(result.ok, true)
+    assert.equal(result.table.columns[first ? 0 : 1].unit, "")
+  }
+})
+
+test("unsafe JSON integers refuse the table", () => {
+  const input = '[{"id":9007199254740993,"Cost":5},{"id":9007199254740995,"Cost":6}]'
+  assert.equal(reasonOf(input), "malformed_table")
+  assert.equal(compilePlainTable(input.replace(/\d{16}/g, '"$&"')).table.rows[0].cells.c1, "9007199254740993")
+})
+
+test("inline marks cannot join digits", () => {
+  for (const cell of ["1**2", "1`2", "1**2**3", "1`2`3"]) {
+    assert.equal(unitOf([cell, "4"]), NONE)
+    assert.equal(compilePlainTable(md(["Note", "Cost"], [cell, "2"], ["b", "4"])).table.rows[0].cells.c1, cell)
+  }
+})
+
+test("array proxy traps are observable and documented", () => {
+  let reads = 0
+  const input = new Proxy([{ Cost: 4, Name: "a" }, { Cost: 6, Name: "b" }], {
+    get(target, key) { reads++; return Reflect.get(target, key) },
+  })
+  compilePlainTable(input)
+  assert.ok(reads > 0)
+  assert.match(readFileSync(new URL("../docs/API.md", import.meta.url), "utf8"), /Proxy traps can run/)
+})
+
+test("digits separate identifier words", () => {
+  const titles = [
+    "ISBN13Code", "SKU2Code", "ID2Number", "isbn13code", "sku22item", "part2id", "item2sku3x", "Zip4Area",
+    "Phone2Home", "Rank2Group", "Version3Beta", "ean13", "ISBN13", "id2", "FY2026", "Code42",
+    "ID", "bookId", "Book ID", "Postal code", "Order number", "SKU", "Phone", "Rank", "Year", "Name",
+    "Identifier", "Identifiers", "ID (kg)", "Rank (%)", "Version (h)", "Phone (%)", "Code (km)", "Year (kg)",
+    "Phone price2 (USD)", "Route length2 (km)", "Flight duration2 (h)", "Phone overpriced (USD)",
+    "Flight duration ID (h)", "Route length code (km)", "Price rank (%)", "ISBN13Code (kg)", "Phone2Price (USD)", "Flight4Duration (h)",
+  ]
+  for (const title of titles) assert.equal(unitOf(["4", "2"], title), /\((kg|%|h|km|USD)\)$/.exec(title)?.[1] ?? NONE, title)
+})
+
+test("a quantity word can qualify a named subject", () => {
+  const titles = [
+    "Flight duration (h)", "Route length (km)", "Phone price (USD)", "flightDuration (min)", "route_length (m)",
+    "PHONE PRICE (EUR)", "Train speed (km)", "Room area (m)", "Seat width (m)", "Mobile weight (kg)",
+    "Line length (km)", "Flight cost (USD)", "Phone battery capacity (L)", "Gate height (m)", "Track distance (km)",
+    "Price", "Tickets", "Ticket price", "Cost per day", "Number of books", "Days", "Pages", "Stops", "Seats",
+    "Visitors", "Paid", "Grid", "Liquid", "Video", "Season (USD)", "Day (h)", "Call (min)", "Time (h)",
+    "Length (km)", "Weight (kg)", "Amount", "Total", "Cost2", "Q2 sales", "2026 revenue",
+  ]
+  assert.deepEqual(titles.filter(title => unitOf(["4", "2"], title) === NONE), ["Ticket price", "Cost per day", "Number of books"])
+})
+
+test("paired marks beside currency and punctuation preserve quantities", () => {
+  for (const [cell, other] of [
+    ["$**2**", "$4"], ["**2**%", "4%"], ["€**2**", "€4"], ["£`2`", "£4"], ["`2`%", "4%"],
+    ["**2**kg", "4kg"], ["**2** km", "4 km"], ["**$2**", "$4"], ["`2`", "4"], ["**2**", "4"],
+    ["$2", "$4"], ["[2](x)%", "4%"],
+  ]) assert.deepEqual(valuesOf([cell, other]), [2, 4], cell)
+})
+
+test("links cannot splice numeric fragments", () => {
+  const cells = ["1[](x)2", "3[]()5", "7[](a)[](b)8", "1[2](x)", "[1](x)2", "1[2](x)3",
+    "[1](x)[2](y)", "$2[](x)5", "1[](x)2%", "1[](x)2 kg", "1[](x).2", "1.[](x)2", "1[](x)234", "[1](x)234"]
+  assert.deepEqual(cells.filter(cell => unitOf([cell, cell]) !== NONE), [])
+  for (const cell of ["[2](x)", "[**2**](x)", "[`2`](x)", "[2]()", "**2**", "2"]) assert.deepEqual(valuesOf([cell, "4"]), [2, 4])
+})
+
+test("a link beside a number shows its label and never its address", () => {
+  const cells = [["Report 2022[3](https://example.org/ref-3)", "Report 2022 3"], ["1[](x)2", "1 2"], ["1[2](x)3", "1 2 3"],
+    [`2022[3](https://example.org/${"a".repeat(600)})`, "2022 3"], ["see [2](x) of 5", "see 2 of 5"]]
+  for (const label of ["8", "**8**", "`8`"]) {
+    for (const target of ['https://example.org/p0 "ref"', "https://example.org/p0_(b)", "a(b(c)) 'note'", "x (ref)", "x"]) {
+      const link = `[${label}](${target})`
+      cells.push([`35${link}`, "35 8"], [`${link}9`, "8 9"], [`35${link}9`, "35 8 9"])
+    }
+  }
+  cells.push(["35[**8**](x)[`9`](y)", "35 8 9"], ["3.[**8**](x)", "3. 8"], ["1[2](broken", "1[2](broken"])
+  for (const [cell, shown] of cells) {
+    const input = md(["Name", "Cost"], [cell, "5"], ["b", "6"])
+    assert.equal(compilePlainTable(input).table.rows[0].cells.c1, shown, cell)
+    assert.equal(compileDocument(input).root.children[0].children[0].cells.c1, shown, cell)
+  }
+})
+
+test("JSON range uses the original decimal magnitude", () => {
+  const input = n => `[{"id":${n},"Cost":5},{"id":4,"Cost":6}]`
+  for (const sign of ["", "-"]) {
+    for (const n of ["9007199254740991.1", "9007199254740991.00001", "9007199254740991.49",
+      "90071992547409911e-1", "9.0071992547409911E+15", "0.090071992547409911e17", "9007199254740992"]) {
+      assert.equal(reasonOf(input(sign + n)), "malformed_table", sign + n)
+      assert.equal(compilePlainTable(input(JSON.stringify(sign + n))).table.rows[0].cells.c1, sign + n)
+    }
+    for (const n of ["9007199254740991", "9007199254740991.0", "9007199254740990.9", "90071992547409910e-1",
+      "9.007199254740991e15", "0.009007199254740991e18", "42.5", "1e-30"]) assert.equal(reasonOf(input(sign + n)), "converted", sign + n)
+  }
+  assert.equal(reasonOf(input('9007199254740991.1,"id":1')), "converted")
+})
+
+test("identifier boundaries survive acronyms, digits and units", () => {
+  const titles = ["ISBNCode", "SKUGroup", "UUIDValue", "EANItem", "UPCLabel", "HTTPCode", "ZIPArea",
+    "itemIDNumber", "baseURLRank", "FYStart", "ID2Group", "part3Code", "orderID", "RankChange",
+    "Item ID weight", "ProductCodeCost", "VersionSize", "ISBN13Value", "ZIP4", "DateAdded"]
+  for (const title of titles) for (const suffix of ["", " (kg)"]) {
+    const key = title + suffix
+    for (const unit of ["", " kg"]) {
+      const rows = [17, 43].map(x => ({ [key]: x + unit, Cost: x }))
+      assert.deepEqual(compilePlainTable(rows).table.columns.map(c => c.unit), [suffix ? "kg" : undefined, ""], key + unit)
+    }
+  }
+})
+
+test("units qualify measurements without a quantity vocabulary", () => {
+  const pairs = [["Flight delay", "min"], ["Room temperature", "°C"], ["Room occupancy", "%"], ["Seat depth", "cm"],
+    ["Train acceleration", "m/s"], ["Track clearance", "mm"], ["Gate opening", "cm"], ["Platform slope", "%"],
+    ["Route elevation", "m"], ["Line impedance", "%"], ["Flight duration", "h"], ["Room area", "m²"],
+    ["Seat width", "m"], ["Phone price", "USD"], ["Route length", "km"]]
+  for (const [title, unit] of pairs) {
+    for (const key of [title, title + " (" + unit + ")", title + " [" + unit + "]"]) {
+      const cells = [17, 43].map(x => key === title ? x + " " + unit : x)
+      assert.equal(unitOf(cells, key), key === title ? NONE : unit, key)
+      const result = compilePlainTable(cells.map(v => ({ [key]: v, Name: "x" })))
+      assert.equal(result.ok ? result.table.columns[0].unit : result.reason, key === title ? NONE : unit)
+    }
+  }
+})
+
+test("JSON preserves digits lost in decimal conversion", () => {
+  for (const token of ["9007199254740990.9", "1e-400", "1.0000000000000001", "4.9999999999999999",
+    "90071992547409909e-1", "0.1234567890123456789", "2e-324", "6e-324", "9007199254740991", "42.5", "0.1", "1e-30"]) {
+    for (const sign of ["", "-"]) {
+      const result = compilePlainTable(`[{"id":1,"id":${sign + token},"Cost":5},{"id":4,"Cost":6}]`)
+      assert.equal(result.table.rows[0].cells.c1, sign + token)
+      assert.deepEqual(result.table.rows[0].values, { c2: 5 })
+    }
+  }
+})
+
+test("identifier words in rate denominators still count", () => {
+  for (const title of ["Revenue per year", "Sales per month", "Pages per week", "Rates per quarter", "Cost per flight",
+    "Visits per room", "Cost per seat", "Fare per route", "Cost per day", "Cost per call", "Price per ticket", "Cost per order"]) {
+    assert.equal(unitOf([17, 43], title), NONE, title)
+    assert.equal(unitOf(["17 USD", "43 USD"], title), NONE, title)
+  }
+})
+
+test("unit-qualified phone measurements retain their device meaning", () => {
+  for (const [title, unit] of [["Phone price", "USD"], ["Phone battery capacity", "mAh"], ["Phone weight", "g"],
+    ["Phone screen size", "cm"], ["Phone height", "mm"], ["Phone width", "cm"], ["Phone cost", "EUR"],
+    ["Phone volume", "L"], ["Phone call duration", "s"], ["Phone speed", "GHz"], ["Phone mass", "g"],
+    ["Phone charge time", "min"]]) {
+    assert.equal(unitOf([17, 43], title + " (" + unit + ")"), unit, title)
+    assert.equal(unitOf(["17 " + unit, "43 " + unit], title), NONE, title)
+  }
+})
+
+test("identifier words survive ordinary bracketed qualifiers", () => {
+  for (const title of ["Ticket No. [local]", "Account No. [US]", "Model No. [EU]", "Part Number [UK]",
+    "Ref (local)", "Batch [active]", "Stock [SKU]", "Phone [home]", "Order ID", "Rank", "Date", "ISBN13", "Part [reference] region"]) {
+    assert.equal(reasonOf([7, 19].map(n => ({ [title]: n, Name: "item" }))), NONE, title)
+    assert.equal(unitOf([7, 19], title), NONE, title)
+  }
+})
+
+test("known trailing units take precedence over identifier words", () => {
+  for (const [title, unit] of [["Phone storage", "GB"], ["Day rate", "USD"], ["Gate 3 width", "m"], ["航班时长", "h"],
+    ["Rank", "%"], ["Ticket No.", "kg"], ["ID", "s"], ["Model number", "cm"], ["Flight duration", "min"],
+    ["Storage", "GB"], ["Price", "EUR"], ["Distance", "km"]]) {
+    for (const key of [title + " (" + unit + ")", title + " [" + unit + "]"]) {
+      assert.equal(unitOf([7, 19], key), unit, key)
+      assert.equal(unitOf(["7 kg", "19 m"], key), NONE, key)
+    }
+  }
+})
+
+test("only round-tripping decimals get numeric sort keys", () => {
+  for (const base of [12, 2, 3, 7, 24, 55, 101, 512, 999, 1543, 12001, 99999]) {
+    for (const suffix of [".0000000000000001", ".12500000000000001", ".000", ".125", ".10"]) {
+      const token = base + suffix, rounded = String(Number(token))
+      const exact = suffix.length <= 4
+      for (const first of [true, false]) {
+        const row = cost => first ? `{"Cost":${cost},"Mass":4}` : `{"Name":"A","Cost":${cost},"Mass":4}`
+        const result = compilePlainTable(`[${row(token)},${row(rounded)}]`)
+        const cost = first ? "c1" : "c2", mass = first ? "c2" : "c3"
+        assert.equal(result.table.rows[0].cells[cost], exact ? rounded : token)
+        for (const { values } of result.table.rows) {
+          assert.deepEqual(values, exact ? { [cost]: Number(token), [mass]: 4 } : { [mass]: 4 }, token)
+        }
+      }
+    }
+  }
 })

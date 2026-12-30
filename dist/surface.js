@@ -1,4 +1,5 @@
 import { actionId, corrects, intentOf, isSecretId, isSettled, Ledger, placeOf, placeOfRecord, randomBits, readOutcome, resolveArguments, sameArguments } from "./actions.js";
+import { recoveryStarts } from "./window-recovery.js";
 import { coreCatalog } from "./catalog.js";
 import { accepts, fit, heldValue, holds, inputArgument, isNumber, isNumeric, isOffered, ownedValue, PICKED, problemOf, readCatalog, readVerbs, resolve, runVerb, show, stateKeyOf } from "./components.js";
 import { isNodeId, isTransition } from "./events.js";
@@ -919,6 +920,10 @@ export function createSurfaceSession(options = {}) {
             undo = [];
             s.info = undefined;
             work(watched);
+            if (by === "surface.started" && recoveryStarts.has(incoming)) {
+                cause = "surface.updated";
+                check(s);
+            }
             cause = by;
             check(s);
             if (!trial) {
@@ -1419,9 +1424,10 @@ export function createSurfaceSession(options = {}) {
         surfaceIds: () => ids ??= Object.freeze([...slots.values()].filter(({ surface }) => surface).map(({ id }) => id)),
         subscribe(listener) {
             const entry = (change) => listener(change);
-            if (!disposed)
+            if (!disposed && !undo)
                 listeners = [...listeners, entry];
-            return () => { listeners = listeners.filter((other) => other !== entry); };
+            return () => { if (!undo)
+                listeners = listeners.filter((other) => other !== entry); };
         },
         actions: (surfaceId) => Object.freeze(Array.from(ledger.all(), ({ record }) => record).filter((record) => surfaceId === undefined || record.surfaceId === surfaceId)),
         settleAction(id, outcome) {

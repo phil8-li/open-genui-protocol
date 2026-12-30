@@ -40,4 +40,5 @@ export type TableWindow = {
     /** Closes the surface. */
     dispose(): void;
 };
+export declare function windowCellKeys(columns: readonly TableWindowColumn[]): string[];
 export declare function createTableWindow(options: TableWindowOptions): TableWindow;

@@ -1,4 +1,5 @@
 import { Fragment, createElement, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, } from "react";
+import { windowCellKeys } from "./table-window.js";
 const DEFAULT_HEIGHT = 480;
 const DEFAULT_ROW_HEIGHT = 36;
 const MIN_ROW_HEIGHT = 24;
@@ -32,10 +33,10 @@ function formatInt(n) {
     }
     return out;
 }
-function defaultAnnounce(first, last, total) {
+export function defaultAnnounce(first, last, total) {
     if (total === 0)
         return "No rows";
-    return `Rows ${formatInt(first)} to ${formatInt(last)} of ${formatInt(total)}`;
+    return `Rows ${formatInt(first + 1)} to ${formatInt(last + 1)} of ${formatInt(total + 1)}`;
 }
 function formatCell(value) {
     if (value === null || value === undefined)
@@ -132,7 +133,7 @@ const VirtualRow = memo(function VirtualRow({ node, columns, gridTemplateColumns
     }
     return createElement("div", {
         role: "row",
-        "aria-rowindex": rowIndex + 1,
+        "aria-rowindex": rowIndex + 2,
         "data-row-id": node.id,
         style: rowStyle,
     }, children);
@@ -148,7 +149,11 @@ export function VirtualizedTable(props) {
     if (typeof rowHeight !== "number" || !Number.isFinite(rowHeight) || rowHeight < MIN_ROW_HEIGHT || rowHeight > MAX_ROW_HEIGHT) {
         throw new RangeError(`rowHeight must be between ${MIN_ROW_HEIGHT} and ${MAX_ROW_HEIGHT}.`);
     }
-    const { session, surfaceId, columns } = win;
+    const { session, surfaceId } = win;
+    const columns = useMemo(() => {
+        const keys = windowCellKeys(win.columns);
+        return win.columns.map((column, i) => ({ ...column, key: keys[i] }));
+    }, [win.columns]);
     const colCount = columns.length;
     const headerHeight = rowHeight;
     const bodyViewportHeight = Math.max(rowHeight, height - headerHeight);
@@ -615,7 +620,7 @@ export function VirtualizedTable(props) {
         role: "grid",
         tabIndex: -1,
         "aria-label": label,
-        "aria-rowcount": rowCount,
+        "aria-rowcount": rowCount + 1,
         "aria-colcount": colCount,
         ...(hasBusyRow ? { "aria-busy": "true" } : {}),
         "data-surface-id": surfaceId,
@@ -625,7 +630,7 @@ export function VirtualizedTable(props) {
         onKeyDown: handleKeyDown,
         onFocus: handleFocus,
         onBlur: handleBlur,
-    }, createElement("div", { role: "row", style: headerRowStyle }, headerCells), createElement("div", { role: "rowgroup", style: rowGroupStyle }, rowElements));
+    }, createElement("div", { role: "row", "aria-rowindex": 1, style: headerRowStyle }, headerCells), createElement("div", { role: "rowgroup", style: rowGroupStyle }, rowElements));
     const statusEl = createElement("div", {
         role: "status",
         "aria-live": "polite",

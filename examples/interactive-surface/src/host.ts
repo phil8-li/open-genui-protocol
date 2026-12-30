@@ -86,7 +86,9 @@ export function createHost({ api, storage, retry, pace, capture, clock, saveMs =
     },
     onSnapshotNeeded: ({ surfaceId }) => void resend(surfaceId),
   })
-  const pause = () => new Promise(resolve => setTimeout(resolve, pauseMs))
+  // Retry snapshots and action receipts on the same clock as the connection.
+  // A simulated network can reconnect before a wall-clock timer gets a turn.
+  const pause = () => retry.wait ? retry.wait(pauseMs) : new Promise<void>(resolve => setTimeout(resolve, pauseMs))
 
   /** Asks an agent for its present state. The call can fail, and nobody else would ask again when no event follows. */
   async function resend(surfaceId: string) {

@@ -1,7 +1,7 @@
 // Real-Chromium Day-1 A11y Feasibility Gate, 1,000,000-cell benchmark, and visual verification
 // for createTableWindow + VirtualizedTable.
 // Usage:
-//   CHROME_BIN=/path/to/chrome node tests/virtual-table-browser.mjs [--bench <file.json>] [--screenshots <dir>]
+//   node tests/virtual-table-browser.mjs [--bench <file.json>] [--screenshots <dir>]
 import assert from "node:assert/strict"
 import { createServer } from "node:http"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -25,9 +25,9 @@ for (const rel of ["dist/surface.js", "dist/table-window.js", "dist/react-virtua
   }
 }
 
-const chromeBin = process.env.CHROME_BIN ?? "/usr/bin/google-chrome"
+const chromeBin = process.env.CHROME_BIN || process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
 const playwrightModule = process.env.PLAYWRIGHT_MODULE
-if (!existsSync(chromeBin)) {
+if (chromeBin && !existsSync(chromeBin)) {
   console.error(`No Chromium at ${chromeBin}. Set CHROME_BIN to a valid Chrome/Chromium binary.`)
   process.exit(2)
 }
@@ -380,7 +380,7 @@ async function main() {
         label: grid?.getAttribute("aria-label"),
         rowCount: grid?.getAttribute("aria-rowcount"),
         colCount: grid?.getAttribute("aria-colcount"),
-        headerHasRowIndex: headerRow?.hasAttribute("aria-rowindex") ?? true,
+        headerRowIndex: headerRow?.getAttribute("aria-rowindex"),
         headerCount: headers.length,
         headerColIndices: headers.map((h) => h.getAttribute("aria-colindex")),
         headerHasTabIndex: headers.some((h) => h.hasAttribute("tabindex")),
@@ -396,13 +396,13 @@ async function main() {
 
     assert.equal(ariaCheck.hasGrid, true)
     assert.equal(ariaCheck.label, "Bookstore Inventory")
-    assert.equal(ariaCheck.rowCount, "100000")
+    assert.equal(ariaCheck.rowCount, "100001")
     assert.equal(ariaCheck.colCount, "10")
-    assert.equal(ariaCheck.headerHasRowIndex, false, "Header row must omit aria-rowindex so aria-rowcount=100000 matches data rows 1..100000")
+    assert.equal(ariaCheck.headerRowIndex, "1")
     assert.equal(ariaCheck.headerCount, 10)
     assert.deepEqual(ariaCheck.headerColIndices, ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"])
     assert.equal(ariaCheck.headerHasTabIndex, false)
-    assert.equal(ariaCheck.firstRowIndex, "1")
+    assert.equal(ariaCheck.firstRowIndex, "2")
     assert.equal(ariaCheck.tabZeroCount, 1, "Exactly one roving tabindex=0 cell")
     assert.ok(ariaCheck.tabNegCount >= 90)
     assert.equal(ariaCheck.statusExists, true)
@@ -500,7 +500,7 @@ async function main() {
       assert.equal(cur.role, "gridcell", `After ${key}: expected gridcell, got ${JSON.stringify(cur)}`)
       assert.equal(cur.row, expRow, `After ${key}: expected row ${expRow}, got ${cur.row}`)
       assert.equal(cur.col, expCol, `After ${key}: expected col ${expCol}, got ${cur.col}`)
-      assert.equal(cur.ariaRowIndex, String(expRow + 1), `After ${key}: aria-rowindex mismatch`)
+      assert.equal(cur.ariaRowIndex, String(expRow + 2), `After ${key}: aria-rowindex mismatch`)
       assert.equal(cur.ariaColIndex, String(expCol + 1), `After ${key}: aria-colindex mismatch`)
       assert.equal(cur.tabIndex, "0", `After ${key}: roving tabindex must be 0`)
       assert.equal(cur.clearOfHeader, true, `After ${key}: focused cell covered by sticky header!`)
@@ -581,10 +581,10 @@ async function main() {
     assert.equal(scrollFocusCheck.losses, 0, "Zero focus losses across programmatic mid & bottom scroll")
     assert.ok(scrollFocusCheck.mountedMid <= 2000, `mountedMid=${scrollFocusCheck.mountedMid}`)
     assert.ok(scrollFocusCheck.mountedBottom <= 2000, `mountedBottom=${scrollFocusCheck.mountedBottom}`)
-    assert.match(scrollFocusCheck.liveText, /of 100,000$/, `Expected scroll status announcement, got "${scrollFocusCheck.liveText}"`)
+    assert.match(scrollFocusCheck.liveText, /of 100,001$/, `Expected scroll status announcement, got "${scrollFocusCheck.liveText}"`)
 
     // 6. List shrink below active row recovers focus to new last row in same commit,
-    //    AND shrink to 0 rows keeps focus on the grid (never document.body) and restores cell focus when rows return (Opus M4).
+    //    AND shrink to 0 rows keeps focus on the grid (never document.body) and restores cell focus when rows return.
     const shrinkCheck = await page.evaluate(async () => {
       const vt = window.__VT__
       const grid = document.querySelector('[role="grid"]')
@@ -617,8 +617,8 @@ async function main() {
       const afterReturnRow = afterReturnEl?.getAttribute("data-row")
       const afterReturnCol = afterReturnEl?.getAttribute("data-col")
 
-      // Neon F2: rapid streaming growth across separate renders (100 -> 256 -> 512 -> 100,000)
-      // must announce final total "100,000" after the 2s growth throttle settles!
+      // rapid streaming growth across separate renders (100 -> 256 -> 512 -> 100,000)
+      // must announce final total "100,001" after the 2s growth throttle settles!
       vt.flushSync(() => { vt.win.setRowCount(100) })
       vt.flushSync(() => { vt.win.setRowCount(256) })
       vt.flushSync(() => { vt.win.setRowCount(512) })
@@ -652,11 +652,11 @@ async function main() {
     assert.equal(shrinkCheck.afterReturnRole, "gridcell", "Focus must return to active gridcell when rows return")
     assert.equal(shrinkCheck.afterReturnRow, "5")
     assert.equal(shrinkCheck.afterReturnCol, "2")
-    assert.equal(shrinkCheck.ariaRowCountAfterGrowth, "100000")
+    assert.equal(shrinkCheck.ariaRowCountAfterGrowth, "100001")
     assert.match(
       shrinkCheck.afterRapidGrowthStatus,
-      /100,?000/,
-      `Rapid growth live status must announce final row count 100,000, got "${shrinkCheck.afterRapidGrowthStatus}"`,
+      /of 100,001$/,
+      `Rapid growth live status must announce final row count 100,001, got "${shrinkCheck.afterRapidGrowthStatus}"`,
     )
 
     const bodyFocusIns = await page.evaluate(() => window.__VT__.getBodyFocusIns())

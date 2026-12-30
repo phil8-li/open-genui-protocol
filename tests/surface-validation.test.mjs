@@ -576,3 +576,18 @@ test(`${FAULTS} failed events leave no trace in a session, against a twin that n
   assert.deepEqual(leaks, [])
   if (FAULTS >= 10_000) for (const kind of ["patch", "limit", "refused", "threw", "cleanup", "callback", "applied"]) assert.ok(counts[kind] > FAULTS / 100, `only ${counts[kind]} of ${kind}`)
 })
+
+test("rejected validation preserves subscriptions", () => {
+  const original = [], added = []
+  const session = createSurfaceSession({ validateSurface({ cause }) {
+    if (cause !== "surface.updated") return true
+    stop()
+    session.subscribe(change => added.push(change.cause))
+    return false
+  } })
+  session.receive(start([text("a", "old")]))
+  const stop = session.subscribe(change => original.push(change.cause))
+  assert.equal(session.receive(update(0, { op: "set", nodeId: "a", props: { text: "new" } })).code, "validation_failed")
+  assert.equal(session.receive(start([text("a", "next")], {}, 2)).outcome, "applied")
+  assert.deepEqual([original, added], [["status", "snapshot"], []])
+})

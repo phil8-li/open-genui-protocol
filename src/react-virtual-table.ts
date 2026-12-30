@@ -18,7 +18,7 @@ import {
   type UIEvent,
 } from "react"
 import type { JsonObject, SurfaceChange, SurfaceView, ViewNode } from "./surface-types.ts"
-import type { TableWindow, TableWindowColumn } from "./table-window.ts"
+import { windowCellKeys, type TableWindow, type TableWindowColumn } from "./table-window.ts"
 
 export type VirtualizedTableProps = Readonly<{
   window: TableWindow
@@ -66,9 +66,11 @@ function formatInt(n: number): string {
   return out
 }
 
-function defaultAnnounce(first: number, last: number, total: number): string {
+// Custom formatters keep receiving one-based data positions. The default
+// describes grid positions, where the header occupies row one.
+export function defaultAnnounce(first: number, last: number, total: number): string {
   if (total === 0) return "No rows"
-  return `Rows ${formatInt(first)} to ${formatInt(last)} of ${formatInt(total)}`
+  return `Rows ${formatInt(first + 1)} to ${formatInt(last + 1)} of ${formatInt(total + 1)}`
 }
 
 function formatCell(value: unknown): string {
@@ -194,7 +196,7 @@ const VirtualRow = memo(function VirtualRow({
     "div",
     {
       role: "row",
-      "aria-rowindex": rowIndex + 1,
+      "aria-rowindex": rowIndex + 2,
       "data-row-id": node.id,
       style: rowStyle,
     },
@@ -224,7 +226,11 @@ export function VirtualizedTable(props: VirtualizedTableProps): ReactElement {
     throw new RangeError(`rowHeight must be between ${MIN_ROW_HEIGHT} and ${MAX_ROW_HEIGHT}.`)
   }
 
-  const { session, surfaceId, columns } = win
+  const { session, surfaceId } = win
+  const columns = useMemo(() => {
+    const keys = windowCellKeys(win.columns)
+    return win.columns.map((column, i) => ({ ...column, key: keys[i] }))
+  }, [win.columns])
   const colCount = columns.length
   const headerHeight = rowHeight
   const bodyViewportHeight = Math.max(rowHeight, height - headerHeight)
@@ -751,7 +757,7 @@ export function VirtualizedTable(props: VirtualizedTableProps): ReactElement {
       role: "grid",
       tabIndex: -1,
       "aria-label": label,
-      "aria-rowcount": rowCount,
+      "aria-rowcount": rowCount + 1,
       "aria-colcount": colCount,
       ...(hasBusyRow ? { "aria-busy": "true" } : {}),
       "data-surface-id": surfaceId,
@@ -762,7 +768,7 @@ export function VirtualizedTable(props: VirtualizedTableProps): ReactElement {
       onFocus: handleFocus,
       onBlur: handleBlur,
     },
-    createElement("div", { role: "row", style: headerRowStyle }, headerCells),
+    createElement("div", { role: "row", "aria-rowindex": 1, style: headerRowStyle }, headerCells),
     createElement("div", { role: "rowgroup", style: rowGroupStyle }, rowElements),
   )
 

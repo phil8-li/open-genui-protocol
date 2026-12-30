@@ -1,4 +1,5 @@
 // A small server on the loopback address: the built page, the event streams and the requests. All state is in memory.
+import { realpathSync } from 'node:fs'
 import { readFile } from "node:fs/promises"
 import { createServer } from "node:http"
 import { json } from "node:stream/consumers"
@@ -92,7 +93,7 @@ export async function serve({ port = 5183, seed = 1, rows = 12, unreadable = [],
   return { workspace, url: `http://127.0.0.1:${server.address().port}/`, cut: () => calls["/fault"]({ kind: "cut" }), close() { for (const agent of workspace.agents()) workspace.cancel(agent); server.closeAllConnections(); server.close() } }
 }
 
-if (import.meta.main) {
+if (realpathSync(process.argv[1] || '.') === import.meta.filename) {
   const option = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at < 0 ? fallback : process.argv[at + 1] }
   const { url } = await serve({ seed: Number(option("seed", 1)), rows: Number(option("rows", 12)), unreadable: option("unreadable", "").split(",").filter(Boolean) })
   console.log(`Open ${url}`)

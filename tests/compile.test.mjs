@@ -1,7 +1,7 @@
 // The compiler: text in pieces becomes the same nodes, controls work before the text ends, and nothing that the user did is taken back.
 import assert from "node:assert/strict"
 import test from "node:test"
-import { COMPILE_LIMITS, compileDocument, compileStream, createStreamCompiler } from "../dist/compile.js"
+import { COMPILE_LIMITS, compileDocument, compilePlainTable, compileStream, createStreamCompiler } from "../dist/compile.js"
 import { createSurfaceSession } from "../dist/surface.js"
 import { compileAll, connect, document, find, nodesOf, result, sameForAnySplit, split } from "./compile-fixtures.mjs"
 import { fakeClock, list, random } from "./surface-fixtures.mjs"
@@ -606,5 +606,20 @@ test("random use while the text arrives: choices stay, calculated values are rig
     assert.equal(calls.length, 0)
     const fresh = compileAll([document], { userState: chosen })
     assert.deepEqual(nodesOf(session.surface("answer")).map(({ props }) => props), nodesOf(fresh.view).map(({ props }) => props))
+  }
+})
+
+test("paired marks beside punctuation in document tables", () => {
+  for (const [left, right] of [["", ", hot"], ["(", ")"], ["", "."], ["", "!"], ["", "?"], ["", ":"], ["", " / cup"], ["", ""], ["“", "”"], ["Hot ", " today"]]) {
+    const { root } = compileDocument(`| Drink |\n| --- |\n| ${left}**Tea**${right} |`)
+    assert.equal(root.children[0].children[0].cells.c1, left + "Tea" + right)
+  }
+})
+
+test("bold labels preserve interior stars in both table compilers", () => {
+  for (const label of ["A*B", "3*4", "y*z", "a * b", "A*B*C", "2 * 3", "茶*水", "A*", "*B", "Tea", "3 kg", "A B"]) {
+    const input = `|Name|Cost|\n|---|---|\n|**${label}**|7|\n|B|19|`
+    assert.equal(compileDocument(input).root.children[0].children[0].cells.c1, label)
+    assert.equal(compilePlainTable(input).table.rows[0].cells.c1, label)
   }
 })

@@ -5,7 +5,7 @@ import { compilePlainTable, PLAIN_TABLE_LIMITS, type PlainTableResult } from "@p
 import { ComparableTableCard } from "@phil8-li/open-genui-protocol/react"
 import { createSurfaceSession, type ActionOutcome, type ActionRequest, type ProtocolEvent } from "@phil8-li/open-genui-protocol/surface"
 import { installGenUITheme } from "@phil8-li/open-genui-protocol/theme"
-import { MALFORMED_JSON, READING_JSON, TRANSIT_MARKDOWN, makeOversizeMarkdown } from "./answers.mjs"
+import { plainAnswer, MALFORMED_JSON, READING_JSON, TRANSIT_MARKDOWN, makeOversizeMarkdown } from "./answers.mjs"
 import { createEventFeed } from "./feed.mjs"
 import { PlanProposal } from "./proposal.tsx"
 
@@ -18,7 +18,7 @@ type ServiceLogEntry = Readonly<{
 }>
 
 const READING_PARTS: readonly ProposalPart[] = [
-  { kind: "text", text: "Append four architecture and design references to the Reading list." },
+  { kind: "text", text: "Append four trail guides to the Reading list." },
   {
     kind: "table",
     columns: ["Title", "Pages", "Hours"],
@@ -171,13 +171,7 @@ function App() {
     if (!compiled.ok) {
       setTableSession(nextSession)
       setFallbackReason(`${compiled.reason}: ${compiled.message}`)
-      const preview =
-        typeof rawInput === "string"
-          ? rawInput.length > 800
-            ? `${rawInput.slice(0, 800)}\n... (${rawInput.length} characters total)`
-            : rawInput
-          : JSON.stringify(rawInput, null, 2)
-      setFallbackText(preview)
+      setFallbackText(plainAnswer(rawInput))
       setReplayCounts({ applied: 0, stale: 0 })
       setStreamStatus(`${label} — refused (${compiled.reason}), showing plain text fallback.`)
       return

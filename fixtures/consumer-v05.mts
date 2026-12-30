@@ -95,7 +95,8 @@ const win: TableWindow = createTableWindow({
 if (!win.show(0, 30) || win.end !== 30) throw new Error("Expected table window show")
 const gridProps: VirtualizedTableProps = { window: win, height: 360, rowHeight: 36 }
 const gridHtml = renderToStaticMarkup(createElement(VirtualizedTable, gridProps))
-if (!gridHtml.includes('role="grid"') || !gridHtml.includes('aria-rowcount="100000"')) {
+if (!gridHtml.includes('role="grid"') || !gridHtml.includes('aria-rowcount="100001"') ||
+    !gridHtml.includes('aria-rowindex="1"') || !gridHtml.includes('aria-rowindex="2"')) {
   throw new Error("Expected VirtualizedTable ARIA grid markup")
 }
 win.dispose()

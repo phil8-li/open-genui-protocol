@@ -1,5 +1,7 @@
 // Windowed controller for large tables over Protocol 2 surfaces without relaxing DEFAULT_LIMITS.
-import type { JsonObject, ProtocolEvent, ReceiveResult, Scalar, SurfaceOp, SurfaceSession, WireNode } from "./surface-types.ts"
+import { jsonSize } from "./json-size.ts"
+import { recoveryStarts } from "./window-recovery.ts"
+import type { Json, JsonObject, ProtocolEvent, ReceiveResult, Scalar, SurfaceOp, SurfaceSession } from "./surface-types.ts"
 
 export type TableWindowColumn = Readonly<{
   key: string
@@ -56,34 +58,11 @@ const EMPTY_CELLS: JsonObject = Object.freeze({})
 type RowState = Readonly<{ busy: boolean; cells: JsonObject }>
 
 function isId(value: unknown): value is string {
-  if (typeof value !== "string" || !value.length || value.length > 128) return false
-  for (let i = 0; i < value.length; i++) {
-    const c = value.charCodeAt(i)
-    if (
-      (c >= 48 && c <= 57) ||
-      (c >= 65 && c <= 90) ||
-      (c >= 97 && c <= 122) ||
-      c === 45 ||
-      c === 95 ||
-      (i !== 0 && c === 58)
-    ) {
-      continue
-    }
-    return false
-  }
-  return true
+  return typeof value === "string" && /^[\w-][\w:-]{0,127}$/.test(value)
 }
 
 function isWhole(value: unknown, min: number, max: number): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max
-}
-
-function putCell(target: Record<string, Scalar>, key: string, value: Scalar): void {
-  if (key === "__proto__") {
-    Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true })
-  } else {
-    target[key] = value
-  }
 }
 
 function normalizeScalar(value: unknown, maxText: number): Scalar {
@@ -130,55 +109,28 @@ function validateColumns(raw: readonly TableWindowColumn[]): readonly TableWindo
   return Object.freeze(out)
 }
 
+// A cells object with one of these keys can be a protocol reference.
+// Keep host keys intact and give just those columns unused keys on the wire.
+export function windowCellKeys(columns: readonly TableWindowColumn[]): string[] {
+  return columns.map(({ key }) => {
+    if (key === "$bind" || key === "$state") {
+      do { key = "$" + key } while (columns.some(column => column.key === key))
+    }
+    return key
+  })
+}
+
 function sameNumbers(a: readonly number[], b: readonly number[]): boolean {
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false
-  }
-  return true
+  return a.length === b.length && a.every((n, i) => n === b[i])
 }
 
 function buildSortedIndices(start: number, end: number, pinned: readonly number[], rowCount: number): number[] {
-  const validPins: number[] = []
-  for (let i = 0; i < pinned.length; i++) {
-    const idx = pinned[i]
-    if (idx < 0 || idx >= rowCount) continue
-    if (idx >= start && idx < end) continue
-    if (!validPins.includes(idx)) validPins.push(idx)
+  const out = Array.from({ length: end - start }, (_, i) => start + i)
+  for (const pin of pinned) {
+    if (pin < rowCount && !out.includes(pin)) out.push(pin)
   }
-  validPins.sort((a, b) => a - b)
-
-  const out: number[] = []
-  let p = 0
-  while (p < validPins.length && validPins[p] < start) {
-    out.push(validPins[p++])
-  }
-  for (let i = start; i < end; i++) {
-    out.push(i)
-  }
-  while (p < validPins.length) {
-    out.push(validPins[p++])
-  }
+  if (pinned.length) out.sort((a, b) => a - b)
   return out
-}
-
-function groupRuns(indices: readonly number[]): [number, number][] {
-  const runs: [number, number][] = []
-  if (indices.length === 0) return runs
-  let runStart = indices[0]
-  let prev = runStart
-  for (let i = 1; i < indices.length; i++) {
-    const cur = indices[i]
-    if (cur === prev + 1) {
-      prev = cur
-    } else {
-      runs.push([runStart, prev + 1])
-      runStart = cur
-      prev = cur
-    }
-  }
-  runs.push([runStart, prev + 1])
-  return runs
 }
 
 export function createTableWindow(options: TableWindowOptions): TableWindow {
@@ -196,12 +148,12 @@ export function createTableWindow(options: TableWindowOptions): TableWindow {
   if (typeof readRows !== "function") throw new RangeError("readRows must be a function.")
 
   const columns = validateColumns(options.columns)
-  const colKeys = columns.map((c) => c.key)
-  const { maxTextLength, maxEventBytes } = session.hello().limits
+  const colKeys = windowCellKeys(columns)
+  const { maxTextLength, maxEventBytes, maxOps } = session.hello().limits
   const wireColumns = Object.freeze(
-    columns.map((c) =>
+    columns.map((c, i) =>
       Object.freeze({
-        key: c.key,
+        key: colKeys[i],
         label: c.label,
         ...(c.align !== undefined ? { align: c.align } : {}),
         width: c.width ?? DEFAULT_WIDTH,
@@ -215,24 +167,18 @@ export function createTableWindow(options: TableWindowOptions): TableWindow {
 
   function toRowState(raw: readonly Scalar[] | undefined): RowState {
     if (raw === undefined) return { busy: true, cells: EMPTY_CELLS }
-    const cells: Record<string, Scalar> = {}
+    const cells: Record<string, Scalar> = Object.create(null)
     for (let i = 0; i < colKeys.length; i++) {
-      putCell(cells, colKeys[i], i < raw.length ? normalizeScalar(raw[i], maxTextLength) : null)
+      cells[colKeys[i]] = i < raw.length ? normalizeScalar(raw[i], maxTextLength) : null
     }
     return { busy: false, cells }
   }
 
   function equalRowState(a: RowState, b: RowState): boolean {
-    if (a.busy !== b.busy) return false
-    if (a.busy) return true
-    for (let i = 0; i < colKeys.length; i++) {
-      const k = colKeys[i]
-      if (a.cells[k] !== b.cells[k]) return false
-    }
-    return true
+    return a.busy === b.busy && (a.busy || colKeys.every(k => a.cells[k] === b.cells[k]))
   }
 
-  function makeRowNode(index: number, state: RowState): WireNode {
+  function makeRowNode(index: number, state: RowState) {
     return state.busy
       ? { id: rowNodeId(index), type: "row", index, cells: EMPTY_CELLS, busy: true }
       : { id: rowNodeId(index), type: "row", index, cells: state.cells }
@@ -240,9 +186,10 @@ export function createTableWindow(options: TableWindowOptions): TableWindow {
 
   function fetchStates(indices: readonly number[]): Map<number, RowState> {
     const out = new Map<number, RowState>()
-    const runs = groupRuns(indices)
-    for (let r = 0; r < runs.length; r++) {
-      const [lo, hi] = runs[r]
+    for (let at = 0; at < indices.length;) {
+      const lo = indices[at++]
+      let hi = lo + 1
+      while (indices[at] === hi) { at++; hi++ }
       const rows = readRows(lo, hi)
       for (let i = lo; i < hi; i++) {
         out.set(i, toRowState(rows[i - lo]))
@@ -251,40 +198,21 @@ export function createTableWindow(options: TableWindowOptions): TableWindow {
     return out
   }
 
-  function shorten({ busy, cells }: RowState, maxText: number): RowState {
-    const out: Record<string, Scalar> = {}
-    for (const key of Object.keys(cells)) {
-      const value = cells[key] as Scalar
-      putCell(out, key, typeof value === "string" ? cut(value, maxText) : value)
+  // Only replace cells on newly built wire objects. The cache keeps the full rows.
+  function receiveSnapshot(event: ProtocolEvent, rows: { cells: JsonObject }[]): ReceiveResult {
+    if (rows.length && jsonSize(event as Json, maxEventBytes) > maxEventBytes) {
+      // Reserve half for structure. Each UTF-16 unit may require six JSON bytes.
+      const limit = Math.floor(maxEventBytes / 12 / rows.length / columns.length)
+      for (const row of rows) {
+        const cells = { ...row.cells }
+        for (const key of Object.keys(cells)) {
+          const value = cells[key]
+          if (typeof value === "string") cells[key] = cut(value, limit)
+        }
+        row.cells = cells
+      }
     }
-    return { busy, cells: out }
-  }
-
-  function buildStartedEvent(rev: number, count: number, indices: readonly number[], states: ReadonlyMap<number, RowState>, maxText = maxTextLength): ProtocolEvent {
-    const children: WireNode[] = new Array(indices.length)
-    for (let i = 0; i < indices.length; i++) {
-      const idx = indices[i]
-      const state = states.get(idx) ?? { busy: true, cells: EMPTY_CELLS }
-      children[i] = makeRowNode(idx, maxText < maxTextLength ? shorten(state, maxText) : state)
-    }
-    const tableNode: WireNode = {
-      id: tableId,
-      type: "table",
-      label,
-      columns: wireColumns,
-      rowCount: count,
-      children,
-    }
-    return {
-      v: 2,
-      type: "surface.started",
-      data: {
-        surfaceId,
-        ...(epoch !== undefined ? { epoch } : {}),
-        revision: rev,
-        root: { children: [tableNode] },
-      },
-    }
+    return session.receive(event)
   }
 
   let rowCount = options.rowCount
@@ -298,14 +226,16 @@ export function createTableWindow(options: TableWindowOptions): TableWindow {
   /** The first event was refused, and no later one was accepted. */
   let missing = true
 
-  /** The whole window as one event. When it is larger than an event can be, each cell gets an equal share of half of the bytes: the other half is for the
-   * ids, keys and columns, and one character has at most six bytes. The cache keeps the full rows, so an equal row stays equal. */
+  /** The initial window, an over-budget patch or recovery after an outside revision. */
   function sendSnapshot(rev: number, count: number, indices: readonly number[], states: ReadonlyMap<number, RowState>): boolean {
-    let res = session.receive(buildStartedEvent(rev, count, indices, states))
-    if (res.outcome === "rejected" && res.code === "event_too_large" && indices.length) {
-      const share = Math.floor(maxEventBytes / 2 / (indices.length * columns.length) / 6)
-      res = session.receive(buildStartedEvent(rev, count, indices, states, Math.min(maxTextLength, share)))
+    const children = indices.map(i => makeRowNode(i, states.get(i)!))
+    const table = { id: tableId, type: "table", label, columns: wireColumns, rowCount: count, children }
+    const event: ProtocolEvent = {
+      v: 2, type: "surface.started",
+      data: { surfaceId, ...(epoch !== undefined ? { epoch } : {}), revision: rev, root: { children: [table] } },
     }
+    if (!missing) recoveryStarts.add(event)
+    const res = receiveSnapshot(event, children)
     lastError = res.outcome === "applied" ? undefined : res
     if (lastError) return false
     revision = rev
@@ -313,15 +243,17 @@ export function createTableWindow(options: TableWindowOptions): TableWindow {
     return true
   }
 
+  // Keep one refused candidate across revision changes, including its uncut data.
+  let refused: { rows: Map<number, RowState>; count: number; error: ReceiveResult } | undefined
+
   // Initial start: send table shell and first rows within cell budget.
   const maxSafeWindow = Math.max(1, Math.min(MAX_WINDOW_ROWS, Math.floor((2000 - columns.length) / columns.length) - 2))
   const initCount = Math.min(rowCount, Math.min(INITIAL_WINDOW_CAP, maxSafeWindow))
-  const initIndices: number[] = []
-  for (let i = 0; i < initCount; i++) initIndices.push(i)
+  const initIndices = buildSortedIndices(0, initCount, [], rowCount)
   const initStates = fetchStates(initIndices)
   const existing = session.surface(surfaceId)
   const initRev = existing ? existing.info().revision + 1 : 0
-  if (sendSnapshot(initRev, rowCount, initIndices, initStates)) {
+  if (sendWithRecovery([], rowCount, initIndices, initStates)) {
     start = 0
     end = initCount
     activeIndices = initIndices
@@ -334,6 +266,19 @@ export function createTableWindow(options: TableWindowOptions): TableWindow {
     nextIndices: readonly number[],
     nextCache: Map<number, RowState>,
   ): boolean {
+    const previous = refused?.rows
+    if (previous && refused?.count === nextRowCount && previous.size === nextCache.size &&
+      nextIndices.every(i => previous.has(i) && equalRowState(previous.get(i)!, nextCache.get(i)!))) {
+      lastError = refused.error
+      return false
+    }
+    const applied = send(ops, nextRowCount, nextIndices, nextCache)
+    refused = lastError?.code === "validation_failed" ? { rows: nextCache, count: nextRowCount, error: lastError } : undefined
+    return applied
+  }
+
+  function send(ops: readonly SurfaceOp[], nextRowCount: number, nextIndices: readonly number[], nextCache: Map<number, RowState>): boolean {
+    if (missing) return sendSnapshot(initRev, nextRowCount, nextIndices, nextCache)
     const nextRev = revision + 1
     const updateEvent: ProtocolEvent = {
       v: 2,
@@ -346,15 +291,29 @@ export function createTableWindow(options: TableWindowOptions): TableWindow {
         patch: ops,
       },
     }
+    if (ops.length > maxOps || jsonSize(updateEvent as Json, maxEventBytes) > maxEventBytes) {
+      const liveRev = session.surface(surfaceId)?.info().revision ?? revision
+      return sendSnapshot(Math.max(revision, liveRev) + 1, nextRowCount, nextIndices, nextCache)
+    }
     const res = session.receive(updateEvent)
     if (res.outcome === "applied") {
       revision = nextRev
       lastError = undefined
       return true
     }
+    if (res.outcome !== "stale" || res.code !== "stale_revision") {
+      lastError = res
+      return false
+    }
     // Single snapshot recovery with the same epoch and a higher revision. Never loop.
     const liveRev = session.surface(surfaceId)?.info().revision ?? revision
     return sendSnapshot(Math.max(nextRev, liveRev) + 1, nextRowCount, nextIndices, nextCache)
+  }
+
+  function unchanged(): boolean {
+    if (missing) return false
+    lastError = undefined
+    return true
   }
 
   return {
@@ -392,8 +351,7 @@ export function createTableWindow(options: TableWindowOptions): TableWindow {
       if (!missing && sameNumbers(activeIndices, nextIndices)) {
         start = nextStart
         end = nextEnd
-        lastError = undefined
-        return true
+        return unchanged()
       }
 
       const prevSet = new Set(activeIndices)
@@ -453,18 +411,15 @@ export function createTableWindow(options: TableWindowOptions): TableWindow {
         const idx = activeIndices[i]
         if (idx >= lo && idx < clampedHi) targets.push(idx)
       }
-      if (targets.length === 0) return !missing
+      if (targets.length === 0) return unchanged()
 
       const fetched = fetchStates(targets)
       const ops: SurfaceOp[] = []
-      const changed = new Map<number, RowState>()
-
-      for (let i = 0; i < targets.length; i++) {
-        const idx = targets[i]
+      const nextCache = new Map(rowCache)
+      for (const [idx, next] of fetched) {
         const prev = rowCache.get(idx)
-        const next = fetched.get(idx)!
         if (prev && equalRowState(prev, next)) continue
-        changed.set(idx, next)
+        nextCache.set(idx, next)
         if (next.busy) {
           ops.push({ op: "set", nodeId: rowNodeId(idx), props: { cells: EMPTY_CELLS, busy: true } })
         } else if (prev?.busy) {
@@ -474,11 +429,7 @@ export function createTableWindow(options: TableWindowOptions): TableWindow {
         }
       }
 
-      if (ops.length === 0) return true
-
-      const nextCache = new Map(rowCache)
-      for (const [idx, st] of changed) nextCache.set(idx, st)
-
+      if (!ops.length) return unchanged()
       if (!sendWithRecovery(ops, rowCount, activeIndices, nextCache)) return false
 
       rowCache = nextCache
@@ -490,7 +441,7 @@ export function createTableWindow(options: TableWindowOptions): TableWindow {
         throw new RangeError(`rowCount must be a safe integer between 0 and ${MAX_ROW_COUNT}.`)
       }
       if (disposed) return false
-      if (nextRowCount === rowCount) return !missing
+      if (nextRowCount === rowCount) return unchanged()
 
       const ops: SurfaceOp[] = [{ op: "set", nodeId: tableId, props: { rowCount: nextRowCount } }]
       const nextIndices: number[] = []

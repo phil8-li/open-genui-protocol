@@ -2,6 +2,16 @@
 
 There are no tags and no npm releases. A version is a commit on `main`.
 
+## Unreleased
+
+### Fixed
+
+- Plain tables accept complete quantities in any column order. Known trailing units take precedence over identifier words. Other bracketed qualifiers no longer hide identifiers.
+- Markdown formatting preserves interior stars and punctuation and cannot join digits across links. JSON cells preserve digits lost to rounding or underflow. Columns that would lose precision stay text. Numbers outside the safe range are refused.
+- Validation cannot change subscriptions. Table windows send a validated snapshot directly when a patch exceeds the operation or UTF-8 byte limit. Refused rows stay out until data or the request changes. Successful unchanged calls clear the previous error. Binding keys keep their literal cell values.
+- Grid announcements count the header consistently with ARIA. Table browser tests no longer assume a system browser path.
+- The example keeps the full answer on fallback. The API documents recovery notices and Proxy traps.
+
 ## 0.5.0
 
 **Compile-time note:** `SurfaceCode` adds `"validation_failed"`. Exhaustive `switch` statements or `Record<SurfaceCode, ...>` maps over `SurfaceCode` must handle `"validation_failed"` (existing hosts without `validateSurface` only see it if an internal cleanup error triggers rollback).
