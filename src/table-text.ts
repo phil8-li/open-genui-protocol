@@ -37,6 +37,14 @@ export function readRule(line: string): ("start" | "end")[] | undefined {
 const joinsDigits = (left: string, right: string): boolean =>
   /[0-9０-９]$/.test(left) && /^[.,，．]?[0-9０-９]/.test(right) || /[0-9０-９][.,，．]$/.test(left) && /^[0-9０-９]/.test(right)
 
+// Bound nesting and keep escapes, balanced parentheses and plain characters disjoint.
+const atom = String.raw`(?:\\.|[^()\\\s])`
+let destination = atom
+for (let i = 0; i < 32; i++) destination = `(?:${atom}|\\((?:${destination})*\\))`
+const title = String.raw`(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))`
+const link = new RegExp(String.raw`\[([^\[\]]*)\]\(\s*(?=\S)(?:<(?:\\.|[^<>\\])*>|${destination}*)(?:\s+${title})?\s*\)`, "g")
+const marks = /()(?:\*\*|`)/g
+
 function unmark(text: string, pattern: RegExp, between?: string): string {
   let from = 0, tail = ""
   return text.replace(pattern, (match: string, label: string, at: number) => {
@@ -44,6 +52,7 @@ function unmark(text: string, pattern: RegExp, between?: string): string {
     const left = (tail + text.slice(Math.max(from, at - 2), at)).slice(-2)
     from = at + match.length
     const right = text.slice(from, from + 2)
+    if (between && label) label = unmark(label, marks)
     const before = joinsDigits(left, label + right), after = joinsDigits(left + label, right)
     // A link never shows its address, so a space keeps the numbers apart. Other marks stay as they are.
     const shown = !before && !after ? label : between === undefined ? match
@@ -56,4 +65,4 @@ function unmark(text: string, pattern: RegExp, between?: string): string {
 /** A cell shows text, so the marks around words go, and of a link its label stays. */
 export const plainText = (text: string): string =>
   // A link contributes its label. Each formatting delimiter contributes an empty string.
-  decode(unmark(unmark(text, /\[([^\[\]]*)\]\([^()\s]*\)/g, " "), /()(?:\*\*|`)/g))
+  decode(unmark(unmark(text, link, " "), marks))

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict"
 import { readFileSync, readdirSync } from "node:fs"
 import test from "node:test"
-import { compilePlainTable, PLAIN_TABLE_LIMITS } from "../dist/compile.js"
+import { compileDocument, compilePlainTable, PLAIN_TABLE_LIMITS } from "../dist/compile.js"
 import { createSurfaceSession } from "../dist/surface.js"
 import { nodesOf } from "./compile-fixtures.mjs"
 import { random } from "./surface-fixtures.mjs"
@@ -480,9 +480,17 @@ test("links cannot splice numeric fragments", () => {
 test("a link beside a number shows its label and never its address", () => {
   const cells = [["Report 2022[3](https://example.org/ref-3)", "Report 2022 3"], ["1[](x)2", "1 2"], ["1[2](x)3", "1 2 3"],
     [`2022[3](https://example.org/${"a".repeat(600)})`, "2022 3"], ["see [2](x) of 5", "see 2 of 5"]]
+  for (const label of ["8", "**8**", "`8`"]) {
+    for (const target of ['https://example.org/p0 "ref"', "https://example.org/p0_(b)", "a(b(c)) 'note'", "x (ref)", "x"]) {
+      const link = `[${label}](${target})`
+      cells.push([`35${link}`, "35 8"], [`${link}9`, "8 9"], [`35${link}9`, "35 8 9"])
+    }
+  }
+  cells.push(["35[**8**](x)[`9`](y)", "35 8 9"], ["3.[**8**](x)", "3. 8"], ["1[2](broken", "1[2](broken"])
   for (const [cell, shown] of cells) {
-    const { table } = compilePlainTable(`| Name | Cost |\n| --- | --- |\n| ${cell} | 5 |\n| b | 6 |`)
-    assert.equal(Object.values(table.rows[0].cells)[0], shown)
+    const input = md(["Name", "Cost"], [cell, "5"], ["b", "6"])
+    assert.equal(compilePlainTable(input).table.rows[0].cells.c1, shown, cell)
+    assert.equal(compileDocument(input).root.children[0].children[0].cells.c1, shown, cell)
   }
 })
 
