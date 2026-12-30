@@ -4,6 +4,7 @@ import { test } from "node:test"
 import { coreCatalog, createSurfaceSession } from "@phil8-li/open-genui-protocol/surface"
 import { serve } from "../server.mjs"
 import { createWorld, turn } from "./harness.mjs"
+import { runSchedule } from "./invariants.mjs"
 
 async function begin(options, storage) {
   const world = createWorld(options), page = world.open(storage)
@@ -15,6 +16,13 @@ async function begin(options, storage) {
 const fill = view => { view.setInput("name", "Ana Silva"); view.setInput("hotel", "garden-court") }
 const same = ({ world }, page, agent) => assert.deepEqual(page.host.session.surface(agent).snapshot(), world.workspace.truth(agent).snapshot())
 const last = (page, surface, button) => page.host.lastAction(surface, button)
+
+test("both pages recover a lost costs snapshot without advancing wall time", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const { problems, counts } = await runSchedule(88)
+  assert.equal(counts["sibling-current"], 8)
+  assert.deepEqual(problems, [])
+})
 
 test("a cut at every event loses nothing and repeats nothing", async () => {
   let cuts = 0
