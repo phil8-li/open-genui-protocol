@@ -4,6 +4,7 @@ import { readFileSync, readdirSync } from "node:fs"
 import test from "node:test"
 import { compileDocument, compilePlainTable, PLAIN_TABLE_LIMITS } from "../dist/compile.js"
 import { createSurfaceSession } from "../dist/surface.js"
+import { plainText } from "../dist/table-text.js"
 import { nodesOf } from "./compile-fixtures.mjs"
 import { random } from "./surface-fixtures.mjs"
 
@@ -333,6 +334,12 @@ test("random broken and hostile text: no exception, and what converts is accepte
 })
 
 test("the time grows with the length and not with its square", () => {
+  for (const mark of ["**", "`"]) {
+    const run = "`**".repeat(50_000) + mark
+    assert.equal(plainText("1" + run + "2"), "1" + mark + "2")
+    assert.equal(plainText("１," + run + "２"), "１," + mark + "２")
+    assert.equal(plainText("a" + run + "b"), "ab")
+  }
   const time = (text) => { const from = process.cpuUsage().user; for (let i = 0; i < 3; i++) compilePlainTable(text, { maxSource: 1e7, maxCell: 1e7 }); return (process.cpuUsage().user - from) / 3000 }
   for (const piece of ["[", "[a](", "on", "onabc ", "&#0", "#", " #", "|", "| - ", "java", "j ", "1,111", "`", "\\", "&amp;", "constructor", "constructor ", ":-", "\t", "_", "per "]) {
     const texts = (length) => { const long = piece.repeat(Math.ceil(length / piece.length)); return [md(["Route", "Fare"], [long, "$5"], ["b", "$6"]), md(["Route", long], ["a", "5"], ["b", "6"]), `# ${long}\n${good}`, long] }

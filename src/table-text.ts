@@ -43,7 +43,8 @@ let destination = atom
 for (let i = 0; i < 32; i++) destination = `(?:${atom}|\\((?:${destination})*\\))`
 const title = String.raw`(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))`
 const link = new RegExp(String.raw`\[([^\[\]]*)\]\(\s*(?=\S)(?:<(?:\\.|[^<>\\])*>|${destination}*)(?:\s+${title})?\s*\)`, "g")
-const marks = /()(?:\*\*|`)/g
+// Only the final mark of an adjacent run can have a number on its right.
+const marks = /()(?:\*\*|`)+/g
 
 function unmark(text: string, pattern: RegExp, between?: string): string {
   let from = 0, tail = ""
@@ -55,7 +56,7 @@ function unmark(text: string, pattern: RegExp, between?: string): string {
     if (between && label) label = unmark(label, marks)
     const before = joinsDigits(left, label + right), after = joinsDigits(left + label, right)
     // A link never shows its address, so a space keeps the numbers apart. Other marks stay as they are.
-    const shown = !before && !after ? label : between === undefined ? match
+    const shown = !before && !after ? label : between === undefined ? match.slice(match.endsWith("`") ? -1 : -2)
       : label ? (before ? between : "") + label + (after ? between : "") : between
     tail = (left + shown).slice(-2)
     return shown
