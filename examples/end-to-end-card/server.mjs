@@ -1,4 +1,5 @@
 // Serves the built dist/ folder on 127.0.0.1 for local browsing and browser tests.
+import { realpathSync } from 'node:fs'
 import { readFile } from "node:fs/promises"
 import { createServer } from "node:http"
 
@@ -43,7 +44,7 @@ export async function serve({ port = 0, root = new URL("dist/", import.meta.url)
   }
 }
 
-if (import.meta.main) {
+if (realpathSync(process.argv[1] || '.') === import.meta.filename) {
   const { url } = await serve({ port: 5185 })
   console.log(`Open ${url}`)
 }

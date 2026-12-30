@@ -1,5 +1,5 @@
 import type { ProtocolEvent, Scalar } from "./surface-types.ts";
-/** One cell of a JSON row. A number stays exact. null is an empty cell. */
+/** One cell of a JSON row. Quote integers outside the safe range. null is an empty cell. */
 export type PlainTableCell = Scalar;
 /** Markdown text, JSON text of an array of flat objects, or that array. Every row has the same keys. The first row gives their order, and a key is the
  * heading of its column: `[{ "Route": "Tram 4", "Fare": "$2.50" }, { "Route": "Bus 9", "Fare": "$2.00" }]`. When an object in JSON text has a key twice,
@@ -24,7 +24,7 @@ export type PlainTableColumn = Readonly<{
     key: string;
     label: string;
     align: "start" | "end";
-    /** Only on a comparable column: every filled cell is a number of 0 or more in this unit. "" is a number without a unit. */
+    /** Only on a comparable column: every cell is a number of 0 or more in this unit. "" is a number without a unit. */
     unit?: string;
 }>;
 export type PlainTableRow = Readonly<{
@@ -54,11 +54,11 @@ export type PlainTableReason =
  | "unsafe_content"
 /** The text begins like JSON and is not valid JSON. */
  | "malformed_json"
-/** Uneven rows, no rows, one row, a second column without a heading, or rows that are not flat objects with the same keys. */
+/** Uneven rows, no rows, one row, a second column without a heading, an unsafe integer, or rows that are not flat objects with the same keys. */
  | "malformed_table" | "multiple_tables"
 /** Text beside the table. A card would lose it. */
  | "extra_text"
-/** No column has numbers of one unit in every filled cell. */
+/** No column has numbers of one unit in every cell. */
  | "no_comparable_column";
 export type PlainTableResult = 
 /** `events` is a whole run of protocol 2: one start, the rows in updates of at most 256 operations, and the end. */

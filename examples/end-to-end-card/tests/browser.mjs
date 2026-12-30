@@ -1,9 +1,10 @@
 // Real Chromium verification of the end-to-end-card example.
-// Run: CHROME_BIN="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" node tests/browser.mjs
+// Run: node tests/browser.mjs with CHROME_BIN set
 import assert from "node:assert/strict"
 import { mkdirSync } from "node:fs"
 import { dirname } from "node:path"
 import { chromium } from "playwright-core"
+import { makeOversizeMarkdown } from "../src/answers.mjs"
 import { serve } from "../server.mjs"
 
 const executablePath = process.env.CHROME_BIN || process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
@@ -63,7 +64,7 @@ try {
   await fareBtn.click()
   assert.equal(await page.locator("[data-comparable-table] thead th", { hasText: "Fare" }).getAttribute("aria-sort"), "none")
 
-  // Verify Neon F3: sorting Transit then switching to JSON Reading List resets aria-sort and status
+  // Verify sorting Transit then switching to JSON Reading List resets aria-sort and status
   await page.locator("[data-comparable-table] thead th button", { hasText: "Time" }).click()
   assert.equal(await page.locator("[data-comparable-table] thead th", { hasText: "Time" }).getAttribute("aria-sort"), "ascending")
 
@@ -73,13 +74,15 @@ try {
   assert.equal(await page.locator("[data-comparable-table] tbody tr").count(), 4)
   assert.equal(await page.locator("[data-comparable-table] thead th", { hasText: "Pages" }).getAttribute("aria-sort"), "none")
   assert.equal(await page.locator('[data-comparable-table] [role="status"]').textContent(), "")
-  assert.match((await page.locator("[data-comparable-table]").textContent()) ?? "", /The Design of Everyday Things/)
+  assert.match((await page.locator("[data-comparable-table]").textContent()) ?? "", /Trail Notes 01/)
 
   // 3. Oversize payload -> plain text fallback
   await page.getByTestId("scenario-oversize").click()
   assert.equal(await page.locator("[data-comparable-table]").count(), 0, "Oversize payload must not render a card")
   assert.match((await page.getByTestId("fallback-reason").textContent()) ?? "", /too_large/)
   assert.equal(await page.getByTestId("plain-text-fallback").locator("pre").count(), 1)
+
+  assert.equal(await page.getByTestId("plain-text-fallback").locator("pre").textContent(), makeOversizeMarkdown())
 
   // 4. Malformed JSON -> plain text fallback
   await page.getByTestId("scenario-malformed-json").click()
@@ -119,7 +122,7 @@ try {
     await page.screenshot({ path: screenshotPath, fullPage: true })
   }
 
-  // 6. Cohesive dark mode at 1280px and 390px (Opus M6): page, panel, buttons, card, and ProposalBlock all follow dark theme
+  // 6. Cohesive dark mode at 1280px and 390px: page, panel, buttons, card, and ProposalBlock all follow dark theme
   await page.emulateMedia({ colorScheme: "dark" })
   await page.waitForTimeout(80)
   const dark1280 = await page.evaluate(() => {

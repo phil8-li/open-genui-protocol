@@ -59,6 +59,8 @@ The factory throws `RangeError` for an invalid scope, a limit or a timeout that 
 | `gapTimeoutMs`, `actionTimeoutMs` | 1,000, 60,000 | Time before a snapshot request, and before a pending action becomes `unknown`. |
 | `clock` | system time | A `SurfaceClock` with `now()` and `schedule(run, ms)`, for tests. |
 
+During validation, subscribe and unsubscribe calls have no effect. After rollback, a rejected update can still set `waiting` to `"snapshot"` and notify existing subscribers with a `status` change requesting recovery. The rejected rows are never published.
+
 `session.setScope(surfaceId, scope?)` binds one id even before its first start. Omit `scope` to return to the session default. A change closes the surface and returns `true`; an unchanged scope or a disposed session returns `false`. An invalid id or scope throws `RangeError` before anything changes. The binding survives `close`. After a close, use a fresh epoch even when returning to the unscoped default. The session remembers each id whose binding the host changed until `dispose()`. See [switching tasks](MIGRATION.md#switch-tasks-in-one-session).
 
 | Member of `SurfaceSession` | Result |
@@ -252,11 +254,13 @@ const replay = session.receive(compiled.events[0])
 console.log(compiled.table.columns.filter((c) => c.unit !== undefined).map((c) => `${c.label}:${c.unit}`).join(","), replay.outcome)
 ```
 
-A column is comparable only when each filled cell is a number of 0 or more in one unit. These columns stay text, because a bar would mean nothing or something wrong:
+Use JSON text for untrusted input. Proxy traps can run when reading an array supplied by the host. The compiler refuses tables with numbers outside the safe integer range. Quote long identifiers to preserve their digits.
 
-- Numbers without a unit that name something: under a heading such as "ID", "Release", "Support ticket", "Employee", "PIN" or "Season", or when each one is a year or a day of the calendar such as `20261229`. The plural counts ("Tickets"), and so does the word before another noun ("Ticket price").
+A column is comparable only when each cell is a number of 0 or more in one unit. These columns stay text, because a bar would mean nothing or something wrong:
+
+- A heading with any identifier word, such as "ID", "Number", "Phone", "Rank" or "Day", unless it ends in a known unit or currency in parentheses or square brackets. "Ticket No. [local]" stays text and "Day rate (USD)" is a measurement. Without a unit, a column of years or calendar dates such as `20261229` also stays text.
 - Money with one point and exactly three digits after it, such as `1.234 €` or `$1.234`, because it is 1234 in one country and 1.234 in another. `$0.125` and `$1,234.50` have one meaning and are compared.
-- Cells that contradict the unit in the parentheses of the heading, such as `$10` under "Cost (EUR)". `¥10` under "Price (CNY)" is CNY.
+- Cells that contradict the unit in parentheses or square brackets in the heading, such as `$10` under "Cost (EUR)". `¥10` under "Price (CNY)" is CNY.
 
 The words are a closed list, so a name or a code under an unusual heading can still get a bar. Give such a column a prefix (`#1042`) or leave it out.
 
@@ -313,10 +317,13 @@ Needs `react` 18 or newer in your project. See [the example](RENDERERS.md#react-
 One long cell does not stop a `TableWindow`:
 
 - A text that is longer than `maxTextLength` of the session (262,144 characters by default) is cut to that length and ends with "…". `readRows` still has the whole text.
-- When the rows of the window are together larger than `maxEventBytes`, the window is sent again with an equal share of text for each cell. Longer texts are cut to the share and end with "…".
-- For every other refusal, `show`, `refresh` and `setRowCount` return `false`, the last good rows stay, and `lastError` has the `ReceiveResult` of the session with its `code` and `message`. After a call that worked it is `undefined`.
+- If an update would exceed `maxOps` or `maxEventBytes` (serialized UTF-8), the window sends a snapshot directly. It shortens cells only if the snapshot itself is too large.
+- Replacement snapshots, including recovery after a stale revision, must pass both update and start validation before commit. After a validation refusal, the window waits for different rows or a changed request.
+- On refusal, `show`, `refresh` and `setRowCount` return `false`, the last good rows stay, and `lastError` has the `ReceiveResult` of the session with its `code` and `message`. After a call that worked it is `undefined`.
 
-`createTableWindow` throws `RangeError` only for wrong options. When the session refuses the first event, for example because it has `maxSurfaces` already, the surface does not exist and `lastError` says why. The next `show` sends the start again. So read `lastError` once after `createTableWindow`, and when a method returns `false`.
+The host's `window.columns` keeps the original keys. When reading a row directly from the surface, use the table node's column keys. The window escapes `$bind` and `$state` with extra dollar signs to keep cells literal.
+
+`createTableWindow` throws `RangeError` only for wrong options. When the session refuses the first event, for example because it has `maxSurfaces` already, the surface does not exist and `lastError` says why. After a capacity refusal, the next `show` sends the start again. So read `lastError` once after `createTableWindow`, and when a method returns `false`.
 
 ## `./inspect`
 

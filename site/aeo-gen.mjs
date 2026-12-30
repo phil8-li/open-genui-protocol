@@ -1,5 +1,5 @@
 // Regenerate the published guides and the marked block in the hand-authored home page.
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, realpathSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
 
@@ -80,7 +80,7 @@ function jsonld(compare = false) {
 }
 
 function homepage() {
-  const html = read('index.html')
+  const html = read('index.html').replace(/(<p class="facts-source">)\d+ Node tests,/, (_, prefix) => `${prefix}${tests} Node tests,`)
   const start = '<!-- AEO:JSONLD:START -->'
   const end = '<!-- AEO:JSONLD:END -->'
   const a = html.indexOf(start)
@@ -394,7 +394,7 @@ export function outputs() {
   ])
 }
 
-if (import.meta.main) {
+if (realpathSync(process.argv[1] || '.') === import.meta.filename) {
   const { values } = parseArgs({ options: { check: { type: 'boolean' } } })
   const files = outputs()
   for (const [file, text] of files) {

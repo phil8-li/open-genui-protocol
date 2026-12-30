@@ -1,6 +1,6 @@
 // Real-browser verification for ComparableTableCard (./react).
 // Usage:
-//   CHROME_BIN=/path/to/chrome node tests/comparable-table-browser.mjs [--screenshots <dir>]
+//   node tests/comparable-table-browser.mjs [--screenshots <dir>]
 import assert from "node:assert/strict"
 import { createServer } from "node:http"
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -21,10 +21,10 @@ if (!existsSync(join(rootDir, "dist/react-comparable-table.js"))) {
   process.exit(2)
 }
 
-const chromeBin = process.env.CHROME_BIN ?? "/usr/bin/google-chrome"
+const chromeBin = process.env.CHROME_BIN || process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH
 const playwrightModule = process.env.PLAYWRIGHT_MODULE
-if (!existsSync(chromeBin)) {
-  console.error(`No Chromium at ${chromeBin}. Example:\n  export CHROME_BIN=/path/to/chrome`)
+if (chromeBin && !existsSync(chromeBin)) {
+  console.error(`No Chromium at ${chromeBin}. Set CHROME_BIN to the browser executable.`)
   process.exit(2)
 }
 
@@ -707,12 +707,12 @@ try {
   assert.deepEqual(streamReport.insideSurface, { cards: 1, fallbacks: 0, rows: 4 })
   checks += 1
 
-  // ------------------------------------------------------------------ 3b. Failed stream alert (Opus M3), table identity sort reset (Neon F3), and keyboard scroll region (Neon F4)
+  // ------------------------------------------------------------------ 3b. Failed stream alert, table identity sort reset, and keyboard scroll region
   const extraChecks = await page.evaluate(async () => {
     const { React, ComparableTableCard, createSurfaceSession } = window.__kit
     const waitFrame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
 
-    // Opus M3: surface.failed renders role="alert" with error code & message (and default fallback + custom renderAlert)
+    // surface.failed renders role="alert" with error code & message (and default fallback + custom renderAlert)
     const failSession = createSurfaceSession()
     failSession.receive({
       v: 2,
@@ -769,7 +769,7 @@ try {
     await waitFrame()
     const customAlertText = document.querySelector('[role="alert"][data-custom-alert="true"]')?.textContent ?? null
 
-    // Neon F3: sorting table A then switching to table B resets aria-sort and [role="status"]
+    // sorting table A then switching to table B resets aria-sort and [role="status"]
     const sA = createSurfaceSession()
     sA.receive({
       v: 2,
@@ -903,7 +903,7 @@ try {
       rows: [...document.querySelectorAll("tbody tr")].map((tr) => tr.dataset.rowId),
     }
 
-    // Neon F4: single keyboard-focusable scroll region (outer section has no aria-label)
+    // single keyboard-focusable scroll region (outer section has no aria-label)
     const section = document.querySelector("section[data-comparable-table]")
     const scrollRegion = section?.querySelector(':scope > div[role="region"][tabindex="0"]')
     scrollRegion?.focus()
@@ -1062,7 +1062,7 @@ try {
       assert.ok(box.height >= 44, `${sc.name}: button height ${box.height} < 44`)
     }
 
-    // Contrast >= 4.5:1 for primary text, sortable headers, and unsorted sort indicator (Neon F1, WCAG 1.4.11 >= 3.0 & 1.4.3 >= 4.5).
+    // Contrast >= 4.5:1 for primary text, sortable headers, and unsorted sort indicator (WCAG 1.4.11 >= 3.0 & 1.4.3 >= 4.5).
     if (sc.forcedColors !== "active") {
       const bg = parseRgb(metrics.cardBg)
       const fg = parseRgb(metrics.textFg)

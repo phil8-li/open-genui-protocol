@@ -1,10 +1,10 @@
 // One plain table of an answer, as Markdown or JSON, becomes a surface with numbers in it when a column can be compared. Everything else stays text.
-// The rules prefer a table that stays text over a bar that means nothing. Nothing in the input runs, and no input makes it throw.
+// The rules prefer a table that stays text over a bar that means nothing. Text is data. Host objects can run Proxy traps.
 import { isNodeId } from "./events.ts"
 import { deepFreeze, detach, Fault, isRecord } from "./protocol.ts"
 import type { PlainTableColumn, PlainTableInput, PlainTableLimits, PlainTableModel, PlainTableOptions, PlainTableReason, PlainTableResult, PlainTableRow } from "./plain-table-types.ts"
 import type { Json, ProtocolEvent } from "./surface-types.ts"
-import { cellsOf, decode, plainText, readRule, titled } from "./table-text.ts"
+import { cellsOf, decode, plainText, readRule } from "./table-text.ts"
 
 export const PLAIN_TABLE_LIMITS: PlainTableLimits = Object.freeze({ maxSource: 262_144, maxRows: 1_000, maxColumns: 32, maxCell: 500 })
 
@@ -19,10 +19,10 @@ const MESSAGES: Readonly<Record<PlainTableReason, string>> = {
   no_table: "There is no table. Send one Markdown table, or an array of flat objects.",
   unsafe_content: "The text has markup, a script address, the start of a template (`${`), a hidden character or a forbidden name.",
   malformed_json: "The text begins like JSON and is not valid JSON.",
-  malformed_table: "The table needs two or more rows, a name for each column, and the same columns in each row.",
+  malformed_table: "Use at least two flat rows with the same named columns. Quote integers outside the safe range.",
   multiple_tables: "There is more than one table.",
   extra_text: "There is text beside the table, and a card would lose it.",
-  no_comparable_column: "No column has numbers of 0 or more in one unit in each filled cell.",
+  no_comparable_column: "No column has numbers of 0 or more in one unit in each cell.",
 }
 
 /** What both forms of input become. */
@@ -49,7 +49,7 @@ const reveal = (text: string): string => revealOnce(revealOnce(text))
 const looksUnsafe = (text: string): boolean => MARKUP.test(text) || HIDDEN.test(text) || SCRIPT.test(text.replace(/[\u0000- ]+/g, ""))
 /** Checks the text as it is, without its entities, and without the marks of Markdown that could stand inside a word of markup. */
 const isUnsafe = (text: string): boolean => {
-  const open = reveal(text), plain = reveal(plainText(text))
+  const open = reveal(text), plain = reveal(plainText(text).replaceAll("**", "").replaceAll("`", ""))
   return looksUnsafe(text) || (open !== text && looksUnsafe(open)) || (plain !== open && looksUnsafe(plain))
 }
 const isUnsafeName = (text: string): boolean => FORBIDDEN.test(text.trim()) || isUnsafe(text)
@@ -112,6 +112,36 @@ function readMarkdown(source: string, limits: PlainTableLimits): Grid | PlainTab
 
 // ---------------------------------------------------------------- JSON
 
+// Quote numeric tokens in already valid JSON. A second parse preserves escaped
+// keys, quoted strings and the last value of each repeated key.
+function numberTexts(source: string): Record<string, string>[] {
+  return JSON.parse(source.replace(/"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g,
+    token => token[0] === '"' ? token : '"' + token + '"'))
+}
+
+// A value rounded to the boundary already has its decimal scale. Only nonzero
+// digits beyond the exact limit can put its magnitude above that limit.
+function roundedOutside(token: string): boolean {
+  const limit = String(Number.MAX_SAFE_INTEGER)
+  const digits = token.split(/[eE]/, 1)[0].replace(/[-.]/g, "").replace(/^0+/, "")
+  return digits.startsWith(limit) && /[1-9]/.test(digits.slice(limit.length))
+}
+
+// Compare decimals without converting the source significand to a Number.
+// Equivalent spellings such as 4.20 and 42e-1 keep their usual display.
+function decimalKey(token: string): string {
+  const [mantissa, exponent = "0"] = token.split(/[eE]/)
+  const [whole, fraction = ""] = mantissa.split(".")
+  const digits = (whole + fraction).replace(/^-?0*/, "")
+  let end = digits.length
+  while (digits[end - 1] === "0") end--
+  return digits && digits.slice(0, end) + "e" + (Number(exponent) + digits.length - fraction.length)
+}
+
+function sameDecimal(token: string, text: string): boolean {
+  return token === text || decimalKey(token) === decimalKey(text)
+}
+
 function readJson(input: unknown, limits: PlainTableLimits): Grid | PlainTableReason {
   let value: Json
   try {
@@ -120,7 +150,7 @@ function readJson(input: unknown, limits: PlainTableLimits): Grid | PlainTableRe
       // The length costs nothing. A copy of a very long list would.
       if (input.length > limits.maxRows) return "too_large"
     }
-    // The length of a text is checked already, and one character has at most three bytes. The copy of an array runs no accessor.
+    // The length of a text is checked already, and one character has at most three bytes. Ordinary getters are not invoked. Proxy traps can run.
     value = detach(input, typeof input === "string" ? limits.maxSource * 3 : limits.maxSource, MAX_LEVELS).value as Json
   } catch (error) {
     // A proxy can throw anything.
@@ -129,10 +159,29 @@ function readJson(input: unknown, limits: PlainTableLimits): Grid | PlainTableRe
   }
   if (!Array.isArray(value)) return "no_table"
   const list = value as readonly Json[], headings = isRecord(list[0]) ? Object.keys(list[0]) : [], rows: string[][] = []
+  let originals: Record<string, string>[] | undefined
   let flat = headings.length > 0
-  for (const row of list) {
+  for (const [index, row] of list.entries()) {
     if (!isRecord(row) || Object.keys(row).length !== headings.length || !headings.every((key) => Object.hasOwn(row, key) && (typeof row[key] !== "object" || row[key] === null))) flat = false
-    else rows.push(headings.map((key) => row[key] === null ? "" : String(row[key])))
+    else {
+      const cells: string[] = []
+      for (const key of headings) {
+        const cell = row[key]
+        let text = cell === null ? "" : String(cell)
+        if (typeof cell === "number") {
+          const magnitude = Math.abs(cell)
+          if (magnitude > Number.MAX_SAFE_INTEGER) return "malformed_table"
+          if (typeof input === "string") {
+            originals ??= numberTexts(input)
+            const token = originals[index][key]
+            if (magnitude === Number.MAX_SAFE_INTEGER && roundedOutside(token)) return "malformed_table"
+            if (!sameDecimal(token, text)) text = token
+          }
+        }
+        cells.push(text)
+      }
+      rows.push(cells)
+    }
   }
   const grid: Grid = { label: "", headings, ends: headings.map(() => false), rows }
   if (list.length > limits.maxRows || isLarge(grid, limits)) return "too_large"
@@ -262,8 +311,9 @@ function readQuantity(text: string): Quantity | undefined {
   if (text.length > MAX_NUMBER || /^\d{3}0s$/.test(text)) return undefined
   const found = QUANTITY.exec(text)
   if (!found) return undefined
-  const [, before, digits, after = ""] = found, value = Number(digits.replaceAll(",", ""))
-  if (value > Number.MAX_SAFE_INTEGER) return undefined
+  const [, before, digits, after = ""] = found
+  const decimal = digits.replaceAll(",", ""), value = Number(decimal)
+  if (value > Number.MAX_SAFE_INTEGER || !sameDecimal(decimal, String(value))) return undefined
   const money = !before ? "" : PREFIX.test(before) ? MONEY_FORMS.get(before) : undefined, unit = after && unitOf(after)
   if (money === undefined || unit === undefined) return undefined
   if (!money || !unit || money === unit) return { value, unit: unit || money, digits }
@@ -275,21 +325,16 @@ function readQuantity(text: string): Quantity | undefined {
 
 const set = (text: string): ReadonlySet<string> => new Set(text.split(" "))
 /** Any of these words says that the numbers are names, dates or ranks. Their plurals count something, so they are not here. */
-const NAMING = set("id ids uid uuid guid sku isbn ean upc code codes zip postal postcode phone telephone tel mobile fax year yr fy date day month quarter week weekday rank ranking position pos place seed version build serial port lat lon lng latitude longitude room gate platform line route flight train track chapter page level floor seat index")
-/** As the last word: "Order number", "Support ticket". But "Number of books" counts books, and "Ticket price" is a price. */
-const NAMING_LAST = set("no num nr number account barcode contact ext extension hotline invoice ref reference release ticket employee member batch case pin landline call standing season episode")
-/** Alone: "Order" is a place in a row, and "Order value" is a quantity. */
-const NAMING_ALONE = set("n order step stop 年 月 日 周")
+const NAMING = set("id ids identifier identifiers uid uuid guid sku isbn ean upc code codes zip postal postcode telephone tel fax year yr fy date month quarter week weekday rank ranking position pos place seed version build serial port lat lon lng latitude longitude index room gate platform line route flight train track chapter page level floor seat mobile name no num nr number account barcode contact ext extension hotline invoice ref reference release ticket employee member batch case pin landline call standing season episode n order step stop 年 月 日 周 day phone")
 const NAMING_CHINESE = /编号|编码|代码|代号|序号|号码|电话|手机|热线|座机|邮编|条码|账号|工号|学号|年份|年度|日期|月份|星期|排名|排行|名次|位次|版本|型号|单号|房间|楼层|车次|线路|站台|航班/
 
-/** "Cost per day" is a cost. */
-const wordsOf = (heading: string): string[] => titled(heading).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word, i, all) => word && word !== "per" && all[i - 1] !== "per")
+/** Split before a capital starting a word, including after an acronym. Digits separate words. */
+const wordsOf = (heading: string): string[] => heading
+  .split(/[^\p{L}]+|(?<=\p{Ll})(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})/u)
+  .map(word => word.toLowerCase())
 
 function namesSomething(heading: string): boolean {
-  if (NAMING_CHINESE.test(heading) || /[#№]$/.test(heading)) return true
-  const words = wordsOf(heading)
-  // The last word of "Standing (east)" is "standing".
-  return words.some((word) => NAMING.has(word)) || [heading, heading.replace(/\([^()]*\)$/, "")].some((text) => NAMING_LAST.has(wordsOf(text).at(-1) ?? "")) || (words.length === 1 && NAMING_ALONE.has(words[0]))
+  return NAMING_CHINESE.test(heading) || /[#№]$/.test(heading) || wordsOf(heading).some(word => NAMING.has(word))
 }
 
 /** `20261229`, when the calendar has that day. */
@@ -301,28 +346,28 @@ function isCompactDate(digits: string): boolean {
 }
 
 /** The unit and the numbers of a column that can be compared. */
-function measure(cells: readonly string[], title: string, isFirst: boolean): { unit: string; values: (number | undefined)[] } | undefined {
-  const heading = narrow(title), bracket = /\(([^()]{1,20})\)$/.exec(heading)?.[1], common = bracket === undefined ? "" : unitOf(bracket.trim()) ?? ""
-  const values: (number | undefined)[] = [], filled: Quantity[] = []
+function measure(cells: readonly string[], title: string): { unit: string; values: number[] } | undefined {
+  const heading = narrow(title), bracket = /\(([^()]{1,20})\)$|\[([^\[\]]{1,20})\]$/.exec(heading)
+  const common = bracket ? unitOf((bracket[1] ?? bracket[2]).trim()) ?? "" : ""
+  const values: number[] = [], filled: Quantity[] = []
   for (const cell of cells) {
     const text = narrow(cell), quantity = text ? readQuantity(text) : undefined
-    if (text && !quantity) return undefined
-    if (quantity) {
-      // The heading says which currency the sign stands for.
-      if (!quantity.unit || (quantity.unit === "¥" && (common === "CNY" || common === "JPY"))) quantity.unit = common
-      // "Cost (EUR)" over "$10": one of the two is wrong.
-      if (common && quantity.unit !== common && !(common === "¥" && (quantity.unit === "CNY" || quantity.unit === "JPY"))) return undefined
-      // `1.234 €` is 1234 in half of Europe. `$0.125` has one meaning.
-      if (MONEY_FORMS.has(quantity.unit) && /^[1-9]\d{0,2}\.\d{3}$/.test(quantity.digits)) return undefined
-      if (filled.length && filled[0].unit !== quantity.unit) return undefined
-      filled.push(quantity)
-    }
-    values.push(quantity?.value)
+    if (!quantity) return undefined
+    // The heading says which currency the sign stands for.
+    if (!quantity.unit || (quantity.unit === "¥" && (common === "CNY" || common === "JPY"))) quantity.unit = common
+    // "Cost (EUR)" over "$10": one of the two is wrong.
+    if (common && quantity.unit !== common && !(common === "¥" && (quantity.unit === "CNY" || quantity.unit === "JPY"))) return undefined
+    // `1.234 €` is 1234 in half of Europe. `$0.125` has one meaning.
+    if (MONEY_FORMS.has(quantity.unit) && /^[1-9]\d{0,2}\.\d{3}$/.test(quantity.digits)) return undefined
+    if (filled.length && filled[0].unit !== quantity.unit) return undefined
+    filled.push(quantity)
+    values.push(quantity.value)
   }
   if (filled.length < 2) return undefined
   const { unit } = filled[0]
-  // A number without a unit is often a name, so it has more to prove.
-  if (!unit && (isFirst || namesSomething(heading)
+  // Only an explicit trailing unit overrides identifier words, including those in brackets.
+  if (!common && namesSomething(heading)) return undefined
+  if (!unit && (!heading
     || filled.every(({ digits }) => /^(?:19\d\d|20\d\d|2100)$/.test(digits))
     || filled.every(({ digits }) => isCompactDate(digits))
     || filled.some(({ digits }) => /^\d{10}/.test(digits))
@@ -385,7 +430,7 @@ export function compilePlainTable(input: PlainTableInput, options: PlainTableOpt
   if (typeof grid === "string") return refuse(grid)
 
   const { headings, ends, rows: source } = grid
-  const measures = headings.map((heading, i) => measure(source.map((cells) => cells[i]), heading, !i))
+  const measures = headings.map((heading, i) => measure(source.map((cells) => cells[i]), heading))
   if (!measures.some(Boolean)) return refuse("no_comparable_column")
   const label = grid.label || "Table"
   const columns = headings.map((heading, i): PlainTableColumn => ({ key: `c${i + 1}`, label: heading, align: measures[i] || ends[i] ? "end" : "start", ...(measures[i] ? { unit: measures[i].unit } : {}) }))

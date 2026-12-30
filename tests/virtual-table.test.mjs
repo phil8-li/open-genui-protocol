@@ -421,7 +421,7 @@ test("live streaming updates via refresh preserve unchanged ViewNode identity an
   win.dispose()
 })
 
-test("refusal triggers a single snapshot recovery and permanent refusal returns false without corrupting window state", () => {
+test("only a stale revision triggers snapshot recovery and permanent refusal preserves the window", () => {
   const session = createSurfaceSession()
   const win = createTableWindow({
     session,
@@ -437,7 +437,7 @@ test("refusal triggers a single snapshot recovery and permanent refusal returns 
   assert.equal(win.start, 0)
   assert.equal(win.end, 20)
 
-  // Force a single rejection on the next surface.updated, then allow the snapshot recovery
+  // An outside update made the next patch stale.
   const origReceive = session.receive.bind(session)
   let forcedReject = true
   let calls = 0
@@ -445,16 +445,26 @@ test("refusal triggers a single snapshot recovery and permanent refusal returns 
     calls += 1
     if (forcedReject && raw.type === "surface.updated") {
       forcedReject = false
-      return { outcome: "rejected", surfaceId: "recover", revision: 1, code: "revision_gap", message: "Simulated gap" }
+      return { outcome: "stale", surfaceId: "recover", revision: 2, code: "stale_revision", message: "Already applied" }
     }
     return origReceive(raw)
   }
 
   assert.equal(win.show(100, 20), true)
-  assert.equal(calls, 2) // 1 rejected update + 1 recovery surface.started
+  assert.equal(calls, 2) // 1 stale update + 1 recovery surface.started
   assert.equal(win.start, 100)
   assert.equal(win.end, 120)
   assert.equal(session.surface("recover").getNode("r100").props.cells.c1, "BK-000101")
+
+  // A gap must not replace the current surface.
+  const sent = []
+  session.receive = raw => {
+    sent.push(raw.type)
+    return { outcome: "rejected", surfaceId: "recover", revision: 2, code: "revision_gap", message: "Simulated gap" }
+  }
+  assert.equal(win.show(200, 20), false)
+  assert.deepEqual(sent, ["surface.updated"])
+  assert.equal(win.lastError.code, "revision_gap")
 
   // Permanent refusal: returns false, does not loop, keeps old start/end/rowCount
   let permCalls = 0
@@ -463,7 +473,7 @@ test("refusal triggers a single snapshot recovery and permanent refusal returns 
     return { outcome: "rejected", surfaceId: "recover", revision: 2, code: "disposed", message: "Disposed" }
   }
   assert.equal(win.show(200, 20), false)
-  assert.equal(permCalls, 2) // 1 update + 1 recovery attempt, never loops
+  assert.equal(permCalls, 1) // No start after disposal
   assert.equal(win.start, 100)
   assert.equal(win.end, 120)
   assert.equal(win.rowCount, 1000)
@@ -505,7 +515,7 @@ test("VirtualizedTable SSR markup has ARIA grid semantics, roving tabindex, and 
   const html = renderToStaticMarkup(createElement(VirtualizedTable, { window: win, height: 480, rowHeight: 36 }))
   assert.ok(html.includes('role="grid"'))
   assert.ok(html.includes('aria-label="Bookstore Inventory"'))
-  assert.ok(html.includes('aria-rowcount="100000"'))
+  assert.ok(html.includes('aria-rowcount="100001"'))
   assert.ok(html.includes('aria-colcount="10"'))
   assert.ok(html.includes('role="columnheader"'))
   assert.ok(html.includes('role="rowgroup"'))
@@ -517,10 +527,248 @@ test("VirtualizedTable SSR markup has ARIA grid semantics, roving tabindex, and 
   assert.ok(html.includes('aria-live="polite"'))
   assert.equal(html.includes("<style"), false, "must not emit <style> tags")
 
-  // Header row must not have aria-rowindex
+  // The header is the first row.
   const firstRowMatch = html.match(/<div role="row"[^>]*>/)
   assert.ok(firstRowMatch)
-  assert.equal(firstRowMatch[0].includes("aria-rowindex"), false)
+  assert.ok(firstRowMatch[0].includes('aria-rowindex="1"'))
+  assert.deepEqual([...html.matchAll(/aria-rowindex="(\d+)"/g)].map(m => Number(m[1])), Array.from({ length: 26 }, (_, i) => i + 1))
 
   win.dispose()
 })
+
+test("window respects update validation", () => {
+  const causes = []
+  const session = createSurfaceSession({ validateSurface({ cause }) {
+    causes.push(cause)
+    return cause !== "surface.updated"
+  } })
+  let value = 1
+  const win = createTableWindow({ session, surfaceId: "s", label: "Counts", columns: [{ key: "n", label: "N" }],
+    rowCount: 100, readRows: (s, e) => Array.from({ length: e - s }, () => [value]) })
+  value++
+  for (const change of [() => win.show(90, 2), () => win.refresh(), () => win.setRowCount(120)]) {
+    assert.equal(change(), false)
+    assert.equal(win.lastError.code, "validation_failed")
+    assert.deepEqual([win.start, win.end, win.rowCount], [0, 32, 100])
+    assert.equal(session.surface("s").getNode("r0").props.cells.n, 1)
+  }
+  assert.deepEqual(causes, ["surface.started", ...Array(3).fill("surface.updated")])
+})
+
+test("binding keys preserve literal cells", () => {
+  for (const keys of [["$bind"], ["$state"], ["$bind", "$$bind", "$state"]]) {
+    const session = createSurfaceSession()
+    let value = "/x"
+    const win = createTableWindow({ session, surfaceId: "s", label: "Paths", columns: keys.map(key => ({ key, label: key })),
+      rowCount: 1, readRows: () => [[value, "other", "third"]] })
+    for (value of ["/x", "/next"]) {
+      assert.equal(win.refresh(), true)
+      const view = session.surface("s"), columns = view.getNode("t").props.columns
+      assert.deepEqual(win.columns.map(c => c.key), keys)
+      assert.deepEqual(columns.map(c => view.getNode("r0").props.cells?.[c.key]), [value, "other", "third"].slice(0, keys.length))
+      assert.ok(renderToStaticMarkup(createElement(VirtualizedTable, { window: win, height: 480 })).includes(value))
+    }
+  }
+})
+
+test("operation limits cannot turn refused updates into starts", () => {
+  for (const maxOps of [1, 2, 8, 16, 24, 30, 31, 32, 33, 34, 64, 256]) {
+    const causes = [], checked = []
+    const session = createSurfaceSession({ limits: { maxOps }, validateSurface(candidate) {
+      causes.push(candidate.cause)
+      if (candidate.cause === "surface.updated") {
+        checked.push(candidate.getChildIds("t").map(id => candidate.getNode(id).props.cells.n))
+        return false
+      }
+      return true
+    } })
+    const win = createTableWindow({ session, surfaceId: "s", label: "Counts", columns: [{ key: "n", label: "N" }],
+      rowCount: 100, readRows: (s, e) => Array.from({ length: e - s }, (_, i) => [s + i]) })
+    assert.equal(win.show(90, 2), false, String(maxOps))
+    assert.equal(win.show(90, 2), false)
+    assert.equal(win.lastError.code, "validation_failed")
+    assert.deepEqual(causes, ["surface.started", "surface.updated"])
+    assert.deepEqual(checked, [[90, 91]])
+    assert.deepEqual([win.start, win.end, win.rowCount], [0, 32, 100])
+    assert.deepEqual(session.surface("s").getChildIds("t"), Array.from({ length: 32 }, (_, i) => "r" + i))
+  }
+})
+
+test("live ranges agree with grid row indices", async () => {
+  const { defaultAnnounce } = await import("../dist/react-virtual-table.js")
+  assert.equal(defaultAnnounce(0, 0, 0), "No rows")
+  for (const total of [1, 2, 9, 10, 32, 99, 999, 1000, 9999, 100000]) {
+    for (const first of [1, Math.ceil(total / 2), total]) {
+      const last = Math.min(total, first + 9)
+      const [start, end, count] = [first, last, total].map(n => (n + 1).toLocaleString("en-US"))
+      assert.equal(defaultAnnounce(first, last, total), `Rows ${start} to ${end} of ${count}`)
+    }
+  }
+})
+
+test("refused patches retain their error and their rows", () => {
+  for (const code of ["revision_gap", "disposed", "event_too_large", "invalid_event", "validation_failed", "max_text", "max_nodes", "max_depth", "max_data",
+    "invalid_target", "invalid_path", "duplicate_id", "unsupported_op", "out_of_range", "invalid_move"]) {
+    const session = createSurfaceSession()
+    let value = 1
+    const win = createTableWindow({ session, surfaceId: "s", label: "Counts", columns: [{ key: "n", label: "N" }],
+      rowCount: 100, readRows: (s, e) => Array.from({ length: e - s }, () => [value]) })
+    const receive = session.receive
+    const error = { outcome: "rejected", surfaceId: "s", revision: 0, code, message: "Refused" }
+    session.receive = event => event.type === "surface.updated" ? error : receive(event)
+    value++
+    for (const change of [() => win.refresh(), () => win.setRowCount(5), () => win.show(45, 10)]) {
+      assert.equal(change(), false, code)
+      assert.equal(win.lastError, error)
+      assert.deepEqual([win.start, win.end, win.rowCount], [0, 32, 100])
+      assert.equal(session.surface("s").getNode("r0").props.cells.n, 1)
+    }
+  }
+})
+
+function smallWindow(session, rowCount = 100) {
+  return createTableWindow({ session, surfaceId: "s", label: "Paths", columns: [{ key: "n", label: "N" }],
+    rowCount, readRows: (s, e) => Array.from({ length: e - s }, () => ["/x"]) })
+}
+
+test("byte limits never replace refused patches with starts", () => {
+  for (const maxEventBytes of [4000, 3600, 3800, 4200, 4400, 4800, 5000, 5200, 5500, 5797, 5798, 6000, 10000, 20000]) {
+    const session = createSurfaceSession({ limits: { maxEventBytes }, validateSurface: ({ cause }) => cause !== "surface.updated" })
+    const win = smallWindow(session)
+    const receive = session.receive, sent = []
+    session.receive = event => { sent.push(event.type); return receive(event) }
+    assert.equal(win.show(50, 45), false, String(maxEventBytes))
+    assert.equal(win.show(50, 45), false)
+    assert.deepEqual(sent, [maxEventBytes < 5798 ? "surface.started" : "surface.updated"])
+    assert.equal(win.lastError.code, "validation_failed")
+    assert.deepEqual([win.start, win.end, session.surface("s").info().revision], [0, 32, 0])
+  }
+})
+
+test("outside revisions recover once and subsequent updates apply", () => {
+  for (const [updates, first] of [90, 33, 44, 59, 65, 74, 81, 83, 95, 98].entries()) {
+    const session = createSurfaceSession(), win = smallWindow(session)
+    for (let i = 0; i <= updates; i++) {
+      assert.equal(session.receive({ v: 2, type: "surface.updated", data: { surfaceId: "s", baseRevision: i,
+        nextRevision: i + 1, patch: [{ op: "set", nodeId: "t", props: { label: "Outside " + i } }] } }).outcome, "applied")
+    }
+    const receive = session.receive, sent = []
+    session.receive = event => { sent.push(event.type); return receive(event) }
+    assert.equal(win.show(first, 2), true, win.lastError?.code)
+    assert.deepEqual(session.surface("s").getChildIds("t"), ["r" + first, "r" + (first + 1)])
+    assert.equal(win.show(0, 5), true)
+    assert.deepEqual(sent, ["surface.updated", "surface.started", "surface.updated"])
+    assert.equal(win.lastError, undefined)
+  }
+})
+
+test("successful unchanged calls clear the previous refusal", () => {
+  for (const count of [100, 33, 41, 55, 71, 92, 101, 120, 400, 1000]) {
+    const win = smallWindow(createSurfaceSession({ validateSurface: ({ cause }) => cause !== "surface.updated" }), count)
+    for (const unchanged of [() => win.refresh(), () => win.refresh(0, 2), () => win.refresh(32, count),
+      () => win.setRowCount(count), () => win.show(0, 32)]) {
+      assert.equal(win.show(count - 10, 2), false)
+      assert.equal(win.lastError.code, "validation_failed")
+      assert.equal(unchanged(), true)
+      assert.equal(win.lastError, undefined)
+    }
+  }
+})
+
+test("outside snapshots cannot bypass row validation", () => {
+  for (const [i, first] of [90, 33, 44, 51, 63, 78, 80, 88, 93, 97].entries()) {
+    let allow = false, value = 1
+    const session = createSurfaceSession({ validateSurface: ({ cause }) => cause !== "surface.updated" || allow })
+    const win = createTableWindow({ session, surfaceId: "s", label: "Rows", columns: [{ key: "n", label: "N" }],
+      rowCount: 100, readRows: (s, e) => Array.from({ length: e - s }, () => [value]) })
+    const show = () => win.show(first, 2, i % 2 ? [1] : [])
+    assert.equal(show(), false)
+    const revision = i + 3
+    assert.equal(session.receive({ v: 2, type: "surface.started", data: { surfaceId: "s", revision, root: { children: [] } } }).outcome, "applied")
+    allow = true
+    assert.equal(show(), false)
+    assert.equal(win.lastError.code, "validation_failed")
+    allow = false
+    value++
+    assert.equal(show(), false)
+    assert.equal(win.lastError.code, "validation_failed")
+    assert.equal(session.surface("s").info().revision, revision)
+    assert.equal(session.surface("s").getNode("r" + first), undefined)
+    allow = true
+    value++
+    assert.equal(show(), true)
+    assert.equal(session.surface("s").getNode("r" + first).props.cells.n, value)
+  }
+})
+
+test("window budgets the serialized UTF-8 event", () => {
+  const maxEventBytes = 5000
+  for (const [token, count] of [["中", 1000], ["😀", 600], ["\n", 1200], ["\t", 1200], ['"', 1200],
+    ["\\", 1200], ["\u0001", 410], ["é", 1200], ["a", 2100], ["abc", 900], ["a", 1200], ["中", 400]]) {
+    const session = createSurfaceSession({ limits: { maxEventBytes } })
+    let value = token.repeat(count)
+    const win = createTableWindow({ session, surfaceId: "s", label: "Rows", columns: [{ key: "n", label: "N" }],
+      rowCount: 100, readRows: (s, e) => Array.from({ length: e - s }, () => [s < 90 ? "" : value]) })
+    const receive = session.receive, sizes = []
+    session.receive = event => { sizes.push(Buffer.byteLength(JSON.stringify(event))); return receive(event) }
+    assert.equal(win.show(90, 2), true, win.lastError?.code)
+    const shown = () => session.surface("s").getNode("r90").props.cells.n
+    // Two cells plus 317 bytes of snapshot structure, including the string quotes.
+    const fullBytes = 317 + 2 * (Buffer.byteLength(JSON.stringify(value)) - 2)
+    if (fullBytes <= maxEventBytes) assert.equal(shown(), value)
+    else assert.ok(shown().endsWith("…") && shown().isWellFormed())
+    value = "!" + value + value
+    assert.equal(win.refresh(), true)
+    assert.ok(shown().endsWith("…"))
+    assert.equal(win.refresh(), true)
+    assert.equal(sizes.length, 2)
+    assert.ok(sizes.every(size => size <= maxEventBytes))
+  }
+})
+
+test("validation refusals persist until the rows or request change", () => {
+  for (const count of [1, 2, 5, 10, 15, 31, 32, 37, 70, 100]) {
+    let allow = false, value = 1
+    const session = createSurfaceSession({ validateSurface: () => allow })
+    const win = createTableWindow({ session, surfaceId: "s", label: "Rows", columns: [{ key: "n", label: "N" }],
+      rowCount: count, readRows: (s, e) => Array.from({ length: e - s }, () => [value]) })
+    assert.equal(win.lastError.code, "validation_failed")
+    allow = true
+    assert.equal(win.show(0, 32), false)
+    value++
+    assert.equal(win.show(0, 32), true)
+    for (const change of [() => win.refresh(), () => win.setRowCount(count + 1)]) {
+      value++
+      allow = false
+      assert.equal(change(), false)
+      allow = true
+      assert.equal(change(), false)
+      assert.equal(win.lastError.code, "validation_failed")
+    }
+    assert.equal(win.setRowCount(count + 2), true)
+  }
+})
+
+for (const limit of ["maxEventBytes", "maxOps"]) {
+  test("window chooses one fitting event before send for " + limit, () => {
+    for (const [i, count] of [32, 30, 34, 29, 38, 43, 31, 42, 41, 39, 44, 46].entries()) {
+      const first = 64 + i * 71
+      for (const restricted of [true, false]) {
+        const limits = restricted ? { [limit]: limit === "maxOps" ? 32 : 4096 } : {}
+        const session = createSurfaceSession({ limits })
+        const win = createTableWindow({ session, surfaceId: "s", label: "Counts", columns: [{ key: "qty", label: "Qty" }],
+          rowCount: 1000, readRows: (s, e) => Array.from({ length: e - s }, (_, j) => [s + j]) })
+        const receive = session.receive, sent = []
+        session.receive = event => {
+          sent.push(event.type)
+          return receive(event)
+        }
+        assert.equal(win.show(first, count), true, win.lastError?.code)
+        assert.deepEqual(sent, [restricted ? "surface.started" : "surface.updated"])
+        const view = session.surface("s")
+        assert.deepEqual(view.getChildIds("t").map(id => view.getNode(id).props.cells.qty),
+          Array.from({ length: count }, (_, j) => first + j))
+      }
+    }
+  })
+}

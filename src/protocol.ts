@@ -1,5 +1,7 @@
 // Protocol 2 on the wire: turn untrusted input into one frozen event, or say why not.
 // Unknown content is skipped and reported. A malformed envelope is refused.
+import { jsonSize, textBytes } from "./json-size.ts"
+export { jsonSize, textBytes } from "./json-size.ts"
 import { isJsonValue, isNodeId, isTransition } from "./events.ts"
 import type { ActionOutcome, Json, JsonObject, ProtocolEvent, SurfaceCode, SurfaceMeta, SurfaceOp } from "./surface-types.ts"
 
@@ -120,21 +122,6 @@ function reuseList(old: readonly Json[], next: readonly Json[]): readonly Json[]
     if (kept !== next[i]) (copy ??= next.slice())[i] = kept
   }
   return same ? old : copy ?? next
-}
-
-/** UTF-8 length. `quoted` adds the quotes and escapes of a JSON string. */
-export function textBytes(text: string, quoted: boolean): number {
-  let bytes = quoted ? 2 : 0
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i)
-    if (c < 128) bytes += quoted && (c === 34 || c === 92) ? 2 : quoted && c < 32 ? 6 : 1
-    else if (c < 2048) bytes += 2
-    else if ((c & 0xfc00) === 0xd800 && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
-      bytes += 4
-      i++
-    } else bytes += 3
-  }
-  return bytes
 }
 
 /** Close to the size as JSON. It depends on the value only, so it can be added and subtracted. */
@@ -305,29 +292,6 @@ export function detach(raw: unknown, maxBytes: number, maxDepth: number): { valu
     }
     throw error
   }
-}
-/** The exact UTF-8 length of the JSON text. */
-export function jsonSize(value: Json): number {
-  if (typeof value === "string") {
-    let bytes = textBytes(value, true)
-    for (let i = 0; i < value.length; i++) {
-      const c = value.charCodeAt(i)
-      if (c < 32) bytes -= c >= 8 && c <= 13 && c !== 11 ? 4 : 0
-      // A lone half of a pair is written as an escape.
-      else if ((c & 0xf800) === 0xd800) {
-        if (c < 0xdc00 && (value.charCodeAt(i + 1) & 0xfc00) === 0xdc00) i++
-        else bytes += 3
-      }
-    }
-    return bytes
-  }
-  if (typeof value !== "object" || value === null) return String(value).length
-  let bytes = 2, count = 0
-  for (const key in value) {
-    bytes += jsonSize((value as JsonObject)[key]) + (Array.isArray(value) ? 0 : jsonSize(key) + 1)
-    count++
-  }
-  return bytes + Math.max(count - 1, 0)
 }
 const tooLarge = (maxBytes: number) => `The event is larger than ${maxBytes} bytes. Send less at the start and add the rest with insert operations.`
 

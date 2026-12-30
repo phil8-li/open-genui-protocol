@@ -70,7 +70,7 @@ The 240-node answer of H1 has 10,880 bytes as tags and Markdown (707 after gzip)
 
 ## v0.5.0 vs v0.4.0
 
-Measured on Apple M5 Pro (15 cores, macOS 27.3.0), Node.js v26.8.2, Chrome 160.0.8195.45 against baseline v0.4.0 (`81a194f`).
+Measured on M5 Pro (15 cores, macOS 27.3.0), Node.js v26.8.2, Chrome 160.0.8195.45 against baseline v0.4.0 (`81a194f`).
 
 **Cost of small updates: v0.5.0 is slower, by 0 to 7% at the median without `validateSurface` and by 2 to 8% with it.** The limit for a change is 10%. `81a194f` and v0.5.0 ran in turn in one process with the same input, and the order changed in each round. "Noise" is a second copy of `81a194f`. Each value is the median of the processes, and a percentage compares with `81a194f` in the same process. The load average was 5 to 7 on 15 cores, so the machine was not idle.
 

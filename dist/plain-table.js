@@ -1,6 +1,6 @@
 import { isNodeId } from "./events.js";
 import { deepFreeze, detach, Fault, isRecord } from "./protocol.js";
-import { cellsOf, decode, plainText, readRule, titled } from "./table-text.js";
+import { cellsOf, decode, plainText, readRule } from "./table-text.js";
 export const PLAIN_TABLE_LIMITS = Object.freeze({ maxSource: 262_144, maxRows: 1_000, maxColumns: 32, maxCell: 500 });
 const MAX_OPS = 256;
 const MAX_LEVELS = 64;
@@ -10,10 +10,10 @@ const MESSAGES = {
     no_table: "There is no table. Send one Markdown table, or an array of flat objects.",
     unsafe_content: "The text has markup, a script address, the start of a template (`${`), a hidden character or a forbidden name.",
     malformed_json: "The text begins like JSON and is not valid JSON.",
-    malformed_table: "The table needs two or more rows, a name for each column, and the same columns in each row.",
+    malformed_table: "Use at least two flat rows with the same named columns. Quote integers outside the safe range.",
     multiple_tables: "There is more than one table.",
     extra_text: "There is text beside the table, and a card would lose it.",
-    no_comparable_column: "No column has numbers of 0 or more in one unit in each filled cell.",
+    no_comparable_column: "No column has numbers of 0 or more in one unit in each cell.",
 };
 const FORBIDDEN = /^(?:__proto__|constructor|prototype)$/;
 const MARKUP = /<[a-z!\/?]|!\[|\$\{|(?:^|[^a-z\d])on[a-z]{3,}\s*=/i;
@@ -28,7 +28,7 @@ const revealOnce = (text) => text.includes("&") ? decode(text).replace(/&(?:#0*(
 const reveal = (text) => revealOnce(revealOnce(text));
 const looksUnsafe = (text) => MARKUP.test(text) || HIDDEN.test(text) || SCRIPT.test(text.replace(/[\u0000- ]+/g, ""));
 const isUnsafe = (text) => {
-    const open = reveal(text), plain = reveal(plainText(text));
+    const open = reveal(text), plain = reveal(plainText(text).replaceAll("**", "").replaceAll("`", ""));
     return looksUnsafe(text) || (open !== text && looksUnsafe(open)) || (plain !== open && looksUnsafe(plain));
 };
 const isUnsafeName = (text) => FORBIDDEN.test(text.trim()) || isUnsafe(text);
@@ -96,6 +96,26 @@ function readMarkdown(source, limits) {
         return "malformed_table";
     return others.length > (headingBefore ? 1 : 0) ? "extra_text" : grid;
 }
+function numberTexts(source) {
+    return JSON.parse(source.replace(/"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g, token => token[0] === '"' ? token : '"' + token + '"'));
+}
+function roundedOutside(token) {
+    const limit = String(Number.MAX_SAFE_INTEGER);
+    const digits = token.split(/[eE]/, 1)[0].replace(/[-.]/g, "").replace(/^0+/, "");
+    return digits.startsWith(limit) && /[1-9]/.test(digits.slice(limit.length));
+}
+function decimalKey(token) {
+    const [mantissa, exponent = "0"] = token.split(/[eE]/);
+    const [whole, fraction = ""] = mantissa.split(".");
+    const digits = (whole + fraction).replace(/^-?0*/, "");
+    let end = digits.length;
+    while (digits[end - 1] === "0")
+        end--;
+    return digits && digits.slice(0, end) + "e" + (Number(exponent) + digits.length - fraction.length);
+}
+function sameDecimal(token, text) {
+    return token === text || decimalKey(token) === decimalKey(text);
+}
 function readJson(input, limits) {
     let value;
     try {
@@ -114,12 +134,33 @@ function readJson(input, limits) {
     if (!Array.isArray(value))
         return "no_table";
     const list = value, headings = isRecord(list[0]) ? Object.keys(list[0]) : [], rows = [];
+    let originals;
     let flat = headings.length > 0;
-    for (const row of list) {
+    for (const [index, row] of list.entries()) {
         if (!isRecord(row) || Object.keys(row).length !== headings.length || !headings.every((key) => Object.hasOwn(row, key) && (typeof row[key] !== "object" || row[key] === null)))
             flat = false;
-        else
-            rows.push(headings.map((key) => row[key] === null ? "" : String(row[key])));
+        else {
+            const cells = [];
+            for (const key of headings) {
+                const cell = row[key];
+                let text = cell === null ? "" : String(cell);
+                if (typeof cell === "number") {
+                    const magnitude = Math.abs(cell);
+                    if (magnitude > Number.MAX_SAFE_INTEGER)
+                        return "malformed_table";
+                    if (typeof input === "string") {
+                        originals ??= numberTexts(input);
+                        const token = originals[index][key];
+                        if (magnitude === Number.MAX_SAFE_INTEGER && roundedOutside(token))
+                            return "malformed_table";
+                        if (!sameDecimal(token, text))
+                            text = token;
+                    }
+                }
+                cells.push(text);
+            }
+            rows.push(cells);
+        }
     }
     const grid = { label: "", headings, ends: headings.map(() => false), rows };
     if (list.length > limits.maxRows || isLarge(grid, limits))
@@ -237,8 +278,9 @@ function readQuantity(text) {
     const found = QUANTITY.exec(text);
     if (!found)
         return undefined;
-    const [, before, digits, after = ""] = found, value = Number(digits.replaceAll(",", ""));
-    if (value > Number.MAX_SAFE_INTEGER)
+    const [, before, digits, after = ""] = found;
+    const decimal = digits.replaceAll(",", ""), value = Number(decimal);
+    if (value > Number.MAX_SAFE_INTEGER || !sameDecimal(decimal, String(value)))
         return undefined;
     const money = !before ? "" : PREFIX.test(before) ? MONEY_FORMS.get(before) : undefined, unit = after && unitOf(after);
     if (money === undefined || unit === undefined)
@@ -248,16 +290,13 @@ function readQuantity(text) {
     return money === "¥" && (unit === "CNY" || unit === "JPY") ? { value, unit, digits } : undefined;
 }
 const set = (text) => new Set(text.split(" "));
-const NAMING = set("id ids uid uuid guid sku isbn ean upc code codes zip postal postcode phone telephone tel mobile fax year yr fy date day month quarter week weekday rank ranking position pos place seed version build serial port lat lon lng latitude longitude room gate platform line route flight train track chapter page level floor seat index");
-const NAMING_LAST = set("no num nr number account barcode contact ext extension hotline invoice ref reference release ticket employee member batch case pin landline call standing season episode");
-const NAMING_ALONE = set("n order step stop 年 月 日 周");
+const NAMING = set("id ids identifier identifiers uid uuid guid sku isbn ean upc code codes zip postal postcode telephone tel fax year yr fy date month quarter week weekday rank ranking position pos place seed version build serial port lat lon lng latitude longitude index room gate platform line route flight train track chapter page level floor seat mobile name no num nr number account barcode contact ext extension hotline invoice ref reference release ticket employee member batch case pin landline call standing season episode n order step stop 年 月 日 周 day phone");
 const NAMING_CHINESE = /编号|编码|代码|代号|序号|号码|电话|手机|热线|座机|邮编|条码|账号|工号|学号|年份|年度|日期|月份|星期|排名|排行|名次|位次|版本|型号|单号|房间|楼层|车次|线路|站台|航班/;
-const wordsOf = (heading) => titled(heading).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word, i, all) => word && word !== "per" && all[i - 1] !== "per");
+const wordsOf = (heading) => heading
+    .split(/[^\p{L}]+|(?<=\p{Ll})(?=\p{Lu})|(?<=\p{Lu})(?=\p{Lu}\p{Ll})/u)
+    .map(word => word.toLowerCase());
 function namesSomething(heading) {
-    if (NAMING_CHINESE.test(heading) || /[#№]$/.test(heading))
-        return true;
-    const words = wordsOf(heading);
-    return words.some((word) => NAMING.has(word)) || [heading, heading.replace(/\([^()]*\)$/, "")].some((text) => NAMING_LAST.has(wordsOf(text).at(-1) ?? "")) || (words.length === 1 && NAMING_ALONE.has(words[0]));
+    return NAMING_CHINESE.test(heading) || /[#№]$/.test(heading) || wordsOf(heading).some(word => NAMING.has(word));
 }
 function isCompactDate(digits) {
     const found = /^((?:1[89]|2[01])\d\d)(\d\d)(\d\d)$/.exec(digits);
@@ -266,30 +305,31 @@ function isCompactDate(digits) {
     const month = Number(found[2]), day = Number(found[3]);
     return month > 0 && month < 13 && day > 0 && day <= new Date(Date.UTC(Number(found[1]), month, 0)).getUTCDate();
 }
-function measure(cells, title, isFirst) {
-    const heading = narrow(title), bracket = /\(([^()]{1,20})\)$/.exec(heading)?.[1], common = bracket === undefined ? "" : unitOf(bracket.trim()) ?? "";
+function measure(cells, title) {
+    const heading = narrow(title), bracket = /\(([^()]{1,20})\)$|\[([^\[\]]{1,20})\]$/.exec(heading);
+    const common = bracket ? unitOf((bracket[1] ?? bracket[2]).trim()) ?? "" : "";
     const values = [], filled = [];
     for (const cell of cells) {
         const text = narrow(cell), quantity = text ? readQuantity(text) : undefined;
-        if (text && !quantity)
+        if (!quantity)
             return undefined;
-        if (quantity) {
-            if (!quantity.unit || (quantity.unit === "¥" && (common === "CNY" || common === "JPY")))
-                quantity.unit = common;
-            if (common && quantity.unit !== common && !(common === "¥" && (quantity.unit === "CNY" || quantity.unit === "JPY")))
-                return undefined;
-            if (MONEY_FORMS.has(quantity.unit) && /^[1-9]\d{0,2}\.\d{3}$/.test(quantity.digits))
-                return undefined;
-            if (filled.length && filled[0].unit !== quantity.unit)
-                return undefined;
-            filled.push(quantity);
-        }
-        values.push(quantity?.value);
+        if (!quantity.unit || (quantity.unit === "¥" && (common === "CNY" || common === "JPY")))
+            quantity.unit = common;
+        if (common && quantity.unit !== common && !(common === "¥" && (quantity.unit === "CNY" || quantity.unit === "JPY")))
+            return undefined;
+        if (MONEY_FORMS.has(quantity.unit) && /^[1-9]\d{0,2}\.\d{3}$/.test(quantity.digits))
+            return undefined;
+        if (filled.length && filled[0].unit !== quantity.unit)
+            return undefined;
+        filled.push(quantity);
+        values.push(quantity.value);
     }
     if (filled.length < 2)
         return undefined;
     const { unit } = filled[0];
-    if (!unit && (isFirst || namesSomething(heading)
+    if (!common && namesSomething(heading))
+        return undefined;
+    if (!unit && (!heading
         || filled.every(({ digits }) => /^(?:19\d\d|20\d\d|2100)$/.test(digits))
         || filled.every(({ digits }) => isCompactDate(digits))
         || filled.some(({ digits }) => /^\d{10}/.test(digits))
@@ -346,7 +386,7 @@ export function compilePlainTable(input, options = {}) {
     if (typeof grid === "string")
         return refuse(grid);
     const { headings, ends, rows: source } = grid;
-    const measures = headings.map((heading, i) => measure(source.map((cells) => cells[i]), heading, !i));
+    const measures = headings.map((heading, i) => measure(source.map((cells) => cells[i]), heading));
     if (!measures.some(Boolean))
         return refuse("no_comparable_column");
     const label = grid.label || "Table";

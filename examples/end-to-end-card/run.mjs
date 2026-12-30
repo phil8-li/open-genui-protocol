@@ -3,7 +3,7 @@
 import assert from "node:assert/strict"
 import { compilePlainTable, PLAIN_TABLE_LIMITS } from "../../dist/compile.js"
 import { createSurfaceSession } from "../../dist/surface.js"
-import { MALFORMED_JSON, READING_JSON, TRANSIT_MARKDOWN, makeOversizeMarkdown } from "./src/answers.mjs"
+import { plainAnswer, MALFORMED_JSON, READING_JSON, TRANSIT_MARKDOWN, makeOversizeMarkdown } from "./src/answers.mjs"
 import { createEventFeed } from "./src/feed.mjs"
 
 // 1. Plain Markdown -> compilePlainTable -> Protocol 2 stream with mid-stream disconnect & replay
@@ -51,12 +51,14 @@ const oversize = makeOversizeMarkdown(PLAIN_TABLE_LIMITS.maxSource)
 const oversizeResult = compilePlainTable(oversize)
 assert.equal(oversizeResult.ok, false)
 assert.equal(oversizeResult.reason, "too_large")
+assert.equal(plainAnswer(oversize), oversize)
 console.log(`3. Oversize payload (${oversize.length} chars) -> refused (${oversizeResult.reason}), plain-text fallback kept`)
 
 // 4. Malformed JSON -> graceful refusal & plain text fallback
 const badJsonResult = compilePlainTable(MALFORMED_JSON)
 assert.equal(badJsonResult.ok, false)
 assert.equal(badJsonResult.reason, "malformed_json")
+assert.equal(plainAnswer(MALFORMED_JSON), MALFORMED_JSON)
 console.log(`4. Malformed JSON -> refused (${badJsonResult.reason}), plain-text fallback kept`)
 
 // 5. Idempotent action ledger (double-click executes once) + late stale update / late stale failure ignored

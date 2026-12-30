@@ -1,3 +1,5 @@
+import { jsonSize } from "./json-size.js";
+import { recoveryStarts } from "./window-recovery.js";
 const MAX_COLUMNS = 50;
 const MAX_ROW_COUNT = 300_000;
 const MAX_WINDOW_ROWS = 120;
@@ -6,32 +8,10 @@ const DEFAULT_WIDTH = 140;
 const INITIAL_WINDOW_CAP = 32;
 const EMPTY_CELLS = Object.freeze({});
 function isId(value) {
-    if (typeof value !== "string" || !value.length || value.length > 128)
-        return false;
-    for (let i = 0; i < value.length; i++) {
-        const c = value.charCodeAt(i);
-        if ((c >= 48 && c <= 57) ||
-            (c >= 65 && c <= 90) ||
-            (c >= 97 && c <= 122) ||
-            c === 45 ||
-            c === 95 ||
-            (i !== 0 && c === 58)) {
-            continue;
-        }
-        return false;
-    }
-    return true;
+    return typeof value === "string" && /^[\w-][\w:-]{0,127}$/.test(value);
 }
 function isWhole(value, min, max) {
     return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
-}
-function putCell(target, key, value) {
-    if (key === "__proto__") {
-        Object.defineProperty(target, key, { value, enumerable: true, writable: true, configurable: true });
-    }
-    else {
-        target[key] = value;
-    }
 }
 function normalizeScalar(value, maxText) {
     if (typeof value === "string")
@@ -82,59 +62,28 @@ function validateColumns(raw) {
     }
     return Object.freeze(out);
 }
+export function windowCellKeys(columns) {
+    return columns.map(({ key }) => {
+        if (key === "$bind" || key === "$state") {
+            do {
+                key = "$" + key;
+            } while (columns.some(column => column.key === key));
+        }
+        return key;
+    });
+}
 function sameNumbers(a, b) {
-    if (a.length !== b.length)
-        return false;
-    for (let i = 0; i < a.length; i++) {
-        if (a[i] !== b[i])
-            return false;
-    }
-    return true;
+    return a.length === b.length && a.every((n, i) => n === b[i]);
 }
 function buildSortedIndices(start, end, pinned, rowCount) {
-    const validPins = [];
-    for (let i = 0; i < pinned.length; i++) {
-        const idx = pinned[i];
-        if (idx < 0 || idx >= rowCount)
-            continue;
-        if (idx >= start && idx < end)
-            continue;
-        if (!validPins.includes(idx))
-            validPins.push(idx);
+    const out = Array.from({ length: end - start }, (_, i) => start + i);
+    for (const pin of pinned) {
+        if (pin < rowCount && !out.includes(pin))
+            out.push(pin);
     }
-    validPins.sort((a, b) => a - b);
-    const out = [];
-    let p = 0;
-    while (p < validPins.length && validPins[p] < start) {
-        out.push(validPins[p++]);
-    }
-    for (let i = start; i < end; i++) {
-        out.push(i);
-    }
-    while (p < validPins.length) {
-        out.push(validPins[p++]);
-    }
+    if (pinned.length)
+        out.sort((a, b) => a - b);
     return out;
-}
-function groupRuns(indices) {
-    const runs = [];
-    if (indices.length === 0)
-        return runs;
-    let runStart = indices[0];
-    let prev = runStart;
-    for (let i = 1; i < indices.length; i++) {
-        const cur = indices[i];
-        if (cur === prev + 1) {
-            prev = cur;
-        }
-        else {
-            runs.push([runStart, prev + 1]);
-            runStart = cur;
-            prev = cur;
-        }
-    }
-    runs.push([runStart, prev + 1]);
-    return runs;
 }
 export function createTableWindow(options) {
     if (!options || typeof options !== "object")
@@ -155,10 +104,10 @@ export function createTableWindow(options) {
     if (typeof readRows !== "function")
         throw new RangeError("readRows must be a function.");
     const columns = validateColumns(options.columns);
-    const colKeys = columns.map((c) => c.key);
-    const { maxTextLength, maxEventBytes } = session.hello().limits;
-    const wireColumns = Object.freeze(columns.map((c) => Object.freeze({
-        key: c.key,
+    const colKeys = windowCellKeys(columns);
+    const { maxTextLength, maxEventBytes, maxOps } = session.hello().limits;
+    const wireColumns = Object.freeze(columns.map((c, i) => Object.freeze({
+        key: colKeys[i],
         label: c.label,
         ...(c.align !== undefined ? { align: c.align } : {}),
         width: c.width ?? DEFAULT_WIDTH,
@@ -169,23 +118,14 @@ export function createTableWindow(options) {
     function toRowState(raw) {
         if (raw === undefined)
             return { busy: true, cells: EMPTY_CELLS };
-        const cells = {};
+        const cells = Object.create(null);
         for (let i = 0; i < colKeys.length; i++) {
-            putCell(cells, colKeys[i], i < raw.length ? normalizeScalar(raw[i], maxTextLength) : null);
+            cells[colKeys[i]] = i < raw.length ? normalizeScalar(raw[i], maxTextLength) : null;
         }
         return { busy: false, cells };
     }
     function equalRowState(a, b) {
-        if (a.busy !== b.busy)
-            return false;
-        if (a.busy)
-            return true;
-        for (let i = 0; i < colKeys.length; i++) {
-            const k = colKeys[i];
-            if (a.cells[k] !== b.cells[k])
-                return false;
-        }
-        return true;
+        return a.busy === b.busy && (a.busy || colKeys.every(k => a.cells[k] === b.cells[k]));
     }
     function makeRowNode(index, state) {
         return state.busy
@@ -194,9 +134,13 @@ export function createTableWindow(options) {
     }
     function fetchStates(indices) {
         const out = new Map();
-        const runs = groupRuns(indices);
-        for (let r = 0; r < runs.length; r++) {
-            const [lo, hi] = runs[r];
+        for (let at = 0; at < indices.length;) {
+            const lo = indices[at++];
+            let hi = lo + 1;
+            while (indices[at] === hi) {
+                at++;
+                hi++;
+            }
             const rows = readRows(lo, hi);
             for (let i = lo; i < hi; i++) {
                 out.set(i, toRowState(rows[i - lo]));
@@ -204,39 +148,20 @@ export function createTableWindow(options) {
         }
         return out;
     }
-    function shorten({ busy, cells }, maxText) {
-        const out = {};
-        for (const key of Object.keys(cells)) {
-            const value = cells[key];
-            putCell(out, key, typeof value === "string" ? cut(value, maxText) : value);
+    function receiveSnapshot(event, rows) {
+        if (rows.length && jsonSize(event, maxEventBytes) > maxEventBytes) {
+            const limit = Math.floor(maxEventBytes / 12 / rows.length / columns.length);
+            for (const row of rows) {
+                const cells = { ...row.cells };
+                for (const key of Object.keys(cells)) {
+                    const value = cells[key];
+                    if (typeof value === "string")
+                        cells[key] = cut(value, limit);
+                }
+                row.cells = cells;
+            }
         }
-        return { busy, cells: out };
-    }
-    function buildStartedEvent(rev, count, indices, states, maxText = maxTextLength) {
-        const children = new Array(indices.length);
-        for (let i = 0; i < indices.length; i++) {
-            const idx = indices[i];
-            const state = states.get(idx) ?? { busy: true, cells: EMPTY_CELLS };
-            children[i] = makeRowNode(idx, maxText < maxTextLength ? shorten(state, maxText) : state);
-        }
-        const tableNode = {
-            id: tableId,
-            type: "table",
-            label,
-            columns: wireColumns,
-            rowCount: count,
-            children,
-        };
-        return {
-            v: 2,
-            type: "surface.started",
-            data: {
-                surfaceId,
-                ...(epoch !== undefined ? { epoch } : {}),
-                revision: rev,
-                root: { children: [tableNode] },
-            },
-        };
+        return session.receive(event);
     }
     let rowCount = options.rowCount;
     let start = 0;
@@ -248,11 +173,15 @@ export function createTableWindow(options) {
     let lastError;
     let missing = true;
     function sendSnapshot(rev, count, indices, states) {
-        let res = session.receive(buildStartedEvent(rev, count, indices, states));
-        if (res.outcome === "rejected" && res.code === "event_too_large" && indices.length) {
-            const share = Math.floor(maxEventBytes / 2 / (indices.length * columns.length) / 6);
-            res = session.receive(buildStartedEvent(rev, count, indices, states, Math.min(maxTextLength, share)));
-        }
+        const children = indices.map(i => makeRowNode(i, states.get(i)));
+        const table = { id: tableId, type: "table", label, columns: wireColumns, rowCount: count, children };
+        const event = {
+            v: 2, type: "surface.started",
+            data: { surfaceId, ...(epoch !== undefined ? { epoch } : {}), revision: rev, root: { children: [table] } },
+        };
+        if (!missing)
+            recoveryStarts.add(event);
+        const res = receiveSnapshot(event, children);
         lastError = res.outcome === "applied" ? undefined : res;
         if (lastError)
             return false;
@@ -260,21 +189,33 @@ export function createTableWindow(options) {
         missing = false;
         return true;
     }
+    let refused;
     const maxSafeWindow = Math.max(1, Math.min(MAX_WINDOW_ROWS, Math.floor((2000 - columns.length) / columns.length) - 2));
     const initCount = Math.min(rowCount, Math.min(INITIAL_WINDOW_CAP, maxSafeWindow));
-    const initIndices = [];
-    for (let i = 0; i < initCount; i++)
-        initIndices.push(i);
+    const initIndices = buildSortedIndices(0, initCount, [], rowCount);
     const initStates = fetchStates(initIndices);
     const existing = session.surface(surfaceId);
     const initRev = existing ? existing.info().revision + 1 : 0;
-    if (sendSnapshot(initRev, rowCount, initIndices, initStates)) {
+    if (sendWithRecovery([], rowCount, initIndices, initStates)) {
         start = 0;
         end = initCount;
         activeIndices = initIndices;
         rowCache = initStates;
     }
     function sendWithRecovery(ops, nextRowCount, nextIndices, nextCache) {
+        const previous = refused?.rows;
+        if (previous && refused?.count === nextRowCount && previous.size === nextCache.size &&
+            nextIndices.every(i => previous.has(i) && equalRowState(previous.get(i), nextCache.get(i)))) {
+            lastError = refused.error;
+            return false;
+        }
+        const applied = send(ops, nextRowCount, nextIndices, nextCache);
+        refused = lastError?.code === "validation_failed" ? { rows: nextCache, count: nextRowCount, error: lastError } : undefined;
+        return applied;
+    }
+    function send(ops, nextRowCount, nextIndices, nextCache) {
+        if (missing)
+            return sendSnapshot(initRev, nextRowCount, nextIndices, nextCache);
         const nextRev = revision + 1;
         const updateEvent = {
             v: 2,
@@ -287,14 +228,28 @@ export function createTableWindow(options) {
                 patch: ops,
             },
         };
+        if (ops.length > maxOps || jsonSize(updateEvent, maxEventBytes) > maxEventBytes) {
+            const liveRev = session.surface(surfaceId)?.info().revision ?? revision;
+            return sendSnapshot(Math.max(revision, liveRev) + 1, nextRowCount, nextIndices, nextCache);
+        }
         const res = session.receive(updateEvent);
         if (res.outcome === "applied") {
             revision = nextRev;
             lastError = undefined;
             return true;
         }
+        if (res.outcome !== "stale" || res.code !== "stale_revision") {
+            lastError = res;
+            return false;
+        }
         const liveRev = session.surface(surfaceId)?.info().revision ?? revision;
         return sendSnapshot(Math.max(nextRev, liveRev) + 1, nextRowCount, nextIndices, nextCache);
+    }
+    function unchanged() {
+        if (missing)
+            return false;
+        lastError = undefined;
+        return true;
     }
     return {
         get session() { return session; },
@@ -329,8 +284,7 @@ export function createTableWindow(options) {
             if (!missing && sameNumbers(activeIndices, nextIndices)) {
                 start = nextStart;
                 end = nextEnd;
-                lastError = undefined;
-                return true;
+                return unchanged();
             }
             const prevSet = new Set(activeIndices);
             const nextSet = new Set(nextIndices);
@@ -388,17 +342,15 @@ export function createTableWindow(options) {
                     targets.push(idx);
             }
             if (targets.length === 0)
-                return !missing;
+                return unchanged();
             const fetched = fetchStates(targets);
             const ops = [];
-            const changed = new Map();
-            for (let i = 0; i < targets.length; i++) {
-                const idx = targets[i];
+            const nextCache = new Map(rowCache);
+            for (const [idx, next] of fetched) {
                 const prev = rowCache.get(idx);
-                const next = fetched.get(idx);
                 if (prev && equalRowState(prev, next))
                     continue;
-                changed.set(idx, next);
+                nextCache.set(idx, next);
                 if (next.busy) {
                     ops.push({ op: "set", nodeId: rowNodeId(idx), props: { cells: EMPTY_CELLS, busy: true } });
                 }
@@ -409,11 +361,8 @@ export function createTableWindow(options) {
                     ops.push({ op: "set", nodeId: rowNodeId(idx), props: { cells: next.cells } });
                 }
             }
-            if (ops.length === 0)
-                return true;
-            const nextCache = new Map(rowCache);
-            for (const [idx, st] of changed)
-                nextCache.set(idx, st);
+            if (!ops.length)
+                return unchanged();
             if (!sendWithRecovery(ops, rowCount, activeIndices, nextCache))
                 return false;
             rowCache = nextCache;
@@ -426,7 +375,7 @@ export function createTableWindow(options) {
             if (disposed)
                 return false;
             if (nextRowCount === rowCount)
-                return !missing;
+                return unchanged();
             const ops = [{ op: "set", nodeId: tableId, props: { rowCount: nextRowCount } }];
             const nextIndices = [];
             const nextCache = new Map();

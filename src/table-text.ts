@@ -33,5 +33,27 @@ export function readRule(line: string): ("start" | "end")[] | undefined {
   }
   return aligns.length ? aligns : undefined
 }
+// Never create a number across a removed delimiter, including a decimal or grouping mark.
+const joinsDigits = (left: string, right: string): boolean =>
+  /[0-9０-９]$/.test(left) && /^[.,，．]?[0-9０-９]/.test(right) || /[0-9０-９][.,，．]$/.test(left) && /^[0-9０-９]/.test(right)
+
+function unmark(text: string, pattern: RegExp, between?: string): string {
+  let from = 0, tail = ""
+  return text.replace(pattern, (match: string, label: string, at: number) => {
+    // Adjacent links and empty labels need the last rendered characters.
+    const left = (tail + text.slice(Math.max(from, at - 2), at)).slice(-2)
+    from = at + match.length
+    const right = text.slice(from, from + 2)
+    const before = joinsDigits(left, label + right), after = joinsDigits(left + label, right)
+    // A link never shows its address, so a space keeps the numbers apart. Other marks stay as they are.
+    const shown = !before && !after ? label : between === undefined ? match
+      : label ? (before ? between : "") + label + (after ? between : "") : between
+    tail = (left + shown).slice(-2)
+    return shown
+  })
+}
+
 /** A cell shows text, so the marks around words go, and of a link its label stays. */
-export const plainText = (text: string): string => decode(text.replace(/\[([^[\]]*)\]\([^()\s]*\)/g, "$1").replaceAll("**", "").replaceAll("`", ""))
+export const plainText = (text: string): string =>
+  // A link contributes its label. Each formatting delimiter contributes an empty string.
+  decode(unmark(unmark(text, /\[([^\[\]]*)\]\([^()\s]*\)/g, " "), /()(?:\*\*|`)/g))

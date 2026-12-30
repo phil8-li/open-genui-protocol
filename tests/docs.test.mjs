@@ -228,3 +228,22 @@ test("one place has the install pin, and the changelog has the present version",
   assert.match(pins[0], /^README\.md [0-9a-f]{40}$/)
   assert.ok(read("CHANGELOG.md").includes(`\n## ${JSON.parse(read("package.json")).version}\n`))
 })
+
+const absoluteBrowserPath = /CHROME_BIN\s*(?:=|\?\?|\|\|)\s*["'\x60]?(?:\/|[a-z]:[\\/])/i
+
+test("browser path checks cover assignments and defaults", () => {
+  for (const op of ["=", " ?? ", " || "]) for (const quote of ["", "'", '"', "`"]) {
+    assert.match("CHROME_BIN" + op + quote + "/" + "browser" + quote, absoluteBrowserPath)
+    assert.doesNotMatch("CHROME_BIN" + op + quote + "browser" + quote, absoluteBrowserPath)
+  }
+})
+
+test("public table examples use synthetic titles and portable instructions", () => {
+  for (const name of ["tests/comparable-table-browser.mjs", "tests/virtual-table-browser.mjs", "examples/end-to-end-card/tests/browser.mjs"]) {
+    assert.doesNotMatch(read(name), absoluteBrowserPath, name)
+    assert.doesNotMatch(read(name), /CHROME_BIN=["']?\/|\b[A-Z][a-z]+ [FM]\d+\b/, name)
+  }
+  const answers = read("examples/end-to-end-card/src/answers.mjs")
+  assert.deepEqual([...answers.matchAll(/Title: "([^"]+)"/g)].map(m => m[1]), ["Trail Notes 01", "Trail Notes 02", "Trail Notes 03", "Trail Notes 04"])
+  assert.match(read("docs/PERFORMANCE.md"), /Measured on M5 Pro \(15 cores/)
+})

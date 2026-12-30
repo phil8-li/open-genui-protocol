@@ -1,3 +1,4 @@
+export { jsonSize, textBytes } from "./json-size.ts";
 import type { ActionOutcome, Json, JsonObject, ProtocolEvent, SurfaceCode } from "./surface-types.ts";
 export type ReadResult = Readonly<{
     ok: true;
@@ -61,8 +62,6 @@ export declare function deepFreeze<T>(value: T): T;
 export declare function freezeProps(props: JsonObject): JsonObject;
 /** `next`, but every branch that equals the old one is the old object. Returns `old` when nothing changed. Copies only when it must. */
 export declare function reuse<T extends Json>(old: Json | undefined, next: T): T;
-/** UTF-8 length. `quoted` adds the quotes and escapes of a JSON string. */
-export declare function textBytes(text: string, quoted: boolean): number;
 /** Close to the size as JSON. It depends on the value only, so it can be added and subtracted. */
 export declare function jsonBytes(value: Json | undefined): number;
 /** The same for a value that nobody copied: one branch can stand in it many times. Infinity when it is larger than `most` or deeper than `room`,
@@ -86,8 +85,6 @@ export declare function detach(raw: unknown, maxBytes: number, maxDepth: number)
     value: unknown;
     longest: number;
 };
-/** The exact UTF-8 length of the JSON text. */
-export declare function jsonSize(value: Json): number;
 /** The start of a text. A character of two units stays whole or goes. */
 export declare const cut: (text: string, max?: number) => string;
 /** Each one corrects those before it. The service knows more than a broken connection, so its refusal corrects a failure. What it did

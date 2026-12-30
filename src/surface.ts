@@ -1,5 +1,6 @@
 // The headless session: events in any order become surfaces, user values and an action ledger. No DOM, no network, no storage.
 import { actionId, corrects, intentOf, isSecretId, isSettled, Ledger, placeOf, placeOfRecord, randomBits, readOutcome, resolveArguments, sameArguments, type Intent, type LedgerEntry } from "./actions.ts"
+import { recoveryStarts } from "./window-recovery.ts"
 import { coreCatalog } from "./catalog.ts"
 import { accepts, fit, heldValue, holds, inputArgument, isNumber, isNumeric, isOffered, ownedValue, PICKED, problemOf, readCatalog, readVerbs, resolve, runVerb, show, stateKeyOf, type Component, type Shown } from "./components.ts"
 import { isNodeId, isTransition } from "./events.ts"
@@ -957,6 +958,10 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
       undo = []
       s.info = undefined
       work(watched)
+      if (by === "surface.started" && recoveryStarts.has(incoming as object)) {
+        cause = "surface.updated"
+        check(s)
+      }
       cause = by
       check(s)
       if (!trial) {
@@ -1400,8 +1405,8 @@ export function createSurfaceSession(options: SurfaceSessionOptions = {}): React
     subscribe(listener) {
       // Wrapped, so the same function can listen twice and each stop ends one of them.
       const entry = (change: SurfaceChange) => listener(change)
-      if (!disposed) listeners = [...listeners, entry]
-      return () => { listeners = listeners.filter((other) => other !== entry) }
+      if (!disposed && !undo) listeners = [...listeners, entry]
+      return () => { if (!undo) listeners = listeners.filter((other) => other !== entry) }
     },
     actions: (surfaceId) => Object.freeze(Array.from(ledger.all(), ({ record }) => record).filter((record) => surfaceId === undefined || record.surfaceId === surfaceId)),
     settleAction(id, outcome) {

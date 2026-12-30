@@ -66,7 +66,7 @@ Each one has a test. A change that breaks one is a defect, also when all other t
 ## Two trees, two contracts
 
 `./tree` returns a plain frozen array of children in each snapshot, and it runs `validateNode` of the host inside a batch. So it needs an overlay that keeps the old tree readable, and each commit copies the child list of a changed container.
-`./surface` runs at most one synchronous read-only host check (`validateSurface`) after cleanup and before commit, guards against re-entrancy with a session flag, and returns ids. So its store still changes in place with an undo journal, and the cost follows the change and not the width of the list. One store for both was rejected for these reasons.
+`./surface` runs the synchronous read-only host check (`validateSurface`) after cleanup and before commit (a table recovery snapshot must pass both update and start checks), guards against re-entrancy with a session flag, and returns ids. So its store still changes in place with an undo journal, and the cost follows the change and not the width of the list. One store for both was rejected for these reasons.
 
 In a `./tree` batch, each touched parent gets one child list that the batch may change, and positions are corrected once at the end. Before 0.2.0 each operation corrected all later siblings.
 

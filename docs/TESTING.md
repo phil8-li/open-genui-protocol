@@ -24,10 +24,10 @@ The time is one run on a busy development machine (Apple M5 Pro), with the build
 
 Run `node examples/palette-scopes.mjs` for a side-by-side demonstration of same-scope multi-step retention, cross-scope isolation via `setScope`, `inputRetention: "visible"` vs `"scope"`, and password redaction across checkpoints, snapshots, recordings, and traces.
 
-The browser scripts look for `/usr/bin/google-chrome`. Give another path like this:
+Set `CHROME_BIN` to the Chrome or Chromium executable for the full suite. The two table scripts can also use Playwright’s browser.
 
 ```sh
-CHROME_BIN="/path/to/chrome" npm run test:integration
+npm run test:integration
 ```
 
 For fault injection alone, run the tests with bad events, failures at every position of a batch, and callbacks that throw:
