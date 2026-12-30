@@ -335,8 +335,12 @@ test("random broken and hostile text: no exception, and what converts is accepte
 test("the time grows with the length and not with its square", () => {
   const time = (text) => { const from = process.cpuUsage().user; for (let i = 0; i < 3; i++) compilePlainTable(text, { maxSource: 1e7, maxCell: 1e7 }); return (process.cpuUsage().user - from) / 3000 }
   for (const piece of ["[", "[a](", "on", "onabc ", "&#0", "#", " #", "|", "| - ", "java", "j ", "1,111", "`", "\\", "&amp;", "constructor", "constructor ", ":-", "\t", "_", "per "]) {
-    const long = piece.repeat(Math.ceil(200_000 / piece.length))
-    for (const text of [md(["Route", "Fare"], [long, "$5"], ["b", "$6"]), md(["Route", long], ["a", "5"], ["b", "6"]), `# ${long}\n${good}`, long]) assert.ok(time(text) < 250, `${piece} ${time(text)} ms`)
+    const texts = (length) => { const long = piece.repeat(Math.ceil(length / piece.length)); return [md(["Route", "Fare"], [long, "$5"], ["b", "$6"]), md(["Route", long], ["a", "5"], ["b", "6"]), `# ${long}\n${good}`, long] }
+    for (const [i, text] of texts(200_000).entries()) {
+      const spent = time(text)
+      // A slow computer may need longer. Then a quarter of the length has to take clearly less than a square would allow.
+      if (spent >= 250) { const quarter = time(texts(50_000)[i]); assert.ok(spent < quarter * 8, `${piece} ${quarter} ms, then ${spent} ms`) }
+    }
   }
 })
 
