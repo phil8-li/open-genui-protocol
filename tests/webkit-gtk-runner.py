@@ -1,19 +1,29 @@
 #!/usr/bin/env python3
 """
 Native WebKitGTK 4.1 runner for cross-browser verification on Linux hosts where
-cached Playwright WebKit binaries link an older ICU library.
+Playwright WebKit binaries cannot launch.
 
-Reads a JSON job specification from stdin:
+Provides real trusted browser IME composition via a WebKit2.InputMethodContext
+subclass (preedit-started / preedit-changed / committed / preedit-finished).
+
+Reads a JSON specification from stdin:
   {
     "width": 1280,
     "height": 900,
+    "timeoutSec": 90,
     "jobs": [
       {
         "name": "replay",
         "url": "http://127.0.0.1:.../replay.html",
-        "waitScript": "...",          # optional async JS body returning truthy when ready
-        "screenshotPath": "...",      # optional full-document PNG output path
-        "script": "..."               # async JS function body returning JSON-serializable value
+        "waitScript": "...",
+        "steps": [
+          { "op": "screenshot", "path": "..." },
+          { "op": "eval", "script": "...", "saveAs": "result" },
+          { "op": "imeStart" },
+          { "op": "imePreedit", "text": "にほんご" },
+          { "op": "imeCommit", "text": "日本語" },
+          { "op": "wait", "ms": 2300 }
+        ]
       }
     ]
   }
@@ -51,6 +61,34 @@ HOOK_SCRIPT = """
 """
 
 
+class ScriptedIMContext(WebKit2.InputMethodContext):
+    """Drives real trusted WebKit IME events through WebKit2.InputMethodContext."""
+
+    def __init__(self):
+        super().__init__()
+        self._preedit = ""
+        self._cursor = 0
+
+    def do_get_preedit(self):
+        return (self._preedit, [], self._cursor)
+
+    def start_preedit(self):
+        self._preedit = ""
+        self._cursor = 0
+        self.emit("preedit-started")
+
+    def set_preedit(self, text, cursor=None):
+        self._preedit = text
+        self._cursor = len(text) if cursor is None else int(cursor)
+        self.emit("preedit-changed")
+
+    def commit(self, text):
+        self._preedit = ""
+        self._cursor = 0
+        self.emit("committed", text)
+        self.emit("preedit-finished")
+
+
 def main():
     spec = json.loads(sys.stdin.read())
     width = int(spec.get("width", 1280))
@@ -75,10 +113,12 @@ def main():
         )
     )
 
+    im_ctx = ScriptedIMContext()
     win = Gtk.OffscreenWindow()
     win.set_default_size(width, height)
     wv = WebKit2.WebView.new_with_user_content_manager(ucm)
     wv.set_size_request(width, height)
+    wv.set_input_method_context(im_ctx)
     settings = wv.get_settings()
     settings.set_enable_write_console_messages_to_stdout(False)
     settings.set_javascript_can_access_clipboard(True)
@@ -110,7 +150,7 @@ def main():
         sys.stdout.flush()
         Gtk.main_quit()
 
-    def on_resource_started(_view, _resource, request):
+    def on_resource_started(_view, resource, _request):
         def on_response(res, _pspec):
             resp = res.get_response()
             if resp is not None:
@@ -118,7 +158,7 @@ def main():
                 if code >= 400:
                     state["httpErrors"].append(f"HTTP {code} {resp.get_uri()}")
 
-        _resource.connect("notify::response", on_response)
+        resource.connect("notify::response", on_response)
 
     def on_load_failed(_view, _event, uri, error):
         state["loadError"] = f"Load failed for {uri}: {error}"
@@ -157,60 +197,84 @@ def main():
         state["loadError"] = None
         wv.load_uri(job["url"])
 
+    def complete_job(job, ok, value, error=None):
+        def after_errors(err_res):
+            err_val = err_res.get("value") if err_res.get("ok") else {}
+            if state["userAgent"] is None and isinstance(err_val, dict):
+                state["userAgent"] = err_val.get("ua")
+            state["results"].append({
+                "name": job["name"],
+                "ok": ok,
+                "value": value,
+                "error": error,
+                "pageErrors": err_val.get("pageErrors", []) if isinstance(err_val, dict) else [],
+                "consoleErrors": err_val.get("consoleErrors", []) if isinstance(err_val, dict) else [],
+                "httpErrors": list(state["httpErrors"]),
+                "loadError": state["loadError"],
+            })
+            start_next()
+
+        eval_async(
+            "return { ua: navigator.userAgent, pageErrors: window.__wkErrors || [], consoleErrors: window.__wkConsoleErrors || [] };",
+            after_errors,
+        )
+
     def run_current_job():
         job = jobs[state["index"]]
+        steps = list(job.get("steps", []))
+        if not steps:
+            if job.get("screenshotPath"):
+                steps.append({"op": "screenshot", "path": job["screenshotPath"]})
+            if job.get("script"):
+                steps.append({"op": "eval", "script": job["script"]})
 
-        def after_ready(ready_res):
-            if not ready_res.get("ok"):
-                state["results"].append({
-                    "name": job["name"],
-                    "ok": False,
-                    "error": ready_res.get("error"),
-                    "httpErrors": list(state["httpErrors"]),
-                })
-                start_next()
+        saved = {}
+        last_val = [None]
+
+        def run_step(idx):
+            if idx >= len(steps):
+                complete_job(job, True, saved if saved else last_val[0])
                 return
+            step = steps[idx]
+            op = step.get("op")
 
-            def capture_and_run():
-                def after_script(script_res):
-                    def after_errors(err_res):
-                        err_val = err_res.get("value") if err_res.get("ok") else {}
-                        if state["userAgent"] is None and isinstance(err_val, dict):
-                            state["userAgent"] = err_val.get("ua")
-                        state["results"].append({
-                            "name": job["name"],
-                            "ok": bool(script_res.get("ok")),
-                            "value": script_res.get("value"),
-                            "error": script_res.get("error"),
-                            "pageErrors": err_val.get("pageErrors", []) if isinstance(err_val, dict) else [],
-                            "consoleErrors": err_val.get("consoleErrors", []) if isinstance(err_val, dict) else [],
-                            "httpErrors": list(state["httpErrors"]),
-                            "loadError": state["loadError"],
-                        })
-                        start_next()
+            if op == "eval":
+                def after_eval(res):
+                    if not res.get("ok"):
+                        complete_job(job, False, saved if saved else None, res.get("error"))
+                        return
+                    last_val[0] = res.get("value")
+                    if step.get("saveAs"):
+                        saved[step["saveAs"]] = res.get("value")
+                    run_step(idx + 1)
 
-                    eval_async(
-                        "return { ua: navigator.userAgent, pageErrors: window.__wkErrors || [], consoleErrors: window.__wkConsoleErrors || [] };",
-                        after_errors,
-                    )
-
-                if job.get("script"):
-                    eval_async(job["script"], after_script)
-                else:
-                    after_script({"ok": True, "value": None})
-
-            screenshot_path = job.get("screenshotPath")
-            if screenshot_path:
-                os.makedirs(os.path.dirname(screenshot_path), exist_ok=True)
+                eval_async(step["script"], after_eval)
+            elif op == "imeStart":
+                im_ctx.start_preedit()
+                GLib.timeout_add(30, lambda: (run_step(idx + 1), False)[1])
+            elif op == "imePreedit":
+                im_ctx.set_preedit(step.get("text", ""), step.get("cursor"))
+                GLib.timeout_add(30, lambda: (run_step(idx + 1), False)[1])
+            elif op == "imeCommit":
+                im_ctx.commit(step.get("text", ""))
+                GLib.timeout_add(50, lambda: (run_step(idx + 1), False)[1])
+            elif op == "wait":
+                GLib.timeout_add(int(step.get("ms", 50)), lambda: (run_step(idx + 1), False)[1])
+            elif op == "screenshot":
+                path = step.get("path")
+                if not path:
+                    run_step(idx + 1)
+                    return
+                os.makedirs(os.path.dirname(path), exist_ok=True)
 
                 def after_paint():
                     def on_snap(view, res):
                         try:
                             surf = view.get_snapshot_finish(res)
-                            surf.write_to_png(screenshot_path)
+                            surf.write_to_png(path)
                         except Exception as exc:
                             state["httpErrors"].append(f"Snapshot error: {exc}")
-                        capture_and_run()
+                        run_step(idx + 1)
 
                     wv.get_snapshot(
                         WebKit2.SnapshotRegion.FULL_DOCUMENT,
@@ -222,7 +286,13 @@ def main():
 
                 GLib.timeout_add(150, after_paint)
             else:
-                capture_and_run()
+                complete_job(job, False, None, f"Unknown step op: {op}")
+
+        def after_ready(ready_res):
+            if not ready_res.get("ok"):
+                complete_job(job, False, None, ready_res.get("error"))
+                return
+            run_step(0)
 
         if job.get("waitScript"):
             eval_async(job["waitScript"], after_ready)

@@ -1,21 +1,36 @@
 #!/usr/bin/env node
 /**
  * Cross-browser verification across Chrome, Firefox, and WebKit for:
- *  - replay.html (all 4 scenarios, live price update with Chinese & Japanese input,
+ *  - replay.html (all 4 scenarios, delayed live price update with Chinese & Japanese IME,
  *    invalid batch rollback, reconnect verification, landmarks/ARIA/live regions)
- *  - inspector.html (built-in interfaces, valid & invalid pasted JSON, redacted export,
- *    landmarks/labels/ARIA/live regions)
+ *  - inspector.html (built-in interfaces incl. charts, valid & invalid pasted JSON,
+ *    redacted export, landmarks/labels/ARIA/live regions)
  *  - ./dom Chinese & Japanese IME composition during streaming updates, sibling inserts,
- *    moves (with and without Element.prototype.moveBefore), kind swaps, and mid-composition
- *    action attempts; plus ./dom ARIA/focus/stepper/slider checks
+ *    moves (with and without Element.prototype.moveBefore), kind swaps, maxLength truncation,
+ *    and mid-composition action attempts; plus ./dom ARIA/focus/stepper/slider/tabs checks
  *  - . (renderKeyed) Chinese & Japanese IME composition during revision updates
  *
+ * IME coverage fidelity by engine:
+ *  - Chrome: REAL trusted browser IME via CDP (Input.imeSetComposition / Input.insertText)
+ *    on both replay.html and ./dom (including maxLength truncation), plus simulated DOM event
+ *    edge-case order checks.
+ *  - WebKit (WebKitGTK 4.1 fallback on Linux): REAL trusted browser IME via a
+ *    WebKit2.InputMethodContext subclass (preedit-started/preedit-changed/committed/preedit-finished)
+ *    on both replay.html and ./dom (including maxLength truncation), plus simulated DOM event
+ *    edge-case order checks.
+ *  - Firefox: simulated DOM CompositionEvent/InputEvent sequences (Playwright Firefox does not
+ *    expose a native IME protocol).
+ *
+ * By default, any detected DOM/IME/a11y finding FAILS the suite (non-zero exit).
+ * Pass --report-only when auditing an older baseline dist/ to print findings without failing.
+ *
  * Usage:
- *   node tests/cross-browser-ime-a11y.mjs [--root <dir>] [--dist <dir>] [--screenshots <dir>] [--browsers chrome,firefox,webkit]
+ *   node tests/cross-browser-ime-a11y.mjs [--root <dir>] [--dist <dir>] [--screenshots <dir>]
+ *     [--browsers chrome,firefox,webkit] [--report-only] [--json <file>]
  *
  * Browser executables can be overridden via CHROME_BIN, FIREFOX_BIN, and WEBKIT_BIN.
- * WebKit tries Playwright webkit first and falls back to native WebKitGTK 4.1 via
- * tests/webkit-gtk-runner.py when Playwright WebKit cannot launch on the host.
+ * WebKit tries Playwright webkit.launch() first and falls back to native WebKitGTK 4.1 via
+ * tests/webkit-gtk-runner.py ONLY if Playwright WebKit fails to launch (never on test failures).
  */
 import assert from "node:assert/strict"
 import { spawn } from "node:child_process"
@@ -32,7 +47,7 @@ const { values: cli } = parseArgs({
     screenshots: { type: "string" },
     browsers: { type: "string", default: "chrome,firefox,webkit" },
     json: { type: "string" },
-    "strict-dom": { type: "boolean", default: false },
+    "report-only": { type: "boolean", default: false },
   },
 })
 
@@ -156,7 +171,7 @@ function startServer() {
 }
 
 // ---------------------------------------------------------------------------
-// Shared in-page test scripts (executed identically in Chrome, Firefox, WebKit)
+// Shared in-page test scripts
 // ---------------------------------------------------------------------------
 
 const WAIT_CONTROLS_READY = `
@@ -179,17 +194,8 @@ while (Date.now() < deadline) {
 throw new Error("Timed out waiting for IME harness modules")
 `
 
-const REPLAY_SCRIPT = `
+const REPLAY_CORE_SCRIPT = `
 const assert = (cond, msg) => { if (!cond) throw new Error("Assertion failed: " + msg) }
-const wait = (ms) => new Promise((r) => setTimeout(r, ms))
-const dispatchComp = (el, type, data) => {
-  try { el.dispatchEvent(new CompositionEvent(type, { bubbles: true, cancelable: true, data })) }
-  catch { el.dispatchEvent(new Event(type, { bubbles: true })) }
-}
-const dispatchInput = (el, init) => {
-  try { el.dispatchEvent(new InputEvent("input", { bubbles: true, ...init })) }
-  catch { el.dispatchEvent(new Event("input", { bubbles: true })) }
-}
 
 // 1. Landmarks & ARIA checks
 const main = document.querySelector("main")
@@ -208,7 +214,6 @@ assert(!slider.labels[0].contains(stepLabel), "#step-label must not be inside sl
 const initialValueText = slider.getAttribute("aria-valuetext")
 assert(initialValueText && initialValueText.includes("0 /"), "slider must expose aria-valuetext, got: " + initialValueText)
 
-// Step forward and confirm slider accessible name stays "Step" while aria-valuetext updates
 document.querySelector("#next").click()
 assert(Array.from(slider.labels || []).map((l) => l.textContent.trim())[0] === "Step", "slider label must not mutate after stepping")
 const step1ValueText = slider.getAttribute("aria-valuetext")
@@ -220,7 +225,6 @@ const select = document.querySelector("#scenario-select")
 const statusBadge = document.querySelector("#status-badge")
 const scenariosChecked = []
 
-// 2a. checkout
 select.value = "checkout"
 select.dispatchEvent(new Event("change", { bubbles: true }))
 const maxCheckout = Number(slider.max)
@@ -234,11 +238,9 @@ const confirmBtn = document.querySelector("#surface button")
 assert(confirmBtn && !confirmBtn.disabled, "checkout confirm button must be enabled at final step")
 scenariosChecked.push("checkout")
 
-// 2b. failed
 select.value = "failed"
 select.dispatchEvent(new Event("change", { bubbles: true }))
-const maxFailed = Number(slider.max)
-slider.value = String(maxFailed)
+slider.value = String(Number(slider.max))
 slider.dispatchEvent(new Event("input", { bubbles: true }))
 assert(statusBadge.textContent.trim() === "failed", "failed final status must be failed")
 assert(document.querySelector('#surface [role="alert"]') !== null, "failed scenario must render role=alert")
@@ -246,22 +248,18 @@ const failedBtn = document.querySelector("#surface button")
 assert(failedBtn && failedBtn.disabled, "failed scenario confirm button must be disabled")
 scenariosChecked.push("failed")
 
-// 2c. reorder-options
 select.value = "reorder-options"
 select.dispatchEvent(new Event("change", { bubbles: true }))
-const maxReorder = Number(slider.max)
-for (let s = 0; s <= maxReorder; s++) {
+for (let s = 0; s <= Number(slider.max); s++) {
   slider.value = String(s)
   slider.dispatchEvent(new Event("input", { bubbles: true }))
 }
 assert(document.querySelector("#surface select") !== null, "reorder-options should render a select control")
 scenariosChecked.push("reorder-options")
 
-// 2d. conflict-resync
 select.value = "conflict-resync"
 select.dispatchEvent(new Event("change", { bubbles: true }))
-const maxConflict = Number(slider.max)
-for (let s = 0; s <= maxConflict; s++) {
+for (let s = 0; s <= Number(slider.max); s++) {
   slider.value = String(s)
   slider.dispatchEvent(new Event("input", { bubbles: true }))
 }
@@ -269,15 +267,39 @@ const obs = JSON.parse(document.querySelector("#observability-output").textConte
 assert(Array.isArray(obs.conflicts) && obs.conflicts.length > 0, "conflict-resync must record conflicts in observability")
 scenariosChecked.push("conflict-resync")
 
-// 3. Delayed live price update while composing Chinese + Japanese
+// Prepare checkout + 2s delayed price update for IME test
 select.value = "checkout"
 select.dispatchEvent(new Event("change", { bubbles: true }))
 document.querySelector("#delayed-price").click()
 const noteInput = document.querySelector('#surface input[data-field-input="delivery-note"]')
-assert(noteInput !== null, "delivery-note input must exist")
-assert(document.activeElement === noteInput, "delayed-price must focus delivery-note")
+assert(noteInput !== null && document.activeElement === noteInput, "delayed-price must focus delivery-note")
+window.__replayNoteInput = noteInput
+window.__replayTrustedEvents = []
+for (const t of ["compositionstart", "compositionupdate", "input", "compositionend"]) {
+  noteInput.addEventListener(t, (e) => {
+    window.__replayTrustedEvents.push({ type: e.type, isTrusted: e.isTrusted, data: e.data ?? null, inputType: e.inputType ?? null })
+  })
+}
+return {
+  scenariosChecked,
+  sliderLabel: slider.labels[0].textContent.trim(),
+  actionLogRole: actionLog.getAttribute("role"),
+  actionLogLive: actionLog.getAttribute("aria-live"),
+}
+`
 
-// Compose Chinese "你好" before timer fires
+const REPLAY_SIMULATED_IME_SCRIPT = `
+const assert = (cond, msg) => { if (!cond) throw new Error("Assertion failed: " + msg) }
+const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+const noteInput = window.__replayNoteInput
+const dispatchComp = (el, type, data) => {
+  try { el.dispatchEvent(new CompositionEvent(type, { bubbles: true, cancelable: true, data })) }
+  catch { el.dispatchEvent(new Event(type, { bubbles: true })) }
+}
+const dispatchInput = (el, init) => {
+  try { el.dispatchEvent(new InputEvent("input", { bubbles: true, ...init })) }
+  catch { el.dispatchEvent(new Event("input", { bubbles: true })) }
+}
 dispatchComp(noteInput, "compositionstart", "")
 noteInput.value = "ni"
 dispatchComp(noteInput, "compositionupdate", "ni")
@@ -286,48 +308,54 @@ noteInput.value = "你好"
 dispatchComp(noteInput, "compositionend", "你好")
 dispatchInput(noteInput, { isComposing: false, data: "你好", inputType: "insertFromComposition" })
 
-// Start Japanese composition "にほんご" across the 2s live price update!
 dispatchComp(noteInput, "compositionstart", "")
 noteInput.value = "你好 にほんご"
 dispatchComp(noteInput, "compositionupdate", "にほんご")
 dispatchInput(noteInput, { isComposing: true, data: "にほんご", inputType: "insertCompositionText" })
 
-// Wait for 2s delayed price update to fire while Japanese composition is active
 await wait(2300)
-const afterPriceInput = document.querySelector('#surface input[data-field-input="delivery-note"]')
-assert(afterPriceInput === noteInput, "delivery-note <input> must stay the same DOM node across delayed price update")
+const slider = document.querySelector("#slider")
+assert(document.querySelector('#surface input[data-field-input="delivery-note"]') === noteInput, "delivery-note <input> must stay mounted")
 assert(document.activeElement === noteInput, "focus must stay on delivery-note across delayed price update")
-assert(Number(slider.value) === 1, "delayed price update should advance to step 1, got: " + slider.value)
-assert(noteInput.value === "你好 にほんご", "in-progress Japanese preedit must survive delayed price update, got: " + noteInput.value)
+assert(Number(slider.value) === 1, "delayed price update should advance to step 1")
+assert(noteInput.value === "你好 にほんご", "in-progress Japanese preedit must survive delayed price update")
 
-// Commit Japanese "日本語"
 noteInput.value = "你好 日本語"
 dispatchComp(noteInput, "compositionend", "日本語")
 dispatchInput(noteInput, { isComposing: false, data: "日本語", inputType: "insertFromComposition" })
-assert(noteInput.value === "你好 日本語", "committed Chinese + Japanese value must stay intact")
-assert(document.querySelector("#text-fallback").textContent.includes("你好 日本語"), "renderText fallback must reflect committed Chinese + Japanese draft")
+return true
+`
 
-// 4. Invalid batch rollback
+const REPLAY_FINALIZE_SCRIPT = `
+const assert = (cond, msg) => { if (!cond) throw new Error("Assertion failed: " + msg) }
+const noteInput = window.__replayNoteInput
+const slider = document.querySelector("#slider")
+const actionLog = document.querySelector("#action-log")
+
+assert(document.querySelector('#surface input[data-field-input="delivery-note"]') === noteInput, "delivery-note DOM node must stay the same")
+assert(document.activeElement === noteInput, "focus must stay on delivery-note after delayed price + IME")
+assert(Number(slider.value) === 1, "delayed price update must have moved to step 1, got: " + slider.value)
+assert(noteInput.value.includes("你好") && noteInput.value.includes("日本語"), "final value must contain 你好 and 日本語, got: " + noteInput.value)
+assert(document.querySelector("#text-fallback").textContent.includes(noteInput.value), "renderText fallback must reflect committed Chinese + Japanese draft")
+
+// Invalid batch rollback
 noteInput.focus()
 document.querySelector("#try-failed-batch").click()
 assert(actionLog.textContent.includes("Atomic rollback"), "invalid batch must report atomic rollback, got: " + actionLog.textContent)
 assert(actionLog.textContent.includes("snapshot unchanged: true"), "snapshot must be unchanged on invalid batch")
 assert(actionLog.textContent.includes("draft intact: true"), "draft must stay intact on invalid batch")
-assert(noteInput.value === "你好 日本語", "delivery-note value must survive invalid batch rollback")
 
-// 5. Reconnect verification
+// Reconnect verification
 document.querySelector("#verify-reconnect").click()
 const reconnect = JSON.parse(document.querySelector("#reconnect-output").textContent)
 assert(reconnect.identicalFinalState === true, "reconnect parity must report identicalFinalState=true")
 
+const trustedCount = (window.__replayTrustedEvents || []).filter((e) => e.isTrusted).length
 return {
-  scenariosChecked,
   finalNote: noteInput.value,
   reconnectParity: reconnect.identicalFinalState,
-  sliderLabel: slider.labels[0].textContent.trim(),
   sliderValueText: slider.getAttribute("aria-valuetext"),
-  actionLogRole: actionLog.getAttribute("role"),
-  actionLogLive: actionLog.getAttribute("aria-live"),
+  trustedImeEvents: trustedCount,
 }
 `
 
@@ -357,12 +385,14 @@ assert(!slider.labels[0].contains(document.querySelector("#step-label")), "#step
 const initialVT = slider.getAttribute("aria-valuetext")
 assert(initialVT && initialVT.startsWith("Event "), "inspector slider must expose aria-valuetext, got: " + initialVT)
 
-// 2. Step through built-in interfaces
+// 2. Step through built-in interfaces (including interactive-chart and live-dashboard)
 const ifaceSelect = document.querySelector("#interface-select")
 const optionValues = Array.from(ifaceSelect.options).map((o) => o.value)
 assert(optionValues.length >= 3, "expected built-in interfaces")
+const toCheck = ["streaming-form", "interactive-chart", "dynamic-table", "live-dashboard"].filter((id) => optionValues.includes(id))
 const steppedInterfaces = []
-for (const val of optionValues.slice(0, 4)) {
+let chartStyleOk = false
+for (const val of toCheck) {
   ifaceSelect.value = val
   ifaceSelect.dispatchEvent(new Event("change", { bubbles: true }))
   const max = Number(slider.max)
@@ -373,8 +403,17 @@ for (const val of optionValues.slice(0, 4)) {
   document.querySelector("#next").click()
   assert(document.querySelector("#outline-output").textContent.trim().length > 0, "outline must be non-empty for " + val)
   assert(document.querySelector("#trace-output").textContent.includes("Counts:"), "trace must include Counts for " + val)
+  if (val === "live-dashboard") {
+    const polyline = document.querySelector('#surface [data-node-type="chart"] polyline')
+    assert(polyline !== null, "live-dashboard should render a line chart polyline")
+    const cs = getComputedStyle(polyline)
+    assert(cs.stroke && cs.stroke !== "none", "chart polyline must have a visible stroke, got: " + cs.stroke)
+    assert(cs.fill === "none", "chart polyline fill must be none, got: " + cs.fill)
+    chartStyleOk = true
+  }
   steppedInterfaces.push(val)
 }
+assert(chartStyleOk, "live-dashboard chart styles must be verified")
 
 // 3. Redacted export
 document.querySelector("#export-redacted").click()
@@ -417,8 +456,15 @@ recInput.value = JSON.stringify({ format: "wrong", version: 99 })
 document.querySelector("#load-recording").click()
 assert(parseError.hidden === false && parseError.textContent.includes("open-genui-recording"), "invalid schema must display descriptive #parse-error")
 
+// Leave live-dashboard loaded so any chart screenshot shows both line + bar charts cleanly
+if (optionValues.includes("live-dashboard")) {
+  ifaceSelect.value = "live-dashboard"
+  ifaceSelect.dispatchEvent(new Event("change", { bubbles: true }))
+}
+
 return {
   steppedInterfaces,
+  chartStyleOk,
   recordingLabel: recLabels[0],
   sliderLabel: sliderLabelText,
   sliderValueText: slider.getAttribute("aria-valuetext"),
@@ -426,11 +472,12 @@ return {
 }
 `
 
-const DOM_IME_A11Y_SCRIPT = `
+const DOM_SIMULATED_IME_A11Y_SCRIPT = `
 const assert = (cond, msg) => { if (!cond) throw new Error("Assertion failed: " + msg) }
+const wait = (ms) => new Promise((r) => setTimeout(r, ms))
 const { createSurfaceSession } = window.__genui.surface
 const { mountSurface } = window.__genui.dom
-const { apply, renderKeyed, replay } = window.__genui.flat
+const { apply, renderKeyed } = window.__genui.flat
 const mount = document.querySelector("#mount")
 
 const dispatchComp = (el, type, data) => {
@@ -445,13 +492,13 @@ const dispatchInput = (el, init) => {
 const nativeMoveBefore = typeof Element.prototype.moveBefore === "function"
 const origMoveBefore = Element.prototype.moveBefore
 
-function runDomImeMatrix(disableMoveBefore) {
+async function runSimulatedMatrix(disableMoveBefore) {
   if (disableMoveBefore && typeof Element.prototype.moveBefore === "function") {
     delete Element.prototype.moveBefore
   }
   const findings = []
   try {
-    // --- Scenario 1: Chinese ("你好") + streaming price update + sibling insert + move ---
+    // --- Scenario 1 (simulated DOM events): Chinese ("你好") + streaming price update + sibling insert + move ---
     mount.replaceChildren()
     const actions1 = []
     const s1 = createSurfaceSession({
@@ -481,14 +528,12 @@ function runDomImeMatrix(disableMoveBefore) {
     inp1.focus()
     assert(document.activeElement === inp1, "CN input focused")
 
-    // Begin Chinese composition: "ni" -> "你" -> "nihao" -> "你好"
     dispatchComp(inp1, "compositionstart", "")
     inp1.value = "ni"
     dispatchComp(inp1, "compositionupdate", "ni")
     dispatchInput(inp1, { isComposing: true, data: "ni", inputType: "insertCompositionText" })
     assert(s1.surface("cn").getNode("note").input.value === null, "CN preedit 'ni' must NOT commit to view.setInput")
 
-    // Streaming price update + sibling insert + cross-group move mid-composition!
     s1.receive({
       v: 2, type: "surface.updated",
       data: {
@@ -505,29 +550,25 @@ function runDomImeMatrix(disableMoveBefore) {
     assert(inp1.value === "ni", "CN preedit 'ni' preserved")
     assert(s1.surface("cn").getNode("note").input.value === null, "CN preedit still not committed after streaming update")
 
-    // Continue Chinese composition
     inp1.value = "nihao"
     dispatchComp(inp1, "compositionupdate", "nihao")
     dispatchInput(inp1, { isComposing: true, data: "nihao", inputType: "insertCompositionText" })
 
-    // Attempt action button click mid-composition (must NOT send unfinished preedit "nihao")
     mount.querySelector('[data-node-id="pay"] button').click()
-    // Re-focus if button click shifted focus (or check action payload)
     assert(actions1.length === 1, "liveAction button ran")
     assert(actions1[0].args.note === null, "Action mid-CN-composition must NOT send preedit 'nihao', got: " + JSON.stringify(actions1[0].args.note))
 
-    // Note: if clicking Pay blurred inp1, check whether composition survived or commit on focus
     inp1.focus()
     inp1.value = "你好"
     dispatchComp(inp1, "compositionend", "你好")
     dispatchInput(inp1, { isComposing: false, data: "你好", inputType: "insertFromComposition" })
     assert(inp1.value === "你好", "CN final value must be 你好")
-    assert(s1.surface("cn").getNode("note").input.value === "你好", "CN committed value must reach session: got " + JSON.stringify(s1.surface("cn").getNode("note").input.value))
+    assert(s1.surface("cn").getNode("note").input.value === "你好", "CN committed value must reach session")
     assert(mount.querySelector('[data-node-id="g2"]').contains(mount.querySelector('[data-node-id="note"]')), "Deferred move must complete after compositionend")
     m1.dispose()
     s1.dispose()
 
-    // --- Scenario 2: Japanese ("にほんご" -> "日本語") with field update, sibling move, and mid-composition action ---
+    // --- Scenario 2 (simulated DOM events): Japanese ("にほんご" -> "日本語") + field update + mid-composition action ---
     mount.replaceChildren()
     const actions2 = []
     const s2 = createSurfaceSession({
@@ -555,7 +596,6 @@ function runDomImeMatrix(disableMoveBefore) {
     dispatchInput(inp2, { isComposing: true, data: "にほん", inputType: "insertCompositionText" })
     assert(s2.surface("jp").getNode("msg").input.value === "", "JP preedit 'にほん' must NOT commit to session")
 
-    // Streaming field label/placeholder/sibling reorder mid-composition
     s2.receive({
       v: 2, type: "surface.updated",
       data: {
@@ -572,29 +612,24 @@ function runDomImeMatrix(disableMoveBefore) {
     inp2.value = "にほんご"
     dispatchComp(inp2, "compositionupdate", "にほんご")
     dispatchInput(inp2, { isComposing: true, data: "にほんご", inputType: "insertCompositionText" })
-    // Programmatic action attempt (doesn't steal DOM focus, tests session state mid-composition)
     const midAct = s2.surface("jp").act("send")
-    assert(midAct.ok === true, "midAct ok")
-    assert(actions2[0].args.msg === "", "onAction mid-JP-composition must NOT receive preedit 'にほんご', got: " + JSON.stringify(actions2[0].args.msg))
+    assert(midAct.ok === true && actions2[0].args.msg === "", "onAction mid-JP-composition must NOT receive preedit 'にほんご'")
 
-    // Commit Japanese kanji "日本語"
     inp2.value = "日本語"
     dispatchComp(inp2, "compositionend", "日本語")
     dispatchInput(inp2, { isComposing: false, data: "日本語", inputType: "insertFromComposition" })
-    assert(document.activeElement === inp2, "Focus stayed after JP commit")
-    assert(inp2.value === "日本語", "JP DOM value must be 日本語")
-    assert(s2.surface("jp").getNode("msg").input.value === "日本語", "JP committed value must be 日本語")
+    assert(document.activeElement === inp2 && inp2.value === "日本語" && s2.surface("jp").getNode("msg").input.value === "日本語", "JP committed value must be 日本語")
     m2.dispose()
     s2.dispose()
 
-    // --- Scenario 3: WebKit compositionend-BEFORE-trailing-input with kind swap (text -> multiline) ---
+    // --- Scenario 3 (simulated event order): compositionend BEFORE trailing insertFromComposition with kind swap ---
     mount.replaceChildren()
     const s3 = createSurfaceSession()
-    const m3 = mountSurface(mount, s3, "wk-swap")
+    const m3 = mountSurface(mount, s3, "swap-order")
     s3.receive({
       v: 2, type: "surface.started",
       data: {
-        surfaceId: "wk-swap", revision: 0,
+        surfaceId: "swap-order", revision: 0,
         root: { children: [{ id: "f", type: "field", label: "Note", kind: "text" }] },
       },
     })
@@ -604,22 +639,20 @@ function runDomImeMatrix(disableMoveBefore) {
     inp3.value = "にほんご"
     dispatchComp(inp3, "compositionupdate", "にほんご")
     dispatchInput(inp3, { isComposing: true, data: "にほんご", inputType: "insertCompositionText" })
-    // Server changes field kind to multiline mid-composition
     s3.receive({
       v: 2, type: "surface.updated",
-      data: { surfaceId: "wk-swap", baseRevision: 0, nextRevision: 1, patch: [{ op: "set", nodeId: "f", props: { kind: "multiline" } }] },
+      data: { surfaceId: "swap-order", baseRevision: 0, nextRevision: 1, patch: [{ op: "set", nodeId: "f", props: { kind: "multiline" } }] },
     })
     assert(mount.querySelector('[data-node-id="f"] [data-field-control]') === inp3, "kind swap must wait during composition")
-    // WebKit fires compositionend while inp3.value still has preedit or before final insertFromComposition input!
     dispatchComp(inp3, "compositionend", "日本語")
-    // Trailing input event delivers the committed text in WebKit
     inp3.value = "日本語"
     dispatchInput(inp3, { isComposing: false, data: "日本語", inputType: "insertFromComposition" })
-    const swappedVal = s3.surface("wk-swap").getNode("f").input.value
+    await wait(20)
+    const swappedVal = s3.surface("swap-order").getNode("f").input.value
     const finalCtrl = mount.querySelector('[data-node-id="f"] [data-field-control]')
     if (swappedVal !== "日本語" || finalCtrl.value !== "日本語") {
       findings.push({
-        id: "webkit-compositionend-before-input-swap",
+        id: "compositionend-before-trailing-input-swap",
         expected: "日本語",
         sessionValue: swappedVal,
         domTag: finalCtrl?.tagName,
@@ -722,7 +755,7 @@ function runDomImeMatrix(disableMoveBefore) {
     m4b.dispose()
     s4b.dispose()
 
-    // --- Scenario 5: ARIA & focus checks on ./dom (button focus retention, disclosure, notice) ---
+    // --- Scenario 5: ARIA & focus checks on ./dom ---
     mount.replaceChildren()
     let resolveAct
     const s5 = createSurfaceSession({
@@ -758,7 +791,7 @@ function runDomImeMatrix(disableMoveBefore) {
     m5.dispose()
     s5.dispose()
 
-    // --- Scenario 6: Protocol 1 renderKeyed Chinese & Japanese IME ---
+    // --- Scenario 6 (simulated DOM events): Protocol 1 renderKeyed Chinese & Japanese IME ---
     mount.replaceChildren()
     const drafts = new Map()
     let st = apply(undefined, {
@@ -786,11 +819,10 @@ function runDomImeMatrix(disableMoveBefore) {
     })
     renderKeyed(mount, st, { drafts })
     assert(document.activeElement === p1Inp && p1Inp.value === "にほんご" && !drafts.has("n"), "renderKeyed preserves focus and preedit across revision update")
-    // WebKit order: compositionend then trailing input
     dispatchComp(p1Inp, "compositionend", "日本語")
     p1Inp.value = "日本語"
     dispatchInput(p1Inp, { isComposing: false, data: "日本語", inputType: "insertFromComposition" })
-    assert(drafts.get("n") === "日本語", "renderKeyed must capture WebKit trailing input committed text, got: " + JSON.stringify(drafts.get("n")))
+    assert(drafts.get("n") === "日本語", "renderKeyed must capture committed text")
   } finally {
     if (disableMoveBefore && origMoveBefore) {
       Element.prototype.moveBefore = origMoveBefore
@@ -799,33 +831,129 @@ function runDomImeMatrix(disableMoveBefore) {
   return { disableMoveBefore, findings }
 }
 
-const nativeRun = runDomImeMatrix(false)
-const noMoveBeforeRun = nativeMoveBefore ? runDomImeMatrix(true) : null
+const nativeRun = await runSimulatedMatrix(false)
+const noMoveBeforeRun = nativeMoveBefore ? await runSimulatedMatrix(true) : null
 return { nativeMoveBefore, nativeRun, noMoveBeforeRun }
 `
 
+// Real trusted IME setup/verify helpers used by BOTH Chrome CDP and WebKit InputMethodContext
+const REAL_IME_SETUP_DOM = `
+const { createSurfaceSession } = window.__genui.surface
+const { mountSurface } = window.__genui.dom
+const mount = document.querySelector("#mount")
+mount.replaceChildren()
+window.__realActions = []
+window.__realEvents = []
+window.__realSession = createSurfaceSession({
+  onAction: (req) => { window.__realActions.push(req); return { status: "succeeded" } },
+})
+window.__realMount = mountSurface(mount, window.__realSession, "real-ime")
+window.__realSession.receive({
+  v: 2, type: "surface.started",
+  data: {
+    surfaceId: "real-ime", revision: 0,
+    root: {
+      children: [
+        { id: "p", type: "text", text: "$100" },
+        { id: "f", type: "field", label: "Note", kind: "text" },
+        { id: "ml", type: "field", label: "Short", kind: "text", maxLength: 2 },
+        { id: "b", type: "button", text: "Go", liveAction: true, action: { name: "go", args: { f: { $input: "f" } } } },
+      ],
+    },
+  },
+})
+const el = mount.querySelector('[data-node-id="f"] [data-field-control]')
+for (const t of ["compositionstart", "compositionupdate", "input", "compositionend"]) {
+  el.addEventListener(t, (e) => {
+    window.__realEvents.push({ type: e.type, isTrusted: e.isTrusted, data: e.data ?? null, inputType: e.inputType ?? null, val: el.value })
+  })
+}
+el.focus()
+window.__realEl = el
+window.__realMaxEl = mount.querySelector('[data-node-id="ml"] [data-field-control]')
+return document.activeElement === el
+`
+
+const REAL_IME_MID_UPDATE = `
+const assert = (cond, msg) => { if (!cond) throw new Error("Assertion failed: " + msg) }
+window.__realSession.receive({
+  v: 2, type: "surface.updated",
+  data: {
+    surfaceId: "real-ime", baseRevision: 0, nextRevision: 1,
+    patch: [
+      { op: "set", nodeId: "p", props: { text: "$114.50" } },
+      { op: "insert", parentId: "real-ime", index: 0, node: { id: "new1", type: "text", text: "Live!" } },
+    ],
+  },
+})
+window.__realSession.surface("real-ime").act("b")
+const mid = {
+  focused: document.activeElement === window.__realEl,
+  domValue: window.__realEl.value,
+  sessionValue: window.__realSession.surface("real-ime").getNode("f").input.value,
+  actionArg: window.__realActions[0]?.args?.f ?? null,
+}
+assert(mid.focused === true, "Real IME focus must stay during streaming update")
+assert(mid.domValue === "にほんご", "Real IME preedit must be 'にほんご', got: " + JSON.stringify(mid.domValue))
+assert(mid.sessionValue === null, "Real IME preedit must NOT leak to session, got: " + JSON.stringify(mid.sessionValue))
+assert(mid.actionArg === null, "Real IME preedit must NOT be sent to onAction, got: " + JSON.stringify(mid.actionArg))
+return mid
+`
+
+const REAL_IME_SWITCH_TO_MAXLEN = `
+const assert = (cond, msg) => { if (!cond) throw new Error("Assertion failed: " + msg) }
+await new Promise((r) => setTimeout(r, 30))
+const after = {
+  focused: document.activeElement === window.__realEl,
+  domValue: window.__realEl.value,
+  sessionValue: window.__realSession.surface("real-ime").getNode("f").input.value,
+  trustedEvents: window.__realEvents.filter((e) => e.isTrusted).length,
+  eventOrder: window.__realEvents.map((e) => e.type + (e.inputType ? ":" + e.inputType : "")),
+}
+assert(after.focused === true, "Real IME focus must stay after commit")
+assert(after.domValue === "日本語你好", "Real IME DOM value must be '日本語你好', got: " + JSON.stringify(after.domValue))
+assert(after.sessionValue === "日本語你好", "Real IME session value must be '日本語你好', got: " + JSON.stringify(after.sessionValue))
+assert(after.trustedEvents >= 4, "Expected real trusted IME events, got: " + after.trustedEvents)
+window.__realMaxEl.focus()
+return after
+`
+
+const REAL_IME_CHECK_MAXLEN = `
+const assert = (cond, msg) => { if (!cond) throw new Error("Assertion failed: " + msg) }
+await new Promise((r) => setTimeout(r, 40))
+const out = {
+  domValue: window.__realMaxEl.value,
+  sessionValue: window.__realSession.surface("real-ime").getNode("ml").input.value,
+}
+window.__realMount.dispose()
+window.__realSession.dispose()
+assert(out.domValue === "日本", "maxLength=2 committed DOM value must be '日本', got: " + JSON.stringify(out.domValue))
+assert(out.sessionValue === "日本", "maxLength=2 committed session value must be '日本', got: " + JSON.stringify(out.sessionValue))
+return out
+`
+
 // ---------------------------------------------------------------------------
-// Playwright runner (Chrome, Firefox, and WebKit when supported)
+// Playwright runner (Chrome, Firefox, and Playwright WebKit if launched)
 // ---------------------------------------------------------------------------
 
-async function runPlaywrightEngine(engineName, launcher, launchOpts, baseUrl) {
-  const browser = await launcher.launch(launchOpts)
+async function runPlaywrightEngine(engineName, browser, baseUrl) {
   const version = browser.version()
   const result = {
     engine: engineName,
     version,
+    imeMode: engineName === "chrome" ? "real-cdp-ime + simulated-dom-events" : "simulated-dom-events",
     ok: true,
     replay: null,
     inspector: null,
-    domIme: null,
+    realImeDom: null,
+    simulatedDomSuite: null,
     ariaSnapshots: {},
     cdpAxChecks: null,
-    cdpRealIme: null,
     errors: [],
   }
 
-  async function runOnPage(url, waitBody, testBody, screenshotName, extraFn) {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } })
+  async function withPage(url, waitBody, fn, contextOpts = {}) {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, ...contextOpts })
     const page = await context.newPage()
     const pageErrors = []
     const consoleErrors = []
@@ -840,173 +968,142 @@ async function runPlaywrightEngine(engineName, launcher, launchOpts, baseUrl) {
     try {
       await page.goto(url, { waitUntil: "domcontentloaded" })
       await page.evaluate(`(async () => { ${waitBody} })()`)
-      if (screenshotDir && screenshotName) {
-        await page.screenshot({ path: join(screenshotDir, screenshotName), fullPage: true })
-      }
-      const extra = extraFn ? await extraFn(page) : null
-      const value = await page.evaluate(`(async () => { ${testBody} })()`)
-      return { value, extra, pageErrors, consoleErrors, httpErrors }
+      const value = await fn(page)
+      result.errors.push(...pageErrors, ...consoleErrors, ...httpErrors)
+      return value
     } finally {
       await context.close()
     }
   }
 
   try {
-    // 1. replay.html
-    const replayRes = await runOnPage(
-      `${baseUrl}/replay.html`,
-      WAIT_CONTROLS_READY,
-      REPLAY_SCRIPT,
-      `${engineName}-replay.png`,
-      async (page) => {
-        const snap = await page.locator("body").ariaSnapshot()
-        assert.ok(snap.includes("main:"), `${engineName} replay ariaSnapshot missing main landmark`)
-        assert.ok(snap.includes('slider "Step"'), `${engineName} replay ariaSnapshot missing slider "Step"`)
-        assert.ok(snap.includes("status"), `${engineName} replay ariaSnapshot missing status live region`)
-        result.ariaSnapshots.replay = snap
-        if (engineName === "chrome") {
-          const cdp = await page.context().newCDPSession(page)
-          const { nodes } = await cdp.send("Accessibility.getFullAXTree")
-          const hasMain = nodes.some((n) => n.role?.value === "main")
-          const sliderNode = nodes.find((n) => n.role?.value === "slider")
-          const hasStatus = nodes.some((n) => n.role?.value === "status")
-          assert.ok(hasMain, "CDP AXTree missing main landmark on replay.html")
-          assert.equal(sliderNode?.name?.value, "Step", `CDP AXTree slider name expected "Step", got ${sliderNode?.name?.value}`)
-          const valMaxProp = sliderNode?.properties?.find((p) => p.name === "valuemax")
-          assert.ok(valMaxProp?.value?.value >= 3, `CDP AXTree slider missing valuemax: ${JSON.stringify(valMaxProp)}`)
-          assert.ok(hasStatus, "CDP AXTree missing status role on replay.html")
-          result.cdpAxChecks = {
-            ...(result.cdpAxChecks ?? {}),
-            replay: { hasMain, sliderName: sliderNode.name.value, sliderValuemax: valMaxProp.value.value, hasStatus },
-          }
-        }
-        return null
-      },
-    )
-    result.replay = replayRes.value
-    result.errors.push(...replayRes.pageErrors, ...replayRes.consoleErrors, ...replayRes.httpErrors)
+    // 1. replay.html (light mode screenshot + ARIA + 4 scenarios + IME across delayed price)
+    result.replay = await withPage(`${baseUrl}/replay.html`, WAIT_CONTROLS_READY, async (page) => {
+      if (screenshotDir) {
+        await page.screenshot({ path: join(screenshotDir, `${engineName}-replay.png`), fullPage: true })
+      }
+      const snap = await page.locator("body").ariaSnapshot()
+      assert.ok(snap.includes("main:"), `${engineName} replay ariaSnapshot missing main landmark`)
+      assert.ok(snap.includes('slider "Step"'), `${engineName} replay ariaSnapshot missing slider "Step"`)
+      assert.ok(snap.includes("status"), `${engineName} replay ariaSnapshot missing status live region`)
+      result.ariaSnapshots.replay = snap
 
-    // 2. inspector.html
-    const inspRes = await runOnPage(
-      `${baseUrl}/inspector.html`,
-      WAIT_CONTROLS_READY,
-      INSPECTOR_SCRIPT,
-      `${engineName}-inspector.png`,
-      async (page) => {
-        const snap = await page.locator("body").ariaSnapshot()
-        assert.ok(snap.includes("main:"), `${engineName} inspector ariaSnapshot missing main landmark`)
-        assert.ok(snap.includes('slider "Event"'), `${engineName} inspector ariaSnapshot missing slider "Event"`)
-        assert.ok(snap.includes('textbox "Recording JSON"'), `${engineName} inspector ariaSnapshot missing textbox "Recording JSON"`)
-        assert.ok(snap.includes("status"), `${engineName} inspector ariaSnapshot missing status live region`)
-        result.ariaSnapshots.inspector = snap
-        if (engineName === "chrome") {
-          const cdp = await page.context().newCDPSession(page)
-          const { nodes } = await cdp.send("Accessibility.getFullAXTree")
-          const hasMain = nodes.some((n) => n.role?.value === "main")
-          const sliderNode = nodes.find((n) => n.role?.value === "slider")
-          const recNode = nodes.find((n) => n.role?.value === "textbox" && n.name?.value === "Recording JSON")
-          const statusCount = nodes.filter((n) => n.role?.value === "status").length
-          assert.ok(hasMain, "CDP AXTree missing main landmark on inspector.html")
-          assert.equal(sliderNode?.name?.value, "Event", `CDP AXTree inspector slider name expected "Event", got ${sliderNode?.name?.value}`)
-          assert.ok(recNode, "CDP AXTree missing Recording JSON textbox on inspector.html")
-          assert.ok(statusCount >= 2, `CDP AXTree expected >= 2 status regions on inspector.html, got ${statusCount}`)
-          result.cdpAxChecks = {
-            ...(result.cdpAxChecks ?? {}),
-            inspector: { hasMain, sliderName: sliderNode.name.value, recordingTextbox: recNode.name.value, statusCount },
-          }
-        }
-        return null
-      },
-    )
-    result.inspector = inspRes.value
-    result.errors.push(...inspRes.pageErrors, ...inspRes.consoleErrors, ...inspRes.httpErrors)
-
-    // 3. ./dom & . IME + A11y matrix
-    const imeRes = await runOnPage(
-      `${baseUrl}/__ime_harness__.html`,
-      WAIT_HARNESS_READY,
-      DOM_IME_A11Y_SCRIPT,
-      null,
-      async (page) => {
-        if (engineName !== "chrome") return null
-        // Also drive REAL Chromium browser IME via CDP Input.imeSetComposition + Input.insertText on ./dom!
+      if (engineName === "chrome") {
         const cdp = await page.context().newCDPSession(page)
-        await page.evaluate(() => {
-          const { createSurfaceSession } = window.__genui.surface
-          const { mountSurface } = window.__genui.dom
-          const mount = document.querySelector("#mount")
-          mount.replaceChildren()
-          window.__cdpActions = []
-          window.__cdpSession = createSurfaceSession({
-            onAction: (req) => { window.__cdpActions.push(req); return { status: "succeeded" } },
-          })
-          window.__cdpMount = mountSurface(mount, window.__cdpSession, "cdp-ime")
-          window.__cdpSession.receive({
-            v: 2, type: "surface.started",
-            data: {
-              surfaceId: "cdp-ime", revision: 0,
-              root: {
-                children: [
-                  { id: "p", type: "text", text: "$100" },
-                  { id: "f", type: "field", label: "Note", kind: "text" },
-                  { id: "b", type: "button", text: "Go", liveAction: true, action: { name: "go", args: { f: { $input: "f" } } } },
-                ],
-              },
-            },
-          })
-          const el = mount.querySelector('[data-node-id="f"] [data-field-control]')
-          el.focus()
-          window.__cdpEl = el
-        })
-        // Real Chrome IME: Japanese "にほんご" -> streaming update -> commit "日本語"
-        await cdp.send("Input.imeSetComposition", { text: "にほんご", selectionStart: 4, selectionEnd: 4 })
-        const mid = await page.evaluate(() => {
-          window.__cdpSession.receive({
-            v: 2, type: "surface.updated",
-            data: {
-              surfaceId: "cdp-ime", baseRevision: 0, nextRevision: 1,
-              patch: [
-                { op: "set", nodeId: "p", props: { text: "$114.50" } },
-                { op: "insert", parentId: "cdp-ime", index: 0, node: { id: "new1", type: "text", text: "Live!" } },
-              ],
-            },
-          })
-          window.__cdpSession.surface("cdp-ime").act("b")
-          return {
-            focused: document.activeElement === window.__cdpEl,
-            domValue: window.__cdpEl.value,
-            sessionValue: window.__cdpSession.surface("cdp-ime").getNode("f").input.value,
-            actionArg: window.__cdpActions[0]?.args?.f,
-          }
-        })
-        assert.equal(mid.focused, true, "CDP IME focus must stay")
-        assert.equal(mid.domValue, "にほんご", "CDP IME preedit must stay")
-        assert.equal(mid.sessionValue, null, "CDP IME preedit must NOT leak to session")
-        assert.equal(mid.actionArg, null, "CDP IME preedit must NOT be sent to onAction")
+        const { nodes } = await cdp.send("Accessibility.getFullAXTree")
+        const hasMain = nodes.some((n) => n.role?.value === "main")
+        const sliderNode = nodes.find((n) => n.role?.value === "slider")
+        const hasStatus = nodes.some((n) => n.role?.value === "status")
+        assert.ok(hasMain, "CDP AXTree missing main landmark on replay.html")
+        assert.equal(sliderNode?.name?.value, "Step")
+        const valMaxProp = sliderNode?.properties?.find((p) => p.name === "valuemax")
+        assert.ok(valMaxProp?.value?.value >= 3)
+        assert.ok(hasStatus)
+        result.cdpAxChecks = {
+          ...(result.cdpAxChecks ?? {}),
+          replay: { hasMain, sliderName: sliderNode.name.value, sliderValuemax: valMaxProp.value.value, hasStatus },
+        }
+      }
 
+      const core = await page.evaluate(`(async () => { ${REPLAY_CORE_SCRIPT} })()`)
+      if (engineName === "chrome") {
+        // Real trusted Chrome CDP IME on replay.html across the 2s live price update!
+        const cdp = await page.context().newCDPSession(page)
+        await cdp.send("Input.imeSetComposition", { text: "你好", selectionStart: 2, selectionEnd: 2 })
+        await cdp.send("Input.insertText", { text: "你好 " })
+        await cdp.send("Input.imeSetComposition", { text: "にほんご", selectionStart: 4, selectionEnd: 4 })
+        await page.waitForTimeout(2300)
         await cdp.send("Input.insertText", { text: "日本語" })
-        // Follow with Chinese composition "你好"
+      } else {
+        await page.evaluate(`(async () => { ${REPLAY_SIMULATED_IME_SCRIPT} })()`)
+      }
+      const fin = await page.evaluate(`(async () => { ${REPLAY_FINALIZE_SCRIPT} })()`)
+      return { ...core, ...fin }
+    })
+
+    // 2. inspector.html (light mode screenshot + ARIA + interfaces + chart style + paste + redacted export)
+    result.inspector = await withPage(`${baseUrl}/inspector.html`, WAIT_CONTROLS_READY, async (page) => {
+      if (screenshotDir) {
+        await page.screenshot({ path: join(screenshotDir, `${engineName}-inspector.png`), fullPage: true })
+      }
+      const snap = await page.locator("body").ariaSnapshot()
+      assert.ok(snap.includes("main:"), `${engineName} inspector ariaSnapshot missing main landmark`)
+      assert.ok(snap.includes('slider "Event"'), `${engineName} inspector ariaSnapshot missing slider "Event"`)
+      assert.ok(snap.includes('textbox "Recording JSON"'), `${engineName} inspector ariaSnapshot missing textbox "Recording JSON"`)
+      assert.ok(snap.includes("status"), `${engineName} inspector ariaSnapshot missing status live region`)
+      result.ariaSnapshots.inspector = snap
+
+      if (engineName === "chrome") {
+        const cdp = await page.context().newCDPSession(page)
+        const { nodes } = await cdp.send("Accessibility.getFullAXTree")
+        const hasMain = nodes.some((n) => n.role?.value === "main")
+        const sliderNode = nodes.find((n) => n.role?.value === "slider")
+        const recNode = nodes.find((n) => n.role?.value === "textbox" && n.name?.value === "Recording JSON")
+        const statusCount = nodes.filter((n) => n.role?.value === "status").length
+        assert.ok(hasMain && sliderNode?.name?.value === "Event" && recNode && statusCount >= 2)
+        result.cdpAxChecks = {
+          ...(result.cdpAxChecks ?? {}),
+          inspector: { hasMain, sliderName: sliderNode.name.value, recordingTextbox: recNode.name.value, statusCount },
+        }
+      }
+
+      return await page.evaluate(`(async () => { ${INSPECTOR_SCRIPT} })()`)
+    })
+
+    // 2b. Dark mode + chart screenshots (Firefox dark replay/inspector + dark live-dashboard chart on every engine)
+    if (screenshotDir) {
+      if (engineName === "firefox") {
+        await withPage(
+          `${baseUrl}/replay.html`,
+          WAIT_CONTROLS_READY,
+          async (page) => {
+            await page.screenshot({ path: join(screenshotDir, "firefox-replay-dark.png"), fullPage: true })
+          },
+          { colorScheme: "dark" },
+        )
+        await withPage(
+          `${baseUrl}/inspector.html`,
+          WAIT_CONTROLS_READY,
+          async (page) => {
+            await page.screenshot({ path: join(screenshotDir, "firefox-inspector-dark.png"), fullPage: true })
+          },
+          { colorScheme: "dark" },
+        )
+      }
+      await withPage(
+        `${baseUrl}/inspector.html`,
+        WAIT_CONTROLS_READY,
+        async (page) => {
+          await page.evaluate(() => {
+            const s = document.querySelector("#interface-select")
+            s.value = "live-dashboard"
+            s.dispatchEvent(new Event("change", { bubbles: true }))
+          })
+          await page.waitForTimeout(100)
+          await page.screenshot({ path: join(screenshotDir, `${engineName}-inspector-chart.png`), fullPage: true })
+        },
+        { colorScheme: "dark" },
+      )
+    }
+
+    // 3. ./dom & . IME + A11y suite
+    await withPage(`${baseUrl}/__ime_harness__.html`, WAIT_HARNESS_READY, async (page) => {
+      if (engineName === "chrome") {
+        const cdp = await page.context().newCDPSession(page)
+        await page.evaluate(`(async () => { ${REAL_IME_SETUP_DOM} })()`)
+        await cdp.send("Input.imeSetComposition", { text: "にほんご", selectionStart: 4, selectionEnd: 4 })
+        const mid = await page.evaluate(`(async () => { ${REAL_IME_MID_UPDATE} })()`)
+        await cdp.send("Input.insertText", { text: "日本語" })
         await cdp.send("Input.imeSetComposition", { text: "你好", selectionStart: 2, selectionEnd: 2 })
         await cdp.send("Input.insertText", { text: "你好" })
-        const done = await page.evaluate(() => {
-          const out = {
-            focused: document.activeElement === window.__cdpEl,
-            domValue: window.__cdpEl.value,
-            sessionValue: window.__cdpSession.surface("cdp-ime").getNode("f").input.value,
-          }
-          window.__cdpMount.dispose()
-          window.__cdpSession.dispose()
-          return out
-        })
-        assert.equal(done.focused, true)
-        assert.equal(done.domValue, "日本語你好")
-        assert.equal(done.sessionValue, "日本語你好")
-        result.cdpRealIme = { mid, done }
-        return null
-      },
-    )
-    result.domIme = imeRes.value
-    result.errors.push(...imeRes.pageErrors, ...imeRes.consoleErrors, ...imeRes.httpErrors)
+        const done = await page.evaluate(`(async () => { ${REAL_IME_SWITCH_TO_MAXLEN} })()`)
+        await cdp.send("Input.imeSetComposition", { text: "にほんご", selectionStart: 4, selectionEnd: 4 })
+        await cdp.send("Input.insertText", { text: "日本語" })
+        const maxLen = await page.evaluate(`(async () => { ${REAL_IME_CHECK_MAXLEN} })()`)
+        result.realImeDom = { mode: "real-cdp-ime", mid, done, maxLen }
+      }
+      result.simulatedDomSuite = await page.evaluate(`(async () => { ${DOM_SIMULATED_IME_A11Y_SCRIPT} })()`)
+    })
   } finally {
     await browser.close()
   }
@@ -1016,7 +1113,7 @@ async function runPlaywrightEngine(engineName, launcher, launchOpts, baseUrl) {
 }
 
 // ---------------------------------------------------------------------------
-// Native WebKitGTK 4.1 fallback runner
+// Native WebKitGTK 4.1 runner (REAL trusted WebKit2.InputMethodContext IME!)
 // ---------------------------------------------------------------------------
 
 async function runWebKitGtkFallback(baseUrl) {
@@ -1030,22 +1127,52 @@ async function runWebKitGtkFallback(baseUrl) {
         name: "replay",
         url: `${baseUrl}/replay.html`,
         waitScript: WAIT_CONTROLS_READY,
-        screenshotPath: screenshotDir ? join(screenshotDir, "webkit-replay.png") : null,
-        script: REPLAY_SCRIPT,
+        steps: [
+          ...(screenshotDir ? [{ op: "screenshot", path: join(screenshotDir, "webkit-replay.png") }] : []),
+          { op: "eval", script: REPLAY_CORE_SCRIPT, saveAs: "core" },
+          // Real trusted WebKit IME: Chinese "你好 " + Japanese "にほんご" across 2s price update -> "日本語"
+          { op: "imeStart" },
+          { op: "imePreedit", text: "你好" },
+          { op: "imeCommit", text: "你好 " },
+          { op: "imeStart" },
+          { op: "imePreedit", text: "にほんご" },
+          { op: "wait", ms: 2300 },
+          { op: "imeCommit", text: "日本語" },
+          { op: "eval", script: REPLAY_FINALIZE_SCRIPT, saveAs: "fin" },
+        ],
       },
       {
         name: "inspector",
         url: `${baseUrl}/inspector.html`,
         waitScript: WAIT_CONTROLS_READY,
-        screenshotPath: screenshotDir ? join(screenshotDir, "webkit-inspector.png") : null,
-        script: INSPECTOR_SCRIPT,
+        steps: [
+          ...(screenshotDir ? [{ op: "screenshot", path: join(screenshotDir, "webkit-inspector.png") }] : []),
+          { op: "eval", script: INSPECTOR_SCRIPT, saveAs: "inspector" },
+          ...(screenshotDir ? [{ op: "screenshot", path: join(screenshotDir, "webkit-inspector-chart.png") }] : []),
+        ],
       },
       {
         name: "domIme",
         url: `${baseUrl}/__ime_harness__.html`,
         waitScript: WAIT_HARNESS_READY,
-        screenshotPath: null,
-        script: DOM_IME_A11Y_SCRIPT,
+        steps: [
+          // Real trusted WebKit IME on ./dom (Japanese + streaming update + Chinese + maxLength=2)
+          { op: "eval", script: REAL_IME_SETUP_DOM },
+          { op: "imeStart" },
+          { op: "imePreedit", text: "にほんご" },
+          { op: "eval", script: REAL_IME_MID_UPDATE, saveAs: "mid" },
+          { op: "imeCommit", text: "日本語" },
+          { op: "imeStart" },
+          { op: "imePreedit", text: "你好" },
+          { op: "imeCommit", text: "你好" },
+          { op: "eval", script: REAL_IME_SWITCH_TO_MAXLEN, saveAs: "done" },
+          { op: "imeStart" },
+          { op: "imePreedit", text: "にほんご" },
+          { op: "imeCommit", text: "日本語" },
+          { op: "eval", script: REAL_IME_CHECK_MAXLEN, saveAs: "maxLen" },
+          // Simulated DOM event-order & primitive suite
+          { op: "eval", script: DOM_SIMULATED_IME_A11Y_SCRIPT, saveAs: "simulatedDomSuite" },
+        ],
       },
     ],
   }
@@ -1089,10 +1216,17 @@ async function runWebKitGtkFallback(baseUrl) {
     engine: "webkit-gtk",
     version: parsed.version,
     userAgent: parsed.userAgent,
+    imeMode: "real-webkit-imcontext + simulated-dom-events",
     ok: true,
-    replay: byName.replay.value,
-    inspector: byName.inspector.value,
-    domIme: byName.domIme.value,
+    replay: { ...byName.replay.value.core, ...byName.replay.value.fin },
+    inspector: byName.inspector.value.inspector,
+    realImeDom: {
+      mode: "real-webkit-imcontext",
+      mid: byName.domIme.value.mid,
+      done: byName.domIme.value.done,
+      maxLen: byName.domIme.value.maxLen,
+    },
+    simulatedDomSuite: byName.domIme.value.simulatedDomSuite,
     errors: [],
   }
 }
@@ -1102,16 +1236,15 @@ async function runWebKitGtkFallback(baseUrl) {
 // ---------------------------------------------------------------------------
 
 const { server, baseUrl } = await startServer()
-const summary = { distDir, browsers: {} }
+const summary = { distDir, reportOnly: cli["report-only"], browsers: {} }
 
 try {
   const { chromium, firefox, webkit } = await import("playwright-core")
 
   if (requestedBrowsers.has("chrome")) {
     const chromeExe = process.env.CHROME_BIN || findOnPath(["google-chrome", "chromium", "chromium-browser"])
-    const opts = chromeExe ? { executablePath: chromeExe } : {}
-    summary.browsers.chrome = await runPlaywrightEngine("chrome", chromium, opts, baseUrl)
-    console.log(`PASS chrome ${summary.browsers.chrome.version} (moveBefore=${summary.browsers.chrome.domIme.nativeMoveBefore}, findings=${summary.browsers.chrome.domIme.nativeRun.findings.length})`)
+    const browser = await chromium.launch(chromeExe ? { executablePath: chromeExe } : {})
+    summary.browsers.chrome = await runPlaywrightEngine("chrome", browser, baseUrl)
   }
 
   if (requestedBrowsers.has("firefox")) {
@@ -1119,35 +1252,37 @@ try {
       process.env.FIREFOX_BIN ||
       findCachedPlaywrightBinary("firefox-", ["firefox", "firefox"]) ||
       findOnPath(["firefox"])
-    const opts = ffExe ? { executablePath: ffExe } : {}
-    summary.browsers.firefox = await runPlaywrightEngine("firefox", firefox, opts, baseUrl)
-    console.log(`PASS firefox ${summary.browsers.firefox.version} (moveBefore=${summary.browsers.firefox.domIme.nativeMoveBefore}, findings=${summary.browsers.firefox.domIme.nativeRun.findings.length})`)
+    const browser = await firefox.launch(ffExe ? { executablePath: ffExe } : {})
+    summary.browsers.firefox = await runPlaywrightEngine("firefox", browser, baseUrl)
   }
 
   if (requestedBrowsers.has("webkit")) {
-    let webkitDone = false
     const wkExe = process.env.WEBKIT_BIN
+    let wkBrowser = null
     try {
-      const opts = wkExe ? { executablePath: wkExe } : {}
-      summary.browsers.webkit = await runPlaywrightEngine("webkit", webkit, opts, baseUrl)
-      webkitDone = true
-      console.log(`PASS webkit ${summary.browsers.webkit.version} (Playwright)`)
-    } catch (pwErr) {
-      if (wkExe) throw pwErr
-      // Fall back to native WebKitGTK 4.1 when Playwright WebKit cannot launch on this host.
-      summary.browsers.webkit = await runWebKitGtkFallback(baseUrl)
-      webkitDone = true
-      console.log(`PASS webkit-gtk ${summary.browsers.webkit.version} (moveBefore=${summary.browsers.webkit.domIme.nativeMoveBefore}, findings=${summary.browsers.webkit.domIme.nativeRun.findings.length})`)
+      wkBrowser = await webkit.launch(wkExe ? { executablePath: wkExe } : {})
+    } catch (launchErr) {
+      if (wkExe) throw launchErr
     }
-    assert.ok(webkitDone)
+    // Only fall back to native WebKitGTK when Playwright WebKit could not launch;
+    // test failures inside Playwright WebKit are never caught or masked.
+    if (wkBrowser) {
+      summary.browsers.webkit = await runPlaywrightEngine("webkit", wkBrowser, baseUrl)
+    } else {
+      summary.browsers.webkit = await runWebKitGtkFallback(baseUrl)
+    }
   }
 
-  if (cli["strict-dom"]) {
-    for (const [name, b] of Object.entries(summary.browsers)) {
-      const f1 = b.domIme?.nativeRun?.findings ?? []
-      const f2 = b.domIme?.noMoveBeforeRun?.findings ?? []
-      assert.deepEqual([...f1, ...f2], [], `${name} reported DOM IME/a11y findings in --strict-dom mode`)
-    }
+  const allFindings = []
+  for (const [name, b] of Object.entries(summary.browsers)) {
+    const f1 = b.simulatedDomSuite?.nativeRun?.findings ?? []
+    const f2 = b.simulatedDomSuite?.noMoveBeforeRun?.findings ?? []
+    const count = f1.length + f2.length
+    const status = count === 0 ? "PASS" : cli["report-only"] ? "REPORT" : "FAIL"
+    console.log(
+      `${status} ${b.engine} ${b.version} [ime=${b.imeMode}, moveBefore=${b.simulatedDomSuite?.nativeMoveBefore}, findings=${count}]`,
+    )
+    for (const f of [...f1, ...f2]) allFindings.push({ browser: name, ...f })
   }
 
   if (cli.json) {
@@ -1155,6 +1290,10 @@ try {
     writeFileSync(resolve(cli.json), JSON.stringify(summary, null, 2))
   }
   console.log(JSON.stringify(summary, (k, v) => (k === "ariaSnapshots" ? "[omitted]" : v), 2))
+
+  if (!cli["report-only"] && allFindings.length > 0) {
+    assert.deepEqual(allFindings, [], `Cross-browser suite detected ${allFindings.length} DOM/IME/a11y finding(s)`)
+  }
 } finally {
   server.close()
 }

@@ -232,7 +232,13 @@
     #surface th,
     #surface td { padding: 0.45rem 0.6rem; border-bottom: 1px solid var(--line); text-align: left; }
     #surface [data-align="end"] { text-align: right; font-variant-numeric: tabular-nums; }
-    #surface [data-node-type="chart"] svg { width: 100%; max-width: 480px; height: auto; display: block; }
+    #surface [data-node-type="chart"] svg { width: 100%; max-width: 480px; height: auto; display: block; margin: 0.5rem 0; }
+    #surface [data-node-type="chart"] svg text { fill: currentColor; }
+    #surface [data-node-type="chart"] rect,
+    #surface [data-node-type="chart"] circle { fill: currentColor; cursor: pointer; }
+    #surface [data-node-type="chart"] polyline { fill: none; stroke: currentColor; stroke-width: 2; }
+    #surface [data-node-type="chart"] [data-part="axis"] { stroke: var(--line); }
+    #surface [data-node-type="chart"] [data-selected="true"] { fill: var(--error); }
     #surface [data-node-type="disclosure"] > [data-slot] { padding: 0.5rem 0.75rem; border-left: 2px solid var(--line); margin-top: 0.4rem; }
     #surface [hidden] { display: none; }
   </style>
