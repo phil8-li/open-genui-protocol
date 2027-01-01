@@ -184,6 +184,57 @@
       background: var(--error-bg);
     }
     .log { margin-top: 0.75rem; font-size: 0.9rem; min-height: 1.5rem; }
+    .range-control { display: inline-flex; align-items: center; gap: 0.35rem; }
+    .field-label { display: block; font-size: 0.9rem; margin-bottom: 0.35rem; }
+    #surface { display: flex; flex-direction: column; gap: 0.75rem; }
+    #surface [data-node-type="group"] > [data-part="title"] { font-weight: 600; margin-bottom: 0.35rem; }
+    #surface [data-node-type="group"] > [data-slot] { display: flex; flex-direction: column; gap: 0.6rem; }
+    #surface [data-node-type="group"][data-layout="row"] > [data-slot] { flex-direction: row; flex-wrap: wrap; align-items: flex-end; }
+    #surface [data-node-type="group"][data-layout="grid"] > [data-slot] { display: grid; grid-template-columns: repeat(var(--genui-columns, 2), minmax(0, 1fr)); }
+    #surface [data-node-type="field"],
+    #surface [data-node-type="checkbox"],
+    #surface [data-node-type="progress"] { display: flex; flex-direction: column; gap: 0.25rem; }
+    #surface [data-node-type="checkbox"] > [data-part="row"] { display: flex; align-items: center; gap: 0.5rem; }
+    #surface input:not([type="checkbox"]):not([type="radio"]),
+    #surface select,
+    #surface textarea {
+      min-width: 0;
+      width: 100%;
+      box-sizing: border-box;
+      padding: 0.45rem 0.6rem;
+      border: 1px solid var(--field);
+      border-radius: 6px;
+    }
+    #surface [data-field-control][aria-invalid="true"] { border-color: var(--error); }
+    #surface button {
+      padding: 0.45rem 0.85rem;
+      font: inherit;
+    }
+    #surface button:disabled,
+    #surface button[aria-disabled="true"] { cursor: not-allowed; }
+    #surface [data-node-type="notice"],
+    #surface [data-surface-alert] {
+      padding: 0.6rem 0.75rem;
+      border-radius: 6px;
+      border: 1px solid var(--line);
+    }
+    #surface [data-node-type="notice"][data-tone="error"],
+    #surface [data-surface-alert] {
+      border-color: var(--error);
+      background: var(--error-bg);
+    }
+    #surface [data-part="error"] { color: var(--error); font-size: 0.85rem; margin: 0; }
+    #surface [data-part="description"],
+    #surface [data-part="summary"],
+    #surface [data-part="detail"],
+    #surface [data-part="message"] { font-size: 0.85rem; opacity: 0.85; margin: 0; }
+    #surface table { width: 100%; border-collapse: collapse; border: 1px solid var(--line); }
+    #surface th,
+    #surface td { padding: 0.45rem 0.6rem; border-bottom: 1px solid var(--line); text-align: left; }
+    #surface [data-align="end"] { text-align: right; font-variant-numeric: tabular-nums; }
+    #surface [data-node-type="chart"] svg { width: 100%; max-width: 480px; height: auto; display: block; }
+    #surface [data-node-type="disclosure"] > [data-slot] { padding: 0.5rem 0.75rem; border-left: 2px solid var(--line); margin-top: 0.4rem; }
+    #surface [hidden] { display: none; }
   </style>
 </head>
 <body>
@@ -191,6 +242,7 @@
     <h1>GenUI Protocol Inspector</h1>
     <a href="./index.html">&larr; Home</a>
   </header>
+  <main>
   <p>
     Choose a built-in interface or paste a JSON recording, then step through events locally.
     No network calls are made.
@@ -210,10 +262,11 @@
     </label>
     <button id="prev" type="button">Prev</button>
     <button id="next" type="button">Next</button>
-    <label>
-      Event <input id="slider" type="range" min="0" max="0" value="0" />
+    <span class="range-control">
+      <label for="slider">Event</label>
+      <input id="slider" type="range" min="0" max="0" value="0" aria-valuetext="Event 0 of 0" />
       <span id="step-label">0 / 0</span>
-    </label>
+    </span>
     <label>
       <input id="apply-steps" type="checkbox" checked /> Run fixture inputs &amp; actions
     </label>
@@ -221,11 +274,12 @@
 
   <section class="panel">
     <h2>Paste Recording (<code>open-genui-recording</code> v1 or JSON event array)</h2>
+    <label class="field-label" for="recording-input">Recording JSON</label>
     <textarea id="recording-input" placeholder='{"format":"open-genui-recording","version":1,"dropped":0,"events":[...]}'></textarea>
     <div class="row">
       <button id="load-recording" type="button">Load pasted recording</button>
       <button id="export-redacted" type="button">Copy redacted recording JSON</button>
-      <span id="recording-status"></span>
+      <span id="recording-status" role="status" aria-live="polite"></span>
     </div>
     <p id="parse-error" class="error-msg" role="alert" hidden></p>
   </section>
@@ -234,7 +288,7 @@
     <section class="panel">
       <h2>Rendered Surface <span id="status-badge" class="badge"></span></h2>
       <div id="surface"></div>
-      <div id="action-log" class="log"></div>
+      <div id="action-log" class="log" role="status" aria-live="polite"></div>
     </section>
 
     <section class="panel">
@@ -254,6 +308,7 @@
       <pre id="event-json"></pre>
     </section>
   </div>
+  </main>
 
   <script type="module">
     const [surfaceMod, domMod, inspectMod, fixtureMod] = await Promise.all([
@@ -327,6 +382,7 @@
       const clamped = Math.max(0, Math.min(total, stepCount))
       slider.value = String(clamped)
       stepLabel.textContent = `${clamped} / ${total}`
+      slider.setAttribute("aria-valuetext", `Event ${clamped} of ${total}`)
       prevBtn.disabled = clamped <= 0
       nextBtn.disabled = clamped >= total
 
@@ -436,13 +492,24 @@
       }
     })
 
-    exportBtn.addEventListener("click", () => {
+    exportBtn.addEventListener("click", async () => {
       if (!currentRecording) return
       const rec = createRecorder({ redact: true, now: () => 0 })
       for (const item of currentRecording.events) rec.record(item.event)
       const json = JSON.stringify(rec.recording(), null, 2)
       recordingInput.value = json
-      recordingStatus.textContent = "Wrote redacted recording JSON into the text box."
+      let copied = false
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        try {
+          await navigator.clipboard.writeText(json)
+          copied = true
+        } catch {
+          copied = false
+        }
+      }
+      recordingStatus.textContent = copied
+        ? "Copied redacted recording JSON to clipboard and wrote it into the text box."
+        : "Wrote redacted recording JSON into the text box (clipboard unavailable)."
     })
 
     controls.inert = false
