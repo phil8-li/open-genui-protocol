@@ -335,7 +335,7 @@ const actionLog = document.querySelector("#action-log")
 assert(document.querySelector('#surface input[data-field-input="delivery-note"]') === noteInput, "delivery-note DOM node must stay the same")
 assert(document.activeElement === noteInput, "focus must stay on delivery-note after delayed price + IME")
 assert(Number(slider.value) === 1, "delayed price update must have moved to step 1, got: " + slider.value)
-assert(noteInput.value.includes("你好") && noteInput.value.includes("日本語"), "final value must contain 你好 and 日本語, got: " + noteInput.value)
+assert(noteInput.value === "你好 日本語", "final value must be exactly 你好 日本語, got: " + JSON.stringify(noteInput.value))
 assert(document.querySelector("#text-fallback").textContent.includes(noteInput.value), "renderText fallback must reflect committed Chinese + Japanese draft")
 
 // Invalid batch rollback

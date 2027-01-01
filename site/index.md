@@ -27,7 +27,7 @@ For nested interfaces with tables, charts, user values and actions:
 
 - `@phil8-li/open-genui-protocol/surface`: the headless session. It puts events in order, keeps what the user typed, gives each action an id and a result, and saves a checkpoint.
 - `@phil8-li/open-genui-protocol/compile`: the streaming compiler from Markdown, declarative tags, and safe reactive state to protocol 2 events.
-- `@phil8-li/open-genui-protocol/dom`, `@phil8-li/open-genui-protocol/theme`, and `@phil8-li/open-genui-protocol/react`: draw a session with 25 built-in DOM components (plus an optional zero-specificity stylesheet), or with your React components.
+- `@phil8-li/open-genui-protocol/dom`, `@phil8-li/open-genui-protocol/dom-core`, `@phil8-li/open-genui-protocol/theme`, and `@phil8-li/open-genui-protocol/react`: draw a session with 25 built-in DOM components (or 13 core components via `./dom-core`, 47.7% smaller), an optional zero-specificity stylesheet, or your React components.
 - `@phil8-li/open-genui-protocol/inspect`: record, redact, replay, and describe a stream. Try the [inspector](https://phil8-li.github.io/open-genui-protocol/inspector.html).
 
 For flat surfaces, as in the standalone replay:
@@ -41,7 +41,7 @@ By default, an event of a flat surface can contain up to 512 KiB of JSON, an upd
 ## Compatibility and boundaries
 
 - **Version & maturity:** `v0.5.0` (active 0.x release; 0.1.0 consumers continue to compile, and protocol 1 events still work in `./surface`).
-- **What was tested (see docs/COMPATIBILITY.md):** Node.js 22 and 24 locally on Linux for 0.3.0 (plus 22, 24, and 26 in CI), TypeScript 5.9, React 19 (and React 18 on the server), esbuild, and Chromium 153 / Chrome 159. Safari, Firefox, mobile touch keypads, system IMEs, screen readers, and native UIKit/Compose renderers are not yet verified or shipped.
+- **What was tested (see docs/COMPATIBILITY.md):** Node.js 22, 24, and 26 (CI and local), TypeScript 5.9, React 19 (and React 18 on the server), Chrome 159/160, Firefox 162, and WebKitGTK 2.52.6 (with trusted browser IME events in Chrome and WebKitGTK, simulated IME events in Firefox, and ARIA/AXTree checks). Safari as an application, physical mobile touch keypads, OS system IMEs, screen readers, and native UIKit/Compose renderers are not yet verified or shipped.
 - **Host boundary:** Limit frame bytes before parsing JSON. Validate custom node schemas, scope drafts to a session and surface, and authorize each action in the host application. A model cannot grant permission to act.
 
 ## Get started
@@ -52,7 +52,7 @@ Install `@phil8-li/open-genui-protocol@0.5.0` from its pinned GitHub tarball (no
 npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/b493a62c948b88f4ea0c3a0588085ed3dcdd8803
 ```
 
-Or clone and test from source with Git, npm and Node.js 22 or newer (CI uses Node.js 22, 24 and 26). The MIT-licensed library has no runtime dependencies and 9 ES module entry points. The suite has 617 Node tests.
+Or clone and test from source with Git, npm and Node.js 22 or newer (CI uses Node.js 22, 24 and 26). The MIT-licensed library has no runtime dependencies and 10 ES module entry points. The suite has 640 Node tests.
 
 ```sh
 git clone https://github.com/phil8-li/open-genui-protocol.git

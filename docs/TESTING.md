@@ -17,6 +17,7 @@ The time is one run on a busy development machine (Apple M5 Pro), with the build
 | `npm run test:smoke` | 35 s | Legacy `example.mjs`, `examples/headless.mjs`, and `examples/end-to-end-card/run.mjs` run. |
 | `npm test`, `npm run test:regression` | 52 s | Build, then every test in `test.mjs` and `tests/*.test.mjs` |
 | `npm run test:integration` | 75 s | Six scripts in a real Chromium: the main entry, a composition, `./dom` with `./react`, `inspector.html` and the quick start of the README, `ComparableTableCard`, `VirtualizedTable` (100k × 10), and the project site. Needs `CHROME_BIN`. |
+| `npm run test:cross-browser` | 25 s | `tests/cross-browser-ime-a11y.mjs`: runs `replay.html`, `inspector.html`, Chinese/Japanese IME + live updates, and ARIA checks across Chrome, Firefox, and WebKit (Playwright WebKit or native WebKitGTK 4.1 on Linux). |
 | `npm run test:compatibility` | 75 s | Packs the archive and installs it in empty folders, with and without React. Consumers of 0.1.0, 0.2.0, 0.4.0, and 0.5.0 compile and run, and the README's first copy-paste `card.mjs` runs verbatim. |
 | `npm run test:performance` | 54 s | Old and new paths in turn. Needs the full Git history. |
 | `npm run test:stress` | 51 s | 30 seconds of events in real time with loss, repeats, late events and a busy user |
@@ -56,7 +57,8 @@ Two long random tests have a switch for quick local work: `SURFACE_RANDOM_OPS` (
 | `tests/perf-v04.test.mjs` | The same answers as 0.3.0 for 100,000 random operations, frozen results, and growth of the cost |
 | `tests/surface-scope.test.mjs` | Host scopes, `setScope`, `inputRetention: "visible"`, password redaction, `missing_epoch` (5, 6, 7, 11, 13) |
 | `tests/surface-adversarial.test.mjs` | Seeded multi-scope traces across fixed and shuffled orders, five-surface isolation checks, and independent controls (5, 6, 7, 11, 13) |
-| `tests/dom-surface.test.mjs`, `tests/surface-browser.mjs` | `./dom` and `./react`, on a simulated DOM and in Chromium |
+| `tests/dom-surface.test.mjs`, `tests/dom-core.test.mjs`, `tests/dom-ime-crossbrowser.test.mjs`, `tests/surface-browser.mjs`, `tests/cross-browser-ime-a11y.mjs` | `./dom`, `./dom-core`, and `./react` on a simulated DOM and across Chrome, Firefox, and WebKitGTK (IME, `replay.html`, `inspector.html`, ARIA) |
+| `tests/drafts-survive.test.mjs` | 10,000 random schedules (`SURFACE_DRAFT_SCHEDULES`) of update, typing/IME, focus, table sorting, reconnecting, and single-execution action clicks (1, 2, 5, 6, 7) |
 | `tests/dom-scope-ime.test.mjs` | `./dom` opening-bound controls, deferred composition cleanup, focus recovery, password conflict masking, and `./react` view-keyed remounting (8, 13) |
 | `tests/flat-recovery.test.mjs`, `tests/flat-input.test.mjs` | New options of the main entry |
 | `tests/tree-operations.test.mjs` | New operations of `./tree` against a simple reference tree |
@@ -67,7 +69,7 @@ Two long random tests have a switch for quick local work: `SURFACE_RANDOM_OPS` (
 | `tests/inspect.test.mjs`, `tests/interfaces.test.mjs` | Recorder, redaction and inspector, and nine complete interfaces |
 | `tests/size.test.mjs` | The size budgets |
 | `tests/docs.test.mjs` | Every code sample runs, every public name and code is documented, every link has a target, and every lockfile has public addresses only |
-| `tests/packed-consumer.mjs`, `fixtures/consumer*.mts` | The packed archive and README first-step verbatim execution |
+| `tests/front-door.mjs`, `tests/front-door.test.mjs`, `tests/packed-consumer.mjs`, `fixtures/consumer*.mts` | The packed archive and README install line + first-step verification against the pinned commit |
 
 The numbers are those of the [invariants](ARCHITECTURE.md#invariants). Random tests use the seed 20261223, so a failure repeats.
 

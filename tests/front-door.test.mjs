@@ -39,9 +39,10 @@ test("front-door check fails when a README entry point is missing from the pinne
 })
 
 test("front-door strict-dist check fails when pinned commit has stale dist/ compared to HEAD", (t) => {
-  if (!ensureCommit(t, "b493a62c948b88f4ea0c3a0588085ed3dcdd8803")) return
+  const olderSameExports = "b29bf9fc256c16516ba92227a058cb0e94cea38c"
+  if (!ensureCommit(t, olderSameExports)) return
   assert.throws(
-    () => runFrontDoorCheck({ rootDir, readmeText, commitOverride: "b493a62c948b88f4ea0c3a0588085ed3dcdd8803", strictDist: true }),
+    () => runFrontDoorCheck({ rootDir, readmeText, commitOverride: olderSameExports, strictDist: true }),
     /stale dist\/ compared to HEAD/,
   )
 })

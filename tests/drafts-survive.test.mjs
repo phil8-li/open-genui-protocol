@@ -194,7 +194,7 @@ function countListenersDeep(el) {
 
 function runSchedule(scheduleIndex, rng) {
   const withMoveBefore = scheduleIndex % 2 === 0
-  const asyncAction = scheduleIndex % 2 === 1
+  const asyncAction = scheduleIndex % 4 >= 2
   const epoch = "run-1"
   let composingField = null
   let composingEl = null

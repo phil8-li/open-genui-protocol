@@ -14,7 +14,7 @@ function flag(name, fallback = null) {
 }
 
 const rootDir = resolve(new URL("..", import.meta.url).pathname.replaceAll("%20", " "))
-const entriesFlag = flag("entries", "surface,compile,dom,theme,react,inspect")
+const entriesFlag = flag("entries", "surface,compile,dom,dom-core,theme,react,inspect")
 const extraEntries = entriesFlag.split(",").map((s) => s.trim()).filter(Boolean)
 
 const baseTmp = flag("tmp", tmpdir())

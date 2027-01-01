@@ -101,7 +101,7 @@
       "url": "https://phil8-li.github.io/open-genui-protocol/",
       "name": "Open GenUI Protocol — Streaming intelligent UI without losing focus",
       "description": "Open GenUI Protocol v0.5.0 is an MIT TypeScript library for streaming Markdown, plain comparable tables, declarative JSX primitives, reactive state, atomic whole-surface validation, and 1M-cell windowed grids into coherent browser UI without losing user drafts or focus.",
-      "dateModified": "2026-12-29",
+      "dateModified": "2027-01-01",
       "inLanguage": "en",
       "isPartOf": {
         "@id": "https://phil8-li.github.io/open-genui-protocol/#website"
@@ -312,7 +312,7 @@
         </li>
         <li>
           <h3 class="sub-title">Save this as <code>index.html</code></h3>
-          <p>A booking form arrives, the price drops after four seconds, and the button becomes active after eight.</p>
+          <p>A booking form arrives, the price drops after three seconds, and the button becomes active after four.</p>
           <figure class="code">
             <figcaption class="code-bar"><span>index.html</span><button class="copy" type="button" disabled data-copy data-copy-from="#quickstart" aria-label="Copy index.html">Copy</button></figcaption>
             <pre tabindex="0" role="region" aria-label="index.html"><code id="quickstart">&lt;!doctype html&gt;
@@ -346,8 +346,8 @@
       { id: &quot;sum&quot;, type: &quot;text&quot;, text: { $bind: &quot;/total&quot; } },
       { id: &quot;book&quot;, type: &quot;button&quot;, text: &quot;Book&quot;, action: { name: &quot;book&quot;, args: { who: { $input: &quot;name&quot; }, total: { $bind: &quot;/total&quot; } } } },
     ] } })
-    setTimeout(() =&gt; send(&quot;surface.updated&quot;, { baseRevision: 0, nextRevision: 1, patch: [{ op: &quot;data&quot;, path: &quot;/total&quot;, value: &quot;$118&quot; }] }), 4000)
-    setTimeout(() =&gt; send(&quot;surface.completed&quot;, { revision: 1 }), 8000)
+    setTimeout(() =&gt; send(&quot;surface.updated&quot;, { baseRevision: 0, nextRevision: 1, patch: [{ op: &quot;data&quot;, path: &quot;/total&quot;, value: &quot;$118&quot; }] }), 3000)
+    setTimeout(() =&gt; send(&quot;surface.completed&quot;, { revision: 1 }), 4000)
   &lt;/script&gt;
 &lt;/body&gt;
 &lt;/html&gt;</code></pre>
@@ -362,7 +362,7 @@
           </figure>
         </li>
       </ol>
-      <p class="after">Open <code>http://127.0.0.1:8080/</code> and type a name right away. The total goes from $120 to $118 while your text stays put. After eight seconds, you can press Book.</p>
+      <p class="after">Open <code>http://127.0.0.1:8080/</code> and type a name right away. The total goes from $120 to $118 while your text stays put. After four seconds, you can press Book.</p>
       <div class="links"><a class="link" href="./setup.md">Setup guide for people and coding agents</a></div>
     </section>
 
@@ -371,13 +371,13 @@
       <div class="proof" data-width="rows" data-reveal>
         <ul class="facts" id="facts">
           <li><b>25</b> core components</li>
-          <li><b>33.0 KB</b> session and DOM renderer, after gzip</li>
+          <li><b>59.7 KB</b> session and core DOM, shipped gzip</li>
           <li><b>Node.js 22+</b> for the tools</li>
           <li><b>0</b> runtime dependencies</li>
         </ul>
-        <p class="facts-source">617 Node tests, 9 ES module entry points, and a deterministic replay of recorded events.</p>
+        <p class="facts-source">640 Node tests, 10 ES module entry points, and a deterministic replay of recorded events.</p>
       </div>
-      <p class="limit">Tested in Chromium. Firefox, the Safari app and screen readers are not tested yet.</p>
+      <p class="limit">Tested in Chrome, Firefox, and WebKitGTK. Safari as an application, physical mobile keypads, OS input methods, and screen readers are not tested yet.</p>
       <div class="links">
         <a class="link" href="https://github.com/phil8-li/open-genui-protocol/blob/main/docs/COMPATIBILITY.md">Tested versions and limits</a>
         <a class="link" href="./compare/">Compare the alternatives</a>

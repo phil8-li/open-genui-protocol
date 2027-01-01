@@ -62,6 +62,6 @@ Open GenUI Protocol is not published on the npm registry. Install v0.5.0 directl
 
 ### Which browsers, frameworks, and protocol versions are compatible?
 
-Node.js 22, 24, and 26, TypeScript 5.9, React 19 (and React 18 on the server), and Chromium 153 / Chrome 159 are tested. Protocol 2 sessions in ./surface also read protocol 1 events, and 0.1.0 consumers continue to compile without changes. Safari, Firefox, mobile touch keypads, system IMEs, screen readers, and native UIKit/Compose renderers are not yet verified or shipped.
+Node.js 22, 24, and 26, TypeScript 5.9, React 19 (and React 18 on the server), Chrome 159/160, Firefox 162, and WebKitGTK 2.52.6 are tested (with trusted browser IME events in Chrome and WebKitGTK, simulated IME events in Firefox, and ARIA/accessibility tree checks). Protocol 2 sessions in ./surface also read protocol 1 events, and 0.1.0 consumers continue to compile without changes. Safari as an application on macOS, mobile touch keypads, OS system IMEs, screen readers (VoiceOver/NVDA), and native UIKit/Compose renderers are not yet verified or shipped.
 
 [Checkout studio](https://phil8-li.github.io/open-genui-protocol/#demo) · [Renderer source](https://github.com/phil8-li/open-genui-protocol/blob/main/src/index.ts) · [Test cases](https://github.com/phil8-li/open-genui-protocol/blob/main/test.mjs)

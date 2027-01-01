@@ -29,7 +29,7 @@
 - `src/actions.ts` makes action ids and holds the list of sent actions.
 - `src/surface.ts` joins them: order of events, user values, actions, checkpoint.
 - `src/expr.ts` and `src/compile.ts` turn a text into events. They never import the session. Expressions stay in the compiler: a node gets `{ "$state": "=3" }`, and the compiler writes the result of its third calculation under that name.
-- `src/dom.ts` and `src/react.ts` read a `SurfaceView` and never import the session at run time.
+- `src/dom-engine.ts`, `src/dom-core.ts`, `src/dom.ts`, and `src/react.ts` read a `SurfaceView` and never import the session at run time. `./dom-core` mounts the 13 original components without loading `src/dom-primitives.ts` or `src/sandbox-css.ts`; `./dom` wraps the same engine with all 25 built-in components.
 - `src/index.ts` is protocol 1. `src/tree.ts` is the tree of your own types. Neither uses the session.
 
 ## Who owns what

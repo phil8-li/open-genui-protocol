@@ -5,7 +5,7 @@ These are development machine numbers. They are not from a phone, a slow laptop 
 | | |
 | --- | --- |
 | Before | 0.1.0, commit `5c7de43` |
-| After | Speed and memory: commit `88a4514`, before 0.2.0 was released. The released version checks more before an action is sent: the two in turn gave median ratios of 0.98 to 1.16 for one `set` and 0.99 to 1.02 for the batch of 256 inserts, and one version against itself 0.98 to 1.07. Shipped gzip sizes: 0.3.0 (minified bundles last measured with esbuild 0.28.1 at 0.2.1). |
+| After | Speed and memory: commit `88a4514`, before 0.2.0 was released. The released version checks more before an action is sent: the two in turn gave median ratios of 0.98 to 1.16 for one `set` and 0.99 to 1.02 for the batch of 256 inserts, and one version against itself 0.98 to 1.07. Shipped gzip sizes: current `main` (v0.5.0 + `./dom-core` split); minified column is historical (esbuild 0.28.1 at 0.2.1). |
 | Machine | Apple M5 Pro, 15 cores, 48 GB, macOS 27.2.1 |
 | Runtime | Node.js 24.24.0 (V8 13.6), headless Chromium 153 |
 | Load | Other jobs ran at the same time, with a load average of 85 to 210. "CPU" is the time of the main thread, without other processes. Wall time (no mark) includes them, so its p95 can be too high. |
@@ -140,21 +140,36 @@ The first two rows compare the old operation with the new one. The last row comp
 
 ## Size
 
-Bytes after gzip. "Shipped" is the entry with every file that it imports, measured directly from `dist/` (0.3.0). "Minified" is bundled with esbuild 0.28.1 (last measured at 0.2.1). React is not included.
+Bytes after gzip. "Shipped" is the entry with every file that it imports, measured directly from `dist/` (`tests/size.test.mjs`). "Minified, 0.2.1" is historical (bundled with esbuild 0.28.1 at 0.2.1, before 0.3.0–0.5.0 additions). React is not included.
 
-| Entry | Shipped, 0.1.0 | Shipped, 0.2.1 | Shipped, 0.3.0 | Shipped, 0.4.0 | Shipped, 0.5.0 | Minified, 0.2.1 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `./surface` | – | 32,433 | 33,363 | 41,492 | 43,376 | 23,572 |
-| `./compile` | – | – | – | 37,344 | 43,213 | – |
-| `./dom` | – | 15,309 | 15,502 | 31,306 | 31,306 | 10,844 |
-| `./theme` | – | – | – | 6,663 | 6,663 | – |
-| `./react` | – | 1,868 | 1,937 | 2,281 | 15,778 | 1,402 |
-| `./inspect` | – | 3,143 | 3,191 | 6,364 | 6,387 | 2,600 |
-| `.` | 27,338 | 33,992 | 33,992 | 34,055 | 34,055 | 23,921 |
-| `./events` | 4,413 | 3,905 | 3,905 | 3,905 | 3,905 | 2,979 |
-| `./tree` | 10,837 | 14,734 | 14,734 | 14,752 | 14,752 | 8,497 |
+| Entry | Shipped, 0.1.0 | Shipped, 0.2.1 | Shipped, 0.3.0 | Shipped, 0.4.0 | Shipped, 0.5.0 (`b493a62`) | Shipped, current | Budget | Minified, 0.2.1 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `./surface` | – | 32,433 | 33,363 | 41,492 | 43,376 | 43,502 | 44,678 | 23,572 |
+| `./compile` | – | – | – | 37,344 | 43,213 | 44,301 | 44,509 | – |
+| `./dom` | – | 15,309 | 15,502 | 31,306 | 31,306 | 31,656 | 32,136 | 10,844 |
+| `./dom-core` | – | – | – | – | – | 16,557 | 16,693 | – |
+| `./theme` | – | – | – | 6,663 | 6,663 | 6,665 | 6,767 | – |
+| `./react` | – | 1,868 | 1,937 | 2,281 | 15,778 | 16,174 | 16,252 | 1,402 |
+| `./inspect` | – | 3,143 | 3,191 | 6,364 | 6,387 | 6,389 | 6,555 | 2,600 |
+| `.` | 27,338 | 33,992 | 33,992 | 34,055 | 34,055 | 33,992 | 34,548 | 23,921 |
+| `./events` | 4,413 | 3,905 | 3,905 | 3,905 | 3,905 | 3,905 | 4,022 | 2,979 |
+| `./tree` | 10,837 | 14,734 | 14,734 | 14,752 | 14,752 | 14,734 | 15,053 | 8,497 |
 
-| A page that imports only | Minified, before | Minified, after |
+### Split comparison (`./dom` -> `./dom-core` and `./surface` audit)
+
+Measured directly from `dist/` with Node.js `zlib.gzipSync` for a simple answer with text, a table, and two buttons:
+
+| Entry / Combination | Before (raw / gzip) | After (raw / gzip) | Gzip delta |
+| --- | ---: | ---: | ---: |
+| `./dom` (all 25 components, unchanged exports) | 138,839 B / 31,367 B | 140,198 B / 31,656 B | +289 B (+0.9%, incl. IME/a11y fixes; under 32,136 B budget) |
+| `./dom-core` (13 core components, no extended primitives) | 138,839 B / 31,367 B (`./dom`) | 72,939 B / 16,557 B | **-14,810 B (-47.2% vs baseline; -47.7% vs final `./dom`)** |
+| `./surface` + `./dom-core` vs `./surface` + `./dom` (separate gzip sum) | 74,869 B | 60,059 B | **-14,810 B (-19.8% vs baseline; -20.1% vs final `./dom`)** |
+| `./surface` + `./dom-core` vs `./surface` + `./dom` (single gzip stream) | 74,438 B | 59,661 B | **-14,777 B (-19.9% vs baseline; -20.2% vs final `./dom`)** |
+| `./surface` checkpoint/restore split (measured, NOT split) | 189,276 B / 43,502 B | 177,877 B / 40,942 B | -2,560 B (**-5.88%**, below 10% threshold; left in `./surface`) |
+
+Other isolated `./surface` subsystems were also measured below 10% each: protocol 1 `events.js` helper dependency (-2,797 B / -6.43%), `toFlatState` (-1,160 B / -2.67%), local reactive state (-1,065 B / -2.45%), the 12 v0.4 catalog entries (-396 B / -0.91%), and `validateSurface` (-346 B / -0.80%).
+
+| A page that imports only (historical, esbuild 0.28.1 at 0.2.1) | Minified, 0.1.0 | Minified, 0.2.1 |
 | --- | ---: | ---: |
 | `createSurfaceSession` and `mountSurface` | – | 33,004 |
 | `createSurfaceSession` and `Surface` | – | 23,679 |
@@ -164,7 +179,7 @@ Bytes after gzip. "Shipped" is the entry with every file that it imports, measur
 We wanted `./surface` at 18,432 bytes, `./dom` at 14,336 bytes, `./inspect` at 3,072 bytes and the file `tree.js` at 9,216 bytes (it has 11,115). All four targets are missed: checkpoints, the action list, recovery, the checks of what the user sees, the redaction by position and the new tree operations need the code.
 `tests/size.test.mjs` fails when an entry grows by more than 3%. Version 0.2.1 added 285 bytes to `./surface`, 353 to `./dom` and 16 to `./react` and kept the limits of 0.2.0 (`./surface` had 22 bytes left and `./dom` 70). Version 0.3.0 added 930 bytes (+2.9%) to `./surface` (budget raised to 34,364), 193 bytes (+1.3%) to `./dom` (budget raised to 15,967), 69 bytes (+3.7%) to `./react` (budget raised to 1,995), and 48 bytes (+1.5%) to `./inspect` (budget kept at 3,237); `.`, `./events`, and `./tree` are unchanged. The limits rose because host-controlled scope isolation (`scope`, `setScope`, scoped action ids, checkpoint scope checks, and `missing_epoch`), `inputRetention: "visible"`, password and metadata redaction, and the `./dom` and `./react` focus, IME composition, and view-keyed remount fixes operate on internal session and renderer state and cannot be built safely outside the library.
 Version 0.4.0 adds local values, 12 components, and the faster store to `./surface` (41,492 bytes, +24.4%, budget 42,702), the streaming compiler and expression engine in `./compile` (37,344 bytes, budget 37,822), the 12 new DOM primitives plus cached attribute/focus checks in `./dom` (31,306 bytes, +101.9%, budget 32,136), the opt-in semantic stylesheet in `./theme` (6,663 bytes, budget 6,767), child-to-parent incremental listener dispatch in `./react` (2,281 bytes, +17.8%, budget 2,350), and `describeSurface`/`createNativeAdapter` plus new enum redaction in `./inspect` (6,364 bytes, +99.4%, budget 6,555). `.`, `./events`, and `./tree` remain within their existing budgets.
-Version 0.5.0 adds whole-surface atomic `validateSurface` rollback to `./surface` (43,376 bytes, +4.5%, budget 44,678), `compilePlainTable` and shared `table-text.js` to `./compile` (43,213 bytes, +15.7%, budget 44,509), and `ComparableTableCard`, `createTableWindow`, and `VirtualizedTable` to `./react` (15,778 bytes, budget 16,252). `./inspect` adds one explanation line for `validation_failed` (6,387 bytes, +23 B, within existing budget 6,555). `.`, `./events`, `./tree`, `./dom`, and `./theme` are unchanged.
+Version 0.5.0 (`b493a62`) added whole-surface atomic `validateSurface` rollback to `./surface` (43,376 bytes, +4.5%, budget 44,678), `compilePlainTable` and shared `table-text.js` to `./compile` (43,213 bytes, +15.7%, budget 44,509), and `ComparableTableCard`, `createTableWindow`, and `VirtualizedTable` to `./react` (15,778 bytes, budget 16,252). Follow-up PR #2 fixes and the `./dom-core` split + cross-browser IME/a11y fixes bring shipped gzip sizes to `./surface` 43,502 B, `./compile` 44,301 B, `./dom` 31,656 B, `./dom-core` 16,557 B (budget 16,693), `./theme` 6,665 B, `./react` 16,174 B, `./inspect` 6,389 B, `.` 33,992 B, `./events` 3,905 B, and `./tree` 14,734 B — all within their existing budgets without raising any prior limit.
 
 ## What to expect at scale
 

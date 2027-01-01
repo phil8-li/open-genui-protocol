@@ -117,7 +117,7 @@ For nested interfaces with tables, charts, user values and actions:
 
 - \`${pkg.name}/surface\`: the headless session. It puts events in order, keeps what the user typed, gives each action an id and a result, and saves a checkpoint.
 - \`${pkg.name}/compile\`: the streaming compiler from Markdown, declarative tags, and safe reactive state to protocol 2 events.
-- \`${pkg.name}/dom\`, \`${pkg.name}/theme\`, and \`${pkg.name}/react\`: draw a session with 25 built-in DOM components (plus an optional zero-specificity stylesheet), or with your React components.
+- \`${pkg.name}/dom\`, \`${pkg.name}/dom-core\`, \`${pkg.name}/theme\`, and \`${pkg.name}/react\`: draw a session with 25 built-in DOM components (or 13 core components via \`./dom-core\`, 47.7% smaller), an optional zero-specificity stylesheet, or your React components.
 - \`${pkg.name}/inspect\`: record, redact, replay, and describe a stream. Try the [inspector](${url}inspector.html).
 
 For flat surfaces, as in the standalone replay:
@@ -131,7 +131,7 @@ ${e.limits} An update must advance the base revision by one. If any patch fails,
 ## Compatibility and boundaries
 
 - **Version & maturity:** \`v${version}\` (active 0.x release; 0.1.0 consumers continue to compile, and protocol 1 events still work in \`./surface\`).
-- **What was tested (see docs/COMPATIBILITY.md):** Node.js 22 and 24 locally on Linux for 0.3.0 (plus 22, 24, and 26 in CI), TypeScript 5.9, React 19 (and React 18 on the server), esbuild, and Chromium 153 / Chrome 159. Safari, Firefox, mobile touch keypads, system IMEs, screen readers, and native UIKit/Compose renderers are not yet verified or shipped.
+- **What was tested (see docs/COMPATIBILITY.md):** Node.js 22, 24, and 26 (CI and local), TypeScript 5.9, React 19 (and React 18 on the server), Chrome 159/160, Firefox 162, and WebKitGTK 2.52.6 (with trusted browser IME events in Chrome and WebKitGTK, simulated IME events in Firefox, and ARIA/AXTree checks). Safari as an application, physical mobile touch keypads, OS system IMEs, screen readers, and native UIKit/Compose renderers are not yet verified or shipped.
 - **Host boundary:** ${e.boundary}
 
 ## Get started

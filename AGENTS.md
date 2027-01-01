@@ -13,7 +13,7 @@ If you only use the package, read [README.md](README.md) and [docs/PROTOCOL.md](
 | `src/protocol.ts`, `src/live-tree.ts`, `src/components.ts`, `src/actions.ts` | Reader, store, catalog rules, action list. Internal |
 | `src/catalog.ts` | The 25 core components |
 | `src/compile.ts`, `src/expr.ts`, `src/table-text.ts`, `src/plain-table.ts`, `src/plain-table-types.ts` | Entry `./compile`: text of a model and plain Markdown/JSON tables to events. They import `protocol.ts` and `events.ts`, never the session. |
-| `src/dom.ts`, `src/dom-primitives.ts`, `src/theme.ts`, `src/sandbox-css.ts`, `src/react.ts`, `src/react-comparable-table.ts`, `src/react-virtual-table.ts`, `src/table-window.ts`, `src/inspect.ts`, `src/native-adapter.ts` | Entries `./dom`, `./theme`, `./react`, `./inspect`. They import only types from the session. |
+| `src/dom.ts`, `src/dom-core.ts`, `src/dom-engine.ts`, `src/dom-primitives.ts`, `src/theme.ts`, `src/sandbox-css.ts`, `src/react.ts`, `src/react-comparable-table.ts`, `src/react-virtual-table.ts`, `src/table-window.ts`, `src/inspect.ts`, `src/native-adapter.ts` | Entries `./dom`, `./dom-core`, `./theme`, `./react`, `./inspect`. They import only types from the session. |
 | `src/index.ts`, `src/events.ts` | Protocol 1. Entries `.` and `./events` |
 | `src/tree.ts` | Entry `./tree`. The session does not use it. |
 | `dist/` | Built and committed. Never edit it. |
@@ -70,8 +70,8 @@ If a needed change passes a size limit, measure again and change the number in t
 There is no registered npm package. A release is a commit on `main` that the README names.
 
 1. Set `version` in `package.json` and in `package-lock.json`, and write the section in `CHANGELOG.md`.
-2. Run the commands above on Node.js 22, 24 and 26, then `node site/aeo-gen.mjs` and the [site checks](docs/TESTING.md#project-site).
-3. Commit. Then run `node site/pin.mjs <that commit>` and `node site/aeo-gen.mjs`, and commit that alone. It puts the full id into every install command. `node site/aeo-audit.mjs` fails while the pinned commit has another version. Keep the pinned commit in the history: merge without a squash, or pin again.
+2. Run the commands above on Node.js 22, 24 and 26, then `node site/aeo-gen.mjs` and the [site checks](docs/TESTING.md#project-site). Note that if `version` or the README's entry list changed, `tests/front-door.test.mjs` and `site/aeo-audit.mjs` will report the old pin until step 3.
+3. Commit. Then run `node site/pin.mjs <that commit>` and `node site/aeo-gen.mjs`, and commit that alone. It puts the full id into every install command. After the pin commit, re-run `npm test`, `node tests/front-door.mjs --strict-dist`, and `node site/aeo-audit.mjs`. Keep the pinned commit in the history: merge without a squash, or pin again.
 4. Push both commits together, because the pages go out from `main`. After the push, wait for both workflows. Install the new address in an empty folder and open the quick start.
 
 ## Known traps

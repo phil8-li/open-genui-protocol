@@ -1,7 +1,7 @@
 {
   "name": "Open GenUI Protocol",
   "version": "0.5.0",
-  "nodeTests": 617,
+  "nodeTests": 640,
   "pinnedCommit": "b493a62c948b88f4ea0c3a0588085ed3dcdd8803",
   "author": {
     "name": "Phil Li",
@@ -21,14 +21,14 @@
   "image": "og.jpg",
   "imageAlt": "A single editable promo code field showing SUMMER inside a horizontal band of cool light on black, beside a live $129.00 total",
   "modified": {
-    "": "2026-12-29",
-    "compare/": "2026-12-29",
-    "index.md": "2026-12-28",
-    "compare/index.md": "2026-12-27",
-    "setup.md": "2026-12-29",
-    "llms.txt": "2026-12-27",
-    "llms-full.txt": "2026-12-29",
-    "replay.html": "2026-12-28"
+    "": "2027-01-01",
+    "compare/": "2027-01-01",
+    "index.md": "2027-01-01",
+    "compare/index.md": "2027-01-01",
+    "setup.md": "2027-01-01",
+    "llms.txt": "2027-01-01",
+    "llms-full.txt": "2027-01-01",
+    "replay.html": "2027-01-01"
   },
   "commands": ["npm ci", "npm run typecheck", "npm test"],
   "limits": "By default, an event of a flat surface can contain up to 512 KiB of JSON, an update can carry 1 to 256 patches, and the surface can hold up to 128 items. A nested surface can take events up to 4 MiB and hold up to 10,000 nodes.",
@@ -64,6 +64,6 @@
     ["Can I render without a browser?", "Yes. The renderText function produces a plain-text view from a surface state. Use it for a transcript or a fallback where controls are unavailable."],
     ["What does the library depend on?", "The MIT-licensed package has no runtime dependencies. React is an optional peer for the React adapter only. Use Node.js 22 or newer to build and test it. The DOM renderers need a DOM."],
     ["How do I install Open GenUI Protocol v0.5.0?", "Open GenUI Protocol is not published on the npm registry. Install v0.5.0 directly from its pinned GitHub tarball URL with npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/b493a62c948b88f4ea0c3a0588085ed3dcdd8803. It requires Node.js 22+ for tooling and ships ES2022 modules with zero runtime dependencies."],
-    ["Which browsers, frameworks, and protocol versions are compatible?", "Node.js 22, 24, and 26, TypeScript 5.9, React 19 (and React 18 on the server), and Chromium 153 / Chrome 159 are tested. Protocol 2 sessions in ./surface also read protocol 1 events, and 0.1.0 consumers continue to compile without changes. Safari, Firefox, mobile touch keypads, system IMEs, screen readers, and native UIKit/Compose renderers are not yet verified or shipped."]
+    ["Which browsers, frameworks, and protocol versions are compatible?", "Node.js 22, 24, and 26, TypeScript 5.9, React 19 (and React 18 on the server), Chrome 159/160, Firefox 162, and WebKitGTK 2.52.6 are tested (with trusted browser IME events in Chrome and WebKitGTK, simulated IME events in Firefox, and ARIA/accessibility tree checks). Protocol 2 sessions in ./surface also read protocol 1 events, and 0.1.0 consumers continue to compile without changes. Safari as an application on macOS, mobile touch keypads, OS system IMEs, screen readers (VoiceOver/NVDA), and native UIKit/Compose renderers are not yet verified or shipped."]
   ]
 }

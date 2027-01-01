@@ -4,10 +4,10 @@ For the next maintainer. How to work on the code is in [AGENTS.md](../AGENTS.md)
 
 ## State
 
-Version 0.5.0 ships nine ES module entry points across two protocol generations with zero runtime dependencies (React is an optional peer for `./react`):
+Version 0.5.0 ships ten ES module entry points across two protocol generations with zero runtime dependencies (React is an optional peer for `./react`):
 
 - **Protocol 1 (frozen contract)**: `.`, `./events`, and `./tree`, from 0.1.0. Bugfixes only; do not add new features or remove exports. Legacy `example.mjs`, root `index.html`, `fixtures/consumer.mts`, `test.mjs`, `tests/tree-events.test.mjs`, and `tests/renderer-conflicts.test.mjs` remain intact.
-- **Protocol 2 (active)**: `./surface`, `./compile`, `./dom`, `./theme`, `./react`, and `./inspect`. All new work lands here.
+- **Protocol 2 (active)**: `./surface`, `./compile`, `./dom`, `./dom-core`, `./theme`, `./react`, and `./inspect`. All new work lands here.
 
 ## Checked for 0.4.0
 
@@ -34,11 +34,11 @@ Version 0.5.0 ships nine ES module entry points across two protocol generations 
 - **End-to-End Example & Onboarding**:
   - `examples/end-to-end-card/` (zero paid model): headless `run.mjs` wired into `npm run test:smoke` + browser page using `@phil8-li/open-design-system`'s `ProposalBlock` and `DocumentLink` (pinned to `ee0f5a3`), proving disconnect/replay single-card rendering, `too_large` & `malformed_json` plain-text fallbacks, single-execution idempotency on rapid double-click, and stale revision / stale action-failure rejection.
   - `README.md` Protocol 2 `card.mjs` first step extracted and executed verbatim in a clean empty directory against the packed tarball inside `tests/packed-consumer.mjs` (static markup only, without timing the setup or fetching the install URL) alongside `consumer.mts` (0.1.0), `consumer-session.mts` (0.2.0), `consumer-v04.mts` (0.4.0), and `consumer-v05.mts` (0.5.0).
-  - Full unit suite: **617 tests**, rebuilt `dist/`, `site/check.mjs --only static`, and `site/aeo-gen.mjs --check`.
+  - Full unit suite: **640 tests** (including `./dom-core`, cross-browser IME/a11y unit tests, 10,000-order `drafts-survive.test.mjs`, and pinned-commit `front-door.test.mjs`), rebuilt `dist/`, `tests/cross-browser-ime-a11y.mjs` across Chrome 159 / Firefox 162 / WebKitGTK 2.52.6, `site/check.mjs --only static`, `site/aeo-gen.mjs --check`, and `site/aeo-audit.mjs`.
 
 ## Not checked, or open gaps
 
-- Everything that [COMPATIBILITY.md](COMPATIBILITY.md) marks as not tested: Safari as an application, Firefox, physical mobile touch keypads, system input methods, real assistive technology / screen readers (Chromium AXTree proves ARIA semantics only), and React 18 in a browser.
+- Everything that [COMPATIBILITY.md](COMPATIBILITY.md) marks as not tested: Safari as an application on macOS, physical mobile touch keypads, OS system input methods, real assistive technology / screen readers (Chrome AXTree and Playwright `ariaSnapshot` prove ARIA semantics only), and React 18 in a browser.
 - `examples/end-to-end-card/` streams bare Protocol 2 events through `src/feed.mjs`; chat reply-profile envelope framing waits on `open-resumable-chat-stream` PR #1 merging `examples/reply-profile/` to `main`.
 - Pre-release pin step: after merging to `main`, run `node site/pin.mjs <release commit> && node site/aeo-gen.mjs` in its own commit (see [AGENTS.md](../AGENTS.md#release)) so `node site/aeo-audit.mjs` clears the pinned-commit version check.
 - Local verification ran on Node.js v26.8.2 and Chrome 160 on macOS; run CI across Node.js 22, 24, and 26 on Linux before publishing.

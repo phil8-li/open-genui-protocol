@@ -4,6 +4,17 @@ There are no tags and no npm releases. A version is a commit on `main`.
 
 ## Unreleased
 
+### Added
+
+- `./dom-core`: lean drop-in DOM renderer entry (`16,557 B` shipped gzip, budget `16,693`) for the 13 original components (`group`, `heading`, `text`, `notice`, `button`, `field`, `checkbox`, `disclosure`, `progress`, `table`, `row`, `chart`, `asset`) without importing the 12 extended v0.4 primitives (`dom-primitives.js`) or `sandbox-css.js` — 47.7% smaller than `./dom` (`31,656 B`) and 20.1% smaller combined with `./surface` (`60,059 B` separate / `59,661 B` combined gzip vs `75,158 B` / `74,740 B`). Container fallback nodes (`card`, `tabs`, `tab`) keep their child slots intact so nested core fields and buttons stay mounted. Released `./dom` exports and behavior are unchanged.
+- `tests/drafts-survive.test.mjs`: 10,000 seeded random schedules (`SURFACE_DRAFT_SCHEDULES`) interleaving updates, typing/IME, focus, table sorting, reconnecting, and rapid/pending button clicks, verifying focus and caret stay, drafts survive in DOM/session/checkpoint, and no action runs twice.
+- `tests/front-door.mjs` & `tests/front-door.test.mjs` (wired into `npm run test:compatibility`): extracts the `README.md` install line, first `js` example (`card.mjs`), and Public entry points table, installs the pinned commit in an empty directory, checks output promises and entry/export parity, and fails when `README.md` advertises something the pinned commit lacks (`--strict-dist` verifies byte-identical `dist/`; `--live` installs from GitHub).
+- `tests/cross-browser-ime-a11y.mjs` & `tests/webkit-gtk-runner.py` (`npm run test:cross-browser`): cross-browser verification across Chrome 159, Firefox 162, and WebKitGTK 2.52.6 covering `replay.html`, `inspector.html`, trusted Chinese/Japanese IME (Chrome CDP and WebKitGTK `WebKit2.InputMethodContext`; simulated DOM events in Firefox), and ARIA/`ariaSnapshot`/`AXTree` checks.
+
+### Changed
+
+- Updated `docs/ROADMAP.md`, `docs/PERFORMANCE.md`, `docs/COMPATIBILITY.md`, `README.md`, and `site/` to reflect current measured shipped gzip sizes (`./surface` 43,502 B, `./compile` 44,301 B, `./dom` 31,656 B, `./dom-core` 16,557 B, `./theme` 6,665 B, `./react` 16,174 B, `./inspect` 6,389 B, `.` 33,992 B, `./events` 3,905 B, `./tree` 14,734 B) with no existing size budget raised. Splitting checkpoint/restore out of `./surface` was measured at -2,560 B (-5.88%, below 10%) and left unsplit.
+
 ### Fixed
 
 - Plain tables accept complete quantities in any column order. Known trailing units take precedence over identifier words. Other bracketed qualifiers no longer hide identifiers.
@@ -11,6 +22,9 @@ There are no tags and no npm releases. A version is a commit on `main`.
 - Validation cannot change subscriptions. Table windows send a validated snapshot directly when a patch exceeds the operation or UTF-8 byte limit. Refused rows stay out until data or the request changes. Successful unchanged calls clear the previous error. Binding keys keep their literal cell values.
 - Grid announcements count the header consistently with ARIA. Table browser tests no longer assume a system browser path.
 - The example keeps the full answer on fallback. The API documents recovery notices and Proxy traps.
+- `./dom` & `./dom-core`: keep composing controls intact across `compositionend` and trailing `input` event orders without dropping `maxLength`-truncated or mid-caret committed CJK text or leaking unfinished preedit text; protect `stepper` inputs during IME composition, add `role="spinbutton"` / `aria-value*` / unit `aria-describedby`, and retain focus with `aria-disabled` on min/max boundary buttons; release `slider` drag state on document/window pointer release; detect inherited CSS `direction: rtl` in `tabs`.
+- `replay.html` & `inspector.html`: add `<main>` landmarks, explicit `<label>` for `#recording-input`, `role="status"` / `aria-live="polite"` live regions, stable slider accessible names with `aria-valuetext`, clipboard copy fallback on `#export-redacted`, and dark/light `currentColor` chart visibility in `inspector.html`.
+- `site/aeo-audit.mjs`: run the `dist/` diff check against `pinnedCommit` from the repository root instead of `site/`.
 
 ## 0.5.0
 

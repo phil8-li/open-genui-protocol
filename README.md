@@ -134,6 +134,7 @@ Next: [connect your transport](docs/PROTOCOL.md), [style the elements or use Rea
 | `@phil8-li/open-genui-protocol/surface` | The headless session for nested interfaces (protocol 2), with atomic whole-surface `validateSurface` rollback. Start here. |
 | `@phil8-li/open-genui-protocol/compile` | Streaming compiler from Markdown, tags, and reactive state to protocol 2 events, plus `compilePlainTable` for plain Markdown/JSON tables |
 | `@phil8-li/open-genui-protocol/dom` | The DOM renderer for a session (25 built-in components) |
+| `@phil8-li/open-genui-protocol/dom-core` | Lean drop-in DOM renderer for the 13 original components (`text`, `table`, `button`, `field`, `group`, etc.), 47.7% smaller than `./dom` |
 | `@phil8-li/open-genui-protocol/theme` | Optional zero-specificity light/dark semantic stylesheet for `./dom` |
 | `@phil8-li/open-genui-protocol/react` | Hooks, `Surface`, read-only `ComparableTableCard`, and 1M-cell windowed `createTableWindow` + `VirtualizedTable` |
 | `@phil8-li/open-genui-protocol/inspect` | Recording, redaction, replay, trace reading, and native descriptors |
@@ -146,8 +147,8 @@ Code for 0.1.0 compiles and runs without a change; [some behavior is better](doc
 ## Limits
 
 - An event has at most 4 MiB, 256 operations, 10,000 nodes and 64 levels in `./surface`. You can change these. The flat surface of the main entry has at most 128 items and 512 KiB. [All limits](docs/TROUBLESHOOTING.md#limits)
-- The session and the DOM renderer together are 33.0 KB (minified, gzip). [Sizes and speed](docs/PERFORMANCE.md)
-- Tested in Chromium. Firefox, Safari as an application, system input methods and screen readers are not tested. [What was tested](docs/COMPATIBILITY.md)
+- Shipped gzip sizes: `./surface` is 43.5 KB (`43,502 B`), `./dom` is 31.7 KB (`31,656 B`), and `./dom-core` is 16.6 KB (`16,557 B`). Together `./surface` + `./dom-core` are 59.7 KB (`59,661 B` combined gzip) vs 74.7 KB (`74,740 B`) with full `./dom`. [Sizes and speed](docs/PERFORMANCE.md)
+- Tested in Chrome 159/160, Firefox 162, and WebKitGTK 2.52.6 (with trusted browser IME events in Chrome and WebKitGTK, simulated IME events in Firefox, and ARIA/accessibility tree checks). Safari as an application on macOS, physical mobile touch keypads, OS system input methods, and screen readers (VoiceOver/NVDA) are not tested. [What was tested](docs/COMPATIBILITY.md)
 - Never use an action name or argument as proof of permission: a model can write any of them. [What the host must do](docs/PROTOCOL.md#what-the-host-must-do)
 
 ## Documentation
