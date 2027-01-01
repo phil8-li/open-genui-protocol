@@ -57,7 +57,7 @@ Two long random tests have a switch for quick local work: `SURFACE_RANDOM_OPS` (
 | `tests/perf-v04.test.mjs` | The same answers as 0.3.0 for 100,000 random operations, frozen results, and growth of the cost |
 | `tests/surface-scope.test.mjs` | Host scopes, `setScope`, `inputRetention: "visible"`, password redaction, `missing_epoch` (5, 6, 7, 11, 13) |
 | `tests/surface-adversarial.test.mjs` | Seeded multi-scope traces across fixed and shuffled orders, five-surface isolation checks, and independent controls (5, 6, 7, 11, 13) |
-| `tests/dom-surface.test.mjs`, `tests/dom-core.test.mjs`, `tests/dom-ime-crossbrowser.test.mjs`, `tests/surface-browser.mjs`, `tests/cross-browser-ime-a11y.mjs` | `./dom`, `./dom-core`, and `./react` on a simulated DOM and across Chrome, Firefox, and WebKitGTK (IME, `replay.html`, `inspector.html`, ARIA) |
+| `tests/dom-surface.test.mjs`, `tests/dom-core.test.mjs`, `tests/dom-ime-crossbrowser.test.mjs`, `tests/surface-browser.mjs`, `tests/cross-browser-ime-a11y.mjs` | `./dom`, `./dom-core` (simulated DOM; shares `src/dom-engine.ts`), and `./react` on a simulated DOM, plus `./dom`, `replay.html`, and `inspector.html` across Chrome, Firefox, and WebKitGTK (IME, ARIA) |
 | `tests/drafts-survive.test.mjs` | 10,000 random schedules (`SURFACE_DRAFT_SCHEDULES`) of update, typing/IME, focus, table sorting, reconnecting, and single-execution action clicks (1, 2, 5, 6, 7) |
 | `tests/dom-scope-ime.test.mjs` | `./dom` opening-bound controls, deferred composition cleanup, focus recovery, password conflict masking, and `./react` view-keyed remounting (8, 13) |
 | `tests/flat-recovery.test.mjs`, `tests/flat-input.test.mjs` | New options of the main entry |

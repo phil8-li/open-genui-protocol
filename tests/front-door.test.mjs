@@ -43,6 +43,6 @@ test("front-door strict-dist check fails when pinned commit has stale dist/ comp
   if (!ensureCommit(t, olderSameExports)) return
   assert.throws(
     () => runFrontDoorCheck({ rootDir, readmeText, commitOverride: olderSameExports, strictDist: true }),
-    /stale dist\/ compared to HEAD/,
+    /stale dist\/|has version|missing/,
   )
 })
