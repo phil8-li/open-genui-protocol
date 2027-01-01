@@ -32,6 +32,10 @@
       "types": "./dist/dom.d.ts",
       "default": "./dist/dom.js"
     },
+    "./dom-core": {
+      "types": "./dist/dom-core.d.ts",
+      "default": "./dist/dom-core.js"
+    },
     "./react": {
       "types": "./dist/react.d.ts",
       "default": "./dist/react.js"

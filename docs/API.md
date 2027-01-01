@@ -7,6 +7,7 @@ Every public name of every entry point. The declaration files in `dist/` have th
 | [`./surface`](#surface) | `createSurfaceSession`, `readProtocolEvent`, `toFlatState`, `coreCatalog`, `commonProps`, `DEFAULT_LIMITS` |
 | [`./compile`](#compile) | `createStreamCompiler`, `compileStream`, `compileDocument`, `compilePlainTable`, `parseExpr`, `parseTemplate`, `evaluateExpr`, `COMPILE_LIMITS`, `PLAIN_TABLE_LIMITS`, `EXPR_LIMITS` |
 | [`./dom`](#dom) | `mountSurface` |
+| [`./dom-core`](#dom-core) | `mountSurface` for the 13 original components |
 | [`./theme`](#theme) | `themeTokens`, `GENUI_THEME_TOKENS`, `GENUI_THEME_CSS`, `createThemeCss`, `getSandboxThemeCss`, `installGenUITheme` |
 | [`./react`](#react) | `Surface`, `ComparableTableCard`, `VirtualizedTable`, `createTableWindow`, `useSurface`, `useSurfaceNode`, `useSurfaceChildren` |
 | [`./inspect`](#inspect) | `createRecorder`, `createInspector`, `replayInto`, `redactEvent`, `outline`, `describeSurface`, `createNativeAdapter` |
@@ -281,6 +282,12 @@ Plain table types: `PlainTableCell`, `PlainTableInput`, `PlainTableLimits`, `Pla
 
 A `MountedSurface` has `surfaceId`, `element(nodeId)`, `stats()` with `MountStats` (`nodes`, `created`, `updated`, `moved`, `removed`, `listeners`), and `dispose()`.
 A `DomComponent` gets a `DomContext` and returns a `DomInstance`.
+
+## `./dom-core`
+
+Use this smaller entry for answers built from `group`, `heading`, `text`, `notice`, `button`, `field`, `checkbox`, `disclosure`, `progress`, `table`, `row`, `chart` and `asset`. It exports the same `mountSurface` and types as [`./dom`](#dom). Only the import path changes.
+
+Other components show plain fallback text unless you supply a renderer in `options.components`. A `card`, `tabs` or `tab` also shows its children, so every panel and its controls remain available. Setting `allowSandbox` alone never creates a frame in `./dom-core`. Use `./dom` for all 25 built-in renderers.
 
 ## `./theme`
 

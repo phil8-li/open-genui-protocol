@@ -14,7 +14,7 @@ const landing = [
 const library = [
   'dist/events.js', 'dist/index.js', 'dist/tree.js', 'replay.html', 'fixtures/checkout-replay.mjs', 'LICENSE',
   'dist/surface.js', 'dist/protocol.js', 'dist/json-size.js', 'dist/window-recovery.js', 'dist/live-tree.js', 'dist/components.js', 'dist/actions.js', 'dist/catalog.js',
-  'dist/dom.js', 'dist/dom-primitives.js', 'dist/sandbox-css.js', 'dist/theme.js', 'dist/compile.js', 'dist/plain-table.js', 'dist/table-text.js', 'dist/expr.js', 'dist/native-adapter.js',
+  'dist/dom.js', 'dist/dom-core.js', 'dist/dom-engine.js', 'dist/dom-primitives.js', 'dist/sandbox-css.js', 'dist/theme.js', 'dist/compile.js', 'dist/plain-table.js', 'dist/table-text.js', 'dist/expr.js', 'dist/native-adapter.js',
   'dist/inspect.js', 'inspector.html', 'fixtures/interfaces.mjs',
 ]
 

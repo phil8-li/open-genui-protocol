@@ -1,25 +1,11 @@
+import {
+  append, bindText, detach, fmt, getActive, isOff, num, restoreSel, saveSel, setAttr, setAttrs, setBool,
+  setText, str, toNumberText, trimEl, valOf, type PrimitiveTools,
+} from "./dom-engine.ts"
 import { isSafeCssValue, SANDBOX_BASE_CSS, SANDBOX_TOKENS } from "./sandbox-css.ts"
-import type { ActResult, InputValue, JsonObject, SurfaceView, ViewNode } from "./surface-types.ts"
+import type { JsonObject, SurfaceView, ViewNode } from "./surface-types.ts"
 
-export type PrimitiveTools = Readonly<{
-  document: Document
-  view: SurfaceView
-  id(part: string): string
-  /** False when the session refused. The renderer has then drawn the old value again. */
-  setInput(value: InputValue): boolean
-  act(): ActResult
-  listen(target: EventTarget, type: string, run: (event: Event) => void): void
-  /** Description, error, conflict and answer below a control. The same function that `field` uses. */
-  described(container: HTMLElement): Readonly<{
-    sync(control: HTMLElement, node: ViewNode): void
-    reveal(): void
-    press(): void
-    dispose(): void
-  }>
-  /** Draws another node again after its children changed. */
-  refresh(nodeId: string): void
-  allowSandbox: boolean
-}>
+export type { PrimitiveTools } from "./dom-engine.ts"
 
 export type PrimitiveInstance = {
   readonly type: string
@@ -75,41 +61,7 @@ export function isPrimitiveType(type: string): boolean {
   return PRIMITIVE_SET.has(type)
 }
 
-const str = (v: unknown, fb = ""): string => (typeof v === "string" ? v : fb)
-const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined)
 const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v)
-const fmt = (v: unknown): string => (v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v))
-const valOf = (n: ViewNode, key: string): unknown => (n.input ? n.input.value : n.props[key])
-const isOff = (n: ViewNode): boolean => n.props.disabled === true || !n.input
-const detach = (n: Node | null | undefined): void => { n?.parentNode?.removeChild(n) }
-const append = (p: Node, ...cs: Node[]): void => { for (const c of cs) p.appendChild(c) }
-const toNumberText = (v: string): string =>
-  /^[^.,]*,[^.,]*$/.test(v) && (1.5).toLocaleString().includes(",") ? v.replace(",", ".") : v
-
-function setAttr(el: Element, name: string, value: string | null | undefined): void {
-  if (value == null) {
-    if (el.getAttribute(name) !== null) el.removeAttribute(name)
-  } else if (el.getAttribute(name) !== value) {
-    el.setAttribute(name, value)
-  }
-}
-
-function setAttrs(el: Element, attrs: Record<string, string | null | undefined>): void {
-  for (const [k, v] of Object.entries(attrs)) setAttr(el, k, v)
-}
-
-function setText(el: Element, text: string): void {
-  if (el.textContent !== text) el.textContent = text
-}
-
-function setBool(el: HTMLElement, prop: "hidden" | "disabled", on: boolean): void {
-  if (prop in el) (el as unknown as Record<string, boolean>)[prop] = on
-  setAttr(el, prop, on ? "" : null)
-}
-
-function trimEl(el: Element, len = 0): void {
-  while (el.children.length > len) el.removeChild(el.children[el.children.length - 1])
-}
 
 function makeH(doc: Document) {
   return (tag: string, attrs?: Record<string, string>, text?: string): HTMLElement => {
@@ -184,26 +136,6 @@ function formatReadout(raw: string, unit: string): string {
   if (!raw) return unit ? `— ${unit}` : "—"
   if (!unit) return raw
   return isTight(unit) ? `${raw}${unit}` : `${raw} ${unit}`
-}
-
-function readSel(inp: HTMLInputElement): readonly [number, number, "forward" | "backward" | "none"] | null {
-  try {
-    return inp.selectionStart !== null && inp.selectionEnd !== null
-      ? [inp.selectionStart, inp.selectionEnd, inp.selectionDirection ?? "none"]
-      : null
-  } catch {
-    return null
-  }
-}
-
-function restoreSel(inp: HTMLInputElement, sel: readonly [number, number, "forward" | "backward" | "none"] | null): void {
-  if (!sel) return
-  try {
-    const len = inp.value.length
-    inp.setSelectionRange(Math.min(sel[0], len), Math.min(sel[1], len), sel[2])
-  } catch {
-    /* ignore */
-  }
 }
 
 // ---------------------------------------------------------------- diff engine
@@ -1089,7 +1021,8 @@ export function renderPrimitive(node: ViewNode, tools: PrimitiveTools): Primitiv
         const buttons = [...tablist.children].filter((c) => c.getAttribute("role") === "tab") as HTMLButtonElement[]
         if (buttons.length === 0) return
         const curIdx = Math.max(0, buttons.indexOf(ke.target as HTMLButtonElement))
-        const isRtl = wrap.getAttribute("dir") === "rtl" || doc.documentElement?.getAttribute("dir") === "rtl"
+        const direction = doc.defaultView?.getComputedStyle?.(wrap).direction
+        const isRtl = (direction || wrap.getAttribute("dir") || doc.documentElement?.getAttribute("dir")) === "rtl"
         let nextIdx = curIdx
         if (key === "Home") nextIdx = 0
         else if (key === "End") nextIdx = buttons.length - 1
@@ -1262,9 +1195,15 @@ export function renderPrimitive(node: ViewNode, tools: PrimitiveTools): Primitiv
         desc.sync(inp, n)
       }
 
+      const outside = doc.defaultView ?? doc
+      const releases = ["pointerup", "pointercancel", "mouseup", "touchend", "touchcancel"]
+      const stopDrag = () => {
+        dragging = false
+        for (const ev of releases) outside.removeEventListener?.(ev, endDrag, true)
+      }
       const endDrag = () => {
         if (!dragging) return
-        dragging = false
+        stopDrag()
         if (deferredNode) {
           const next = tools.view.getNode(node.id) ?? deferredNode
           deferredNode = null
@@ -1273,11 +1212,13 @@ export function renderPrimitive(node: ViewNode, tools: PrimitiveTools): Primitiv
       }
 
       for (const ev of ["pointerdown", "mousedown", "touchstart"]) {
-        tools.listen(inp, ev, () => { dragging = true })
+        tools.listen(inp, ev, () => {
+          if (dragging) return
+          dragging = true
+          for (const type of releases) outside.addEventListener?.(type, endDrag, true)
+        })
       }
-      for (const ev of ["pointerup", "pointercancel", "mouseup", "touchend", "blur"]) {
-        tools.listen(inp, ev, endDrag)
-      }
+      for (const ev of [...releases, "blur"]) tools.listen(inp, ev, endDrag)
 
       tools.listen(inp, "input", () => {
         const unit = str(curNode.props.unit)
@@ -1305,7 +1246,7 @@ export function renderPrimitive(node: ViewNode, tools: PrimitiveTools): Primitiv
       applyNode(node)
       return register(
         { type: "slider", element: wrap },
-        { update, reveal: desc.reveal, press: desc.press, dispose: desc.dispose },
+        { update, reveal: desc.reveal, press: desc.press, dispose() { stopDrag(); desc.dispose() } },
       )
     }
 
@@ -1315,7 +1256,7 @@ export function renderPrimitive(node: ViewNode, tools: PrimitiveTools): Primitiv
       const labelEl = h("label", { for: cid, "data-part": "label" })
       const controls = h("div", { "data-part": "controls" })
       const decBtn = h("button", { type: "button", "data-part": "dec" }, "−") as HTMLButtonElement
-      const inp = h("input", { type: "text", id: cid, inputmode: "decimal", "data-field-control": "true" }) as HTMLInputElement
+      const inp = h("input", { type: "text", id: cid, role: "spinbutton", inputmode: "decimal", "data-field-control": "true" }) as HTMLInputElement
       const incBtn = h("button", { type: "button", "data-part": "inc" }, "+") as HTMLButtonElement
       append(controls, decBtn, inp, incBtn)
       append(wrap, labelEl, controls)
@@ -1323,14 +1264,17 @@ export function renderPrimitive(node: ViewNode, tools: PrimitiveTools): Primitiv
       let unitEl: HTMLElement | null = null
       let curNode = node
 
+      const { composing, dispose } = bindText(inp, (type, fn) => tools.listen(inp, type, fn),
+        () => tools.setInput(toNumberText(inp.value)), tools.composing, tools.flushDeferred)
       const stepBy = (dir: -1 | 1) => {
-        if (isOff(curNode)) return
+        if (composing() || isOff(curNode)) return
         const p = curNode.props
         const rawStep = num(p.step)
         const step = rawStep !== undefined && rawStep > 0 ? rawStep : 1
         const min = num(p.min)
         const max = num(p.max)
         const current = parseFiniteNumber(valOf(curNode, "value")) ?? parseFiniteNumber(inp.value) ?? min ?? 0
+        if (dir < 0 ? min !== undefined && current <= min : max !== undefined && current >= max) return
         let next = roundStep(current + dir * step, step)
         if (min !== undefined && next < min) next = min
         if (max !== undefined && next > max) next = max
@@ -1339,14 +1283,22 @@ export function renderPrimitive(node: ViewNode, tools: PrimitiveTools): Primitiv
 
       tools.listen(decBtn, "click", () => stepBy(-1))
       tools.listen(incBtn, "click", () => stepBy(1))
-      tools.listen(inp, "input", () => { tools.setInput(toNumberText(inp.value)) })
-      tools.listen(inp, "change", () => { if (curNode.action) tools.act() })
+      tools.listen(inp, "change", () => { if (!composing() && curNode.action) tools.act() })
       tools.listen(inp, "keydown", (ev) => {
         const ke = ev as KeyboardEvent
+        if (ke.isComposing || composing()) return
         if (ke.key === "ArrowUp") { ke.preventDefault?.(); stepBy(1) }
         else if (ke.key === "ArrowDown") { ke.preventDefault?.(); stepBy(-1) }
       })
 
+      // Native disabled drops keyboard focus. Apply it once focus has moved on.
+      const disable = (btn: HTMLButtonElement, off: boolean, focused = getActive(wrap, doc) === btn) => {
+        setBool(btn, "disabled", off && !focused)
+        setAttr(btn, "aria-disabled", off && focused ? "true" : null)
+      }
+      for (const btn of [decBtn, incBtn]) tools.listen(btn, "blur", () => {
+        if (btn.getAttribute("aria-disabled")) disable(btn, true, false)
+      })
       const update = (n: ViewNode) => {
         curNode = n
         const p = n.props
@@ -1363,25 +1315,29 @@ export function renderPrimitive(node: ViewNode, tools: PrimitiveTools): Primitiv
 
         const rawVal = valOf(n, "value")
         const desired = fmt(rawVal)
-        const focused = doc.activeElement === inp
-        if (inp.value !== desired) {
-          const sel = focused ? readSel(inp) : null
+        const focused = getActive(wrap, doc) === inp
+        if (!composing() && inp.value !== desired) {
+          const sel = focused ? saveSel(inp) : null
           inp.value = desired
           if (focused) restoreSel(inp, sel)
         }
 
         const curNum = parseFiniteNumber(rawVal)
-        setBool(decBtn, "disabled", off || (min !== undefined && curNum !== undefined && curNum <= min))
-        setBool(incBtn, "disabled", off || (max !== undefined && curNum !== undefined && curNum >= max))
+        setAttrs(inp, {
+          "aria-valuemin": min?.toString(), "aria-valuemax": max?.toString(), "aria-valuenow": curNum?.toString(),
+        })
+        disable(decBtn, off || (min !== undefined && curNum !== undefined && curNum <= min))
+        disable(incBtn, off || (max !== undefined && curNum !== undefined && curNum >= max))
 
-        unitEl = syncOpt(doc, controls, unitEl, str(p.unit), "span", { "data-part": "unit" }, incBtn)
-        desc.sync(inp, n)
+        const unit = tools.id("unit")
+        unitEl = syncOpt(doc, controls, unitEl, str(p.unit), "span", { id: unit, "data-part": "unit" }, incBtn)
+        desc.sync(inp, n, unitEl ? unit : undefined)
       }
 
       update(node)
       return register(
         { type: "stepper", element: wrap },
-        { update, reveal: desc.reveal, press: desc.press, dispose: desc.dispose },
+        { update, reveal: desc.reveal, press: desc.press, dispose() { dispose(); desc.dispose() } },
       )
     }
 
@@ -1666,6 +1622,14 @@ export function renderPrimitive(node: ViewNode, tools: PrimitiveTools): Primitiv
     default:
       return null
   }
+}
+
+/** Adapt registered hooks to the same lifecycle as the core controls. */
+export function renderBuiltIn(node: ViewNode, tools: PrimitiveTools) {
+  const instance = renderPrimitive(node, tools)
+  if (!instance) return null
+  const hooks = hookMap.get(instance)!
+  return { ...instance, ...hooks, syncRow: hooks.sync }
 }
 
 export const mountPrimitive = renderPrimitive
