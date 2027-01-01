@@ -28,7 +28,7 @@ The package is not on the npm registry. Install one commit from GitHub (omit `re
 mkdir genui-quickstart
 cd genui-quickstart
 npm init -y
-npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/b493a62c948b88f4ea0c3a0588085ed3dcdd8803 react react-dom
+npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/1567ba078ae1a91ab4a0504724593d9cfea04b59 react react-dom
 ```
 
 You need Node.js 22 or newer for the tools. The code is ES modules only.

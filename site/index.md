@@ -49,7 +49,7 @@ By default, an event of a flat surface can contain up to 512 KiB of JSON, an upd
 Install `@phil8-li/open-genui-protocol@0.5.0` from its pinned GitHub tarball (not published to the npm registry):
 
 ```sh
-npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/b493a62c948b88f4ea0c3a0588085ed3dcdd8803
+npm install https://codeload.github.com/phil8-li/open-genui-protocol/tar.gz/1567ba078ae1a91ab4a0504724593d9cfea04b59
 ```
 
 Or clone and test from source with Git, npm and Node.js 22 or newer (CI uses Node.js 22, 24 and 26). The MIT-licensed library has no runtime dependencies and 10 ES module entry points. The suite has 640 Node tests.
