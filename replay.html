@@ -193,6 +193,7 @@
       border: 1px solid var(--badge);
     }
     .log { margin-top: 0.75rem; font-size: 0.9rem; min-height: 1.5rem; }
+    .range-control { display: inline-flex; align-items: center; gap: 0.35rem; }
   </style>
 </head>
 <body>
@@ -200,6 +201,7 @@
     <h1>GenUI Replay &amp; Keyed-Draft Viewer</h1>
     <a href="./index.html">&larr; Home</a>
   </header>
+  <main>
   <p>
     Type into <strong>Delivery note</strong> while stepping revisions or triggering a live price update.
     Keyed reconciliation keeps the <code>&lt;input&gt;</code> mounted so your draft and focus stay intact.
@@ -220,10 +222,11 @@
     <button id="prev" type="button">Prev</button>
     <button id="next" type="button">Next</button>
     <button id="delayed-price" type="button">Update price in 2s (keep typing!)</button>
-    <label>
-      Step <input id="slider" type="range" min="0" max="3" value="0" />
+    <span class="range-control">
+      <label for="slider">Step</label>
+      <input id="slider" type="range" min="0" max="3" value="0" aria-valuetext="Step 0 / 3" />
       <span id="step-label">0 / 3</span>
-    </label>
+    </span>
     <label>
       <input id="failure-mode" type="checkbox" /> Failure branch
     </label>
@@ -235,7 +238,7 @@
     <section class="panel">
       <h2>Keyed DOM Surface <span id="status-badge" class="badge"></span></h2>
       <div id="surface"></div>
-      <div id="action-log" class="log"></div>
+      <div id="action-log" class="log" role="status" aria-live="polite"></div>
     </section>
 
     <section class="panel">
@@ -262,6 +265,7 @@
       <pre id="observability-output"></pre>
     </section>
   </div>
+  </main>
 
   <script type="module">
     const [runtime, fixture] = await Promise.all([
@@ -679,7 +683,9 @@
       const drafts = currentDrafts(snapshot.id)
       slider.max = String(replayed.snapshots.length - 1)
       slider.value = String(step)
-      stepLabel.textContent = `${step} / ${replayed.snapshots.length - 1} (rev ${snapshot.revision})`
+      const stepText = `${step} / ${replayed.snapshots.length - 1} (rev ${snapshot.revision})`
+      stepLabel.textContent = stepText
+      slider.setAttribute("aria-valuetext", `Step ${stepText}`)
       statusBadge.textContent = snapshot.status
       tryFailedBatchBtn.disabled = snapshot.status !== "streaming"
 
