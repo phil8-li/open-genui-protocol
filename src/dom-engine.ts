@@ -1,4 +1,3 @@
-import type { PrimitiveTools } from "./dom-primitives.ts"
 import type {
   ActResult,
   ActionView,
@@ -64,6 +63,28 @@ export type MountedSurface = {
   stats(): MountStats
   dispose(): void
 }
+
+export type PrimitiveTools = Readonly<{
+  document: Document
+  view: SurfaceView
+  id(part: string): string
+  /** False when the session refused. The renderer has then drawn the old value again. */
+  setInput(value: InputValue): boolean
+  act(): ActResult
+  listen(target: EventTarget, type: string, run: (event: Event) => void): void
+  composing?: Map<HTMLElement, (() => void) | undefined>
+  flushDeferred?(): void
+  /** Description, error, conflict and answer below a control. The same function that `field` uses. */
+  described(container: HTMLElement): Readonly<{
+    sync(control: HTMLElement, node: ViewNode, unit?: string): void
+    reveal(): void
+    press(): void
+    dispose(): void
+  }>
+  /** Draws another node again after its children changed. */
+  refresh(nodeId: string): void
+  allowSandbox: boolean
+}>
 
 type MovableParent = HTMLElement & { moveBefore?(node: Node, child: Node | null): void }
 type ListenerEntry = [EventTarget, string, EventListener, boolean | AddEventListenerOptions | undefined]
@@ -231,6 +252,54 @@ function restoreSel(el: HTMLElement, sel: SelRange | null): void {
   } catch { /* ignore */ }
 }
 
+export {
+  append, detach, fmt, getActive, isOff, num, restoreSel, saveSel, setAttr, setAttrs, setBool, setText,
+  str, toNumberText, trimEl, valOf,
+}
+
+/** Hold moves and control replacements until the committed value is in the DOM. */
+export function bindText(
+  el: HTMLInputElement | HTMLTextAreaElement,
+  on: (type: string, fn: EventListener) => void,
+  read: () => void,
+  composing = new Map<HTMLElement, (() => void) | undefined>(),
+  settled?: () => void,
+) {
+  let waiting: ReturnType<typeof setTimeout> | undefined
+  const reset = () => { clearTimeout(waiting); waiting = undefined }
+  const end = () => {
+    if (!composing.delete(el)) return
+    reset()
+    read()
+    settled?.()
+  }
+  on("compositionstart", () => { reset(); composing.set(el, undefined) })
+  on("blur", () => { if (composing.get(el)) composing.set(el, undefined) })
+  on("input", (ev) => {
+    const e = ev as InputEvent
+    // Older event sources have no inputType or data and can omit compositionend.
+    const legacy = !("inputType" in ev) && !("data" in ev)
+    if (waiting) {
+      if (e.inputType !== "deleteCompositionText") end()
+    } else if (e.isComposing) composing.set(el, legacy ? end : undefined)
+    else if (!composing.has(el)) read()
+    else if (legacy && e.isComposing === false) composing.get(el)?.()
+  })
+  on("compositionend", (ev) => {
+    // Some engines dispatch insertFromComposition *after* this event. Replacing
+    // the control here would detach the target and discard the final input.
+    const data = (ev as CompositionEvent).data
+    if (data && !el.value.endsWith(data, el.selectionEnd ?? el.value.length)) {
+      // A mismatch can also mean maxlength trimmed the final edit, or the
+      // caret sits inside it. Without a trailing input, keep the visible value.
+      reset()
+      waiting = setTimeout(end, 0)
+      composing.set(el, undefined)
+    } else end()
+  })
+  return { composing: () => composing.has(el), dispose: () => { reset(); composing.delete(el) } }
+}
+
 export function mount(
   root: HTMLElement,
   session: SurfaceSession,
@@ -246,8 +315,7 @@ export function mount(
   const instances = new Map<string, ManagedNode>()
   const scrolled = new Set<HTMLElement>()
   const scrollable = new Set<HTMLElement>()
-  /** Controls with a running composition, and what ends it when the browser does not say that it is over. */
-  const composing = new Map<HTMLElement, () => void>()
+  const composing = new Map<HTMLElement, (() => void) | undefined>()
   const elSets = [scrolled, scrollable, composing]
   const defParents = new Set<string>()
   const defUpdates = new Set<string>()
@@ -479,12 +547,13 @@ export function mount(
   function makeDescribed(container: HTMLElement, id: (p: string) => string, nodeId: string, view: SurfaceView) {
     let descEl: HTMLElement | null = null, errEl: HTMLElement | null = null, confWrap: HTMLElement | null = null, confMsg: HTMLElement | null = null
     const confListen: ListenerEntry[] = []
-    let revealed = false, last: [HTMLElement, ViewNode, boolean] | undefined
+    let revealed = false, last: [HTMLElement, ViewNode, boolean, string?] | undefined
     const answer = makeAnswer(container, id("msg"))
     const inst = {
-      sync(control: HTMLElement, node: ViewNode, offList: boolean) {
+      sync(control: HTMLElement, node: ViewNode, offList: boolean, unit?: string) {
         const p = node.props, ids: string[] = [], user = node.input?.source === "user"
-        last = [control, node, offList]
+        last = [control, node, offList, unit]
+        if (unit) ids.push(unit)
         if (user) revealed = false
         descEl = syncOpt(container, descEl, str(p.description), "p", { id: id("desc"), "data-part": "description" }, errEl ?? confWrap ?? answer.el)
         if (descEl) ids.push(id("desc"))
@@ -615,12 +684,13 @@ export function mount(
         wrap.appendChild(labelEl)
         let ctrl: HTMLElement | null = null, mode: "select" | "textarea" | "input" | "" = ""
         const ctrlListen: ListenerEntry[] = []
-        let isBad = false, isNumber = false, pendingNode: ViewNode | null = null, curNode = node
+        let unbind: (() => void) | undefined
+        let isBad = false, isNumber = false, curNode = node
         const desc = makeDescribed(wrap, id, node.id, view)
 
         const bind = (nextMode: "select" | "textarea" | "input"): SelRange | null => {
           const hadFocus = ctrl !== null && getActive(root, doc) === ctrl, prevSel = hadFocus && ctrl ? saveSel(ctrl) : null
-          if (ctrl) { clearListen(ctrlListen); for (const s of elSets) s.delete(ctrl) }
+          if (ctrl) { unbind?.(); unbind = undefined; clearListen(ctrlListen); for (const s of elSets) s.delete(ctrl) }
           const next = h(nextMode, { id: ctrlId, "data-field-control": "true" })
           const on = (t: string, fn: EventListener) => addListen(ctrlListen, next, t, fn)
           const badNow = () => (next as HTMLInputElement).validity?.badInput === true
@@ -630,21 +700,16 @@ export function mount(
             return setInput(isBad ? UNREADABLE : isNumber ? toNumberText(v) : v)
           }
           // Part of a date gives no input event when the value was empty before.
-          const check = () => { if (badNow() !== isBad) read() }
+          const check = () => { if (!composing.has(next) && badNow() !== isBad) read() }
           isBad = false
           if (nextMode === "textarea") scrollable.add(next)
           if (nextMode === "select") {
             on("change", () => { if (setInput((next as HTMLSelectElement).value) && curNode.action) actNode(node.id, view) })
           } else {
-            const end = () => {
-              composing.delete(next); read()
-              const p = pendingNode; pendingNode = null
-              if (p) update(view.getNode(node.id) ?? p)
-            }
-            on("compositionstart", () => composing.set(next, end))
-            on("compositionend", () => { end(); flushDeferred() })
-            // Chrome 159 always sends the end. This is a precaution for browsers that nobody tested: the end can get lost when the control goes away.
-            on("input", (ev) => { if (!composing.has(next)) read(); else if ((ev as InputEvent).isComposing === false) { end(); flushDeferred() } })
+            unbind = bindText(next as HTMLInputElement | HTMLTextAreaElement, on, read, composing, () => {
+              if (ctrl === next && drawnFrom(view, node.id)?.element === wrap) update(view.getNode(node.id) ?? curNode)
+              flushDeferred()
+            }).dispose
             on("keyup", check)
             on("blur", check)
             on("change", () => { check(); if (!composing.has(next) && curNode.action) actNode(node.id, view) })
@@ -668,7 +733,6 @@ export function mount(
           setText(labelEl, str(p.label)); setAttr(wrap, "data-required", req ? "true" : null)
           const want: "select" | "textarea" | "input" = opts !== null ? "select" : kind === "multiline" ? "textarea" : "input"
           if (composing.has(ctrl!) && (want !== mode || (want === "input" && (ctrl as HTMLInputElement).type !== type))) {
-            pendingNode = n
             desc.sync(ctrl!, n, false)
             return
           }
@@ -720,7 +784,7 @@ export function mount(
           desc.sync(el, n, offList)
         }
         update(node)
-        return { element: wrap, update, reveal: desc.reveal, press: desc.press, dispose() { clearListen(ctrlListen); desc.dispose() } }
+        return { element: wrap, update, reveal: desc.reveal, press: desc.press, dispose() { unbind?.(); clearListen(ctrlListen); desc.dispose() } }
       }
 
       case "checkbox": {
@@ -1015,9 +1079,10 @@ export function mount(
           setInput,
           act: () => actNode(node.id, view),
           listen,
+          composing, flushDeferred,
           described: (container) => {
             const d = makeDescribed(container, id, node.id, view)
-            return { ...d, sync: (control, n) => d.sync(control, n, false) }
+            return { ...d, sync: (control, n, unit) => d.sync(control, n, false, unit) }
           },
           refresh: (other) => {
             const n = view.getNode(other)
@@ -1208,8 +1273,8 @@ export function mount(
       if (wasFallback) { mountFull(view); return }
     } else if (view.info().missing.length > 0) return
 
-    // A composition is in the focused control or it is over. Chrome 159 says so with `compositionend`, other browsers were not tested.
-    for (const [el, end] of composing) if (el !== getActive(root, doc)) end()
+    // Focus can leave before compositionend. Only legacy events need this recovery.
+    for (const [el, recover] of composing) if (recover && el !== getActive(root, doc)) recover()
     if (disposed) return
     let active: HTMLElement | null = null, activeOwnerId: string | null = null, preNext: HTMLElement | null = null
     const curActive = getActive(root, doc)

@@ -1,23 +1,6 @@
-import type { ActResult, InputValue, SurfaceView, ViewNode } from "./surface-types.ts";
-export type PrimitiveTools = Readonly<{
-    document: Document;
-    view: SurfaceView;
-    id(part: string): string;
-    /** False when the session refused. The renderer has then drawn the old value again. */
-    setInput(value: InputValue): boolean;
-    act(): ActResult;
-    listen(target: EventTarget, type: string, run: (event: Event) => void): void;
-    /** Description, error, conflict and answer below a control. The same function that `field` uses. */
-    described(container: HTMLElement): Readonly<{
-        sync(control: HTMLElement, node: ViewNode): void;
-        reveal(): void;
-        press(): void;
-        dispose(): void;
-    }>;
-    /** Draws another node again after its children changed. */
-    refresh(nodeId: string): void;
-    allowSandbox: boolean;
-}>;
+import { type PrimitiveTools } from "./dom-engine.ts";
+import type { ViewNode } from "./surface-types.ts";
+export type { PrimitiveTools } from "./dom-engine.ts";
 export type PrimitiveInstance = {
     readonly type: string;
     readonly element: HTMLElement;

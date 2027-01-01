@@ -157,6 +157,46 @@ function restoreSel(el, sel) {
     }
     catch { }
 }
+export { append, detach, fmt, getActive, isOff, num, restoreSel, saveSel, setAttr, setAttrs, setBool, setText, str, toNumberText, trimEl, valOf, };
+export function bindText(el, on, read, composing = new Map(), settled) {
+    let waiting;
+    const reset = () => { clearTimeout(waiting); waiting = undefined; };
+    const end = () => {
+        if (!composing.delete(el))
+            return;
+        reset();
+        read();
+        settled?.();
+    };
+    on("compositionstart", () => { reset(); composing.set(el, undefined); });
+    on("blur", () => { if (composing.get(el))
+        composing.set(el, undefined); });
+    on("input", (ev) => {
+        const e = ev;
+        const legacy = !("inputType" in ev) && !("data" in ev);
+        if (waiting) {
+            if (e.inputType !== "deleteCompositionText")
+                end();
+        }
+        else if (e.isComposing)
+            composing.set(el, legacy ? end : undefined);
+        else if (!composing.has(el))
+            read();
+        else if (legacy && e.isComposing === false)
+            composing.get(el)?.();
+    });
+    on("compositionend", (ev) => {
+        const data = ev.data;
+        if (data && !el.value.endsWith(data, el.selectionEnd ?? el.value.length)) {
+            reset();
+            waiting = setTimeout(end, 0);
+            composing.set(el, undefined);
+        }
+        else
+            end();
+    });
+    return { composing: () => composing.has(el), dispose: () => { reset(); composing.delete(el); } };
+}
 export function mount(root, session, surfaceId, options = {}, primitive) {
     if (mountedRoots.has(root))
         throw new RangeError(`Already mounted: "${surfaceId}".`);
@@ -506,9 +546,11 @@ export function mount(root, session, surfaceId, options = {}, primitive) {
         let revealed = false, last;
         const answer = makeAnswer(container, id("msg"));
         const inst = {
-            sync(control, node, offList) {
+            sync(control, node, offList, unit) {
                 const p = node.props, ids = [], user = node.input?.source === "user";
-                last = [control, node, offList];
+                last = [control, node, offList, unit];
+                if (unit)
+                    ids.push(unit);
                 if (user)
                     revealed = false;
                 descEl = syncOpt(container, descEl, str(p.description), "p", { id: id("desc"), "data-part": "description" }, errEl ?? confWrap ?? answer.el);
@@ -658,11 +700,14 @@ export function mount(root, session, surfaceId, options = {}, primitive) {
                 wrap.appendChild(labelEl);
                 let ctrl = null, mode = "";
                 const ctrlListen = [];
-                let isBad = false, isNumber = false, pendingNode = null, curNode = node;
+                let unbind;
+                let isBad = false, isNumber = false, curNode = node;
                 const desc = makeDescribed(wrap, id, node.id, view);
                 const bind = (nextMode) => {
                     const hadFocus = ctrl !== null && getActive(root, doc) === ctrl, prevSel = hadFocus && ctrl ? saveSel(ctrl) : null;
                     if (ctrl) {
+                        unbind?.();
+                        unbind = undefined;
                         clearListen(ctrlListen);
                         for (const s of elSets)
                             s.delete(ctrl);
@@ -675,7 +720,7 @@ export function mount(root, session, surfaceId, options = {}, primitive) {
                         isBad = badNow();
                         return setInput(isBad ? UNREADABLE : isNumber ? toNumberText(v) : v);
                     };
-                    const check = () => { if (badNow() !== isBad)
+                    const check = () => { if (!composing.has(next) && badNow() !== isBad)
                         read(); };
                     isBad = false;
                     if (nextMode === "textarea")
@@ -685,22 +730,11 @@ export function mount(root, session, surfaceId, options = {}, primitive) {
                             actNode(node.id, view); });
                     }
                     else {
-                        const end = () => {
-                            composing.delete(next);
-                            read();
-                            const p = pendingNode;
-                            pendingNode = null;
-                            if (p)
-                                update(view.getNode(node.id) ?? p);
-                        };
-                        on("compositionstart", () => composing.set(next, end));
-                        on("compositionend", () => { end(); flushDeferred(); });
-                        on("input", (ev) => { if (!composing.has(next))
-                            read();
-                        else if (ev.isComposing === false) {
-                            end();
+                        unbind = bindText(next, on, read, composing, () => {
+                            if (ctrl === next && drawnFrom(view, node.id)?.element === wrap)
+                                update(view.getNode(node.id) ?? curNode);
                             flushDeferred();
-                        } });
+                        }).dispose;
                         on("keyup", check);
                         on("blur", check);
                         on("change", () => { check(); if (!composing.has(next) && curNode.action)
@@ -735,7 +769,6 @@ export function mount(root, session, surfaceId, options = {}, primitive) {
                     setAttr(wrap, "data-required", req ? "true" : null);
                     const want = opts !== null ? "select" : kind === "multiline" ? "textarea" : "input";
                     if (composing.has(ctrl) && (want !== mode || (want === "input" && ctrl.type !== type))) {
-                        pendingNode = n;
                         desc.sync(ctrl, n, false);
                         return;
                     }
@@ -804,7 +837,7 @@ export function mount(root, session, surfaceId, options = {}, primitive) {
                     desc.sync(el, n, offList);
                 };
                 update(node);
-                return { element: wrap, update, reveal: desc.reveal, press: desc.press, dispose() { clearListen(ctrlListen); desc.dispose(); } };
+                return { element: wrap, update, reveal: desc.reveal, press: desc.press, dispose() { unbind?.(); clearListen(ctrlListen); desc.dispose(); } };
             }
             case "checkbox": {
                 const wrap = h("div"), row = h("div", { "data-part": "row" }), cid = id("control");
@@ -1190,9 +1223,10 @@ export function mount(root, session, surfaceId, options = {}, primitive) {
                     setInput,
                     act: () => actNode(node.id, view),
                     listen,
+                    composing, flushDeferred,
                     described: (container) => {
                         const d = makeDescribed(container, id, node.id, view);
-                        return { ...d, sync: (control, n) => d.sync(control, n, false) };
+                        return { ...d, sync: (control, n, unit) => d.sync(control, n, false, unit) };
                     },
                     refresh: (other) => {
                         const n = view.getNode(other);
@@ -1436,9 +1470,9 @@ export function mount(root, session, surfaceId, options = {}, primitive) {
         }
         else if (view.info().missing.length > 0)
             return;
-        for (const [el, end] of composing)
-            if (el !== getActive(root, doc))
-                end();
+        for (const [el, recover] of composing)
+            if (recover && el !== getActive(root, doc))
+                recover();
         if (disposed)
             return;
         let active = null, activeOwnerId = null, preNext = null;
