@@ -1534,6 +1534,13 @@ export function renderPrimitive(node, tools) {
             return null;
     }
 }
+export function renderBuiltIn(node, tools) {
+    const instance = renderPrimitive(node, tools);
+    if (!instance)
+        return null;
+    const hooks = hookMap.get(instance);
+    return { ...instance, ...hooks, syncRow: hooks.sync };
+}
 export const mountPrimitive = renderPrimitive;
 export function updatePrimitive(instance, node) {
     hookMap.get(instance)?.update(node);

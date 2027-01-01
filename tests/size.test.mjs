@@ -12,6 +12,7 @@ const budgets = {
   surface: 44_678,
   compile: 44_509,
   dom: 32_136,
+  "dom-core": 16_693,
   theme: 6_767,
   react: 16_252,
   inspect: 6_555,

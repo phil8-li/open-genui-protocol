@@ -1668,6 +1668,14 @@ export function renderPrimitive(node: ViewNode, tools: PrimitiveTools): Primitiv
   }
 }
 
+/** Adapt registered hooks to the same lifecycle as the core controls. */
+export function renderBuiltIn(node: ViewNode, tools: PrimitiveTools) {
+  const instance = renderPrimitive(node, tools)
+  if (!instance) return null
+  const hooks = hookMap.get(instance)!
+  return { ...instance, ...hooks, syncRow: hooks.sync }
+}
+
 export const mountPrimitive = renderPrimitive
 
 export function updatePrimitive(instance: PrimitiveInstance, node: ViewNode): void {
