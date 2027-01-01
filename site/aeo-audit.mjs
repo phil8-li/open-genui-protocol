@@ -1,7 +1,7 @@
 // Offline by default. With --base-url, verify the same files over HTTP, including subpaths.
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { extname } from 'node:path'
+import { extname, join } from 'node:path'
 import { isDeepStrictEqual as same, parseArgs } from 'node:util'
 import { GENUI_MAX_ITEMS, GENUI_STREAM_MAX_EVENT_BYTES, GENUI_STREAM_MAX_PATCHES, replay } from '../dist/index.js'
 import { checkoutEvents } from '../fixtures/checkout-replay.mjs'
@@ -142,7 +142,7 @@ for (const file of ['index.md', 'setup.md', 'llms.txt', 'README.md']) {
 }
 // The install command names a commit, so that commit must hold this version, with every entry built, and must go out with this one.
 const git = (...args) => {
-  try { return execFileSync('git', args, { cwd: import.meta.dirname, encoding: 'utf8', maxBuffer: 1 << 26, stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return undefined }
+  try { return execFileSync('git', args, { cwd: join(import.meta.dirname, '..'), encoding: 'utf8', maxBuffer: 1 << 26, stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return undefined }
 }
 const pinned = JSON.parse(git('show', `${e.pinnedCommit}:package.json`) ?? 'null')
 check(pinned?.version === pkg.version && same(pinned.exports, pkg.exports), `pinned commit ${e.pinnedCommit.slice(0, 7)} has version ${pinned?.version ?? 'unknown'}, and this is ${pkg.version}. Run node site/pin.mjs <release commit>`)

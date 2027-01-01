@@ -1,11 +1,11 @@
 // Pack the package tarball, install it in a clean folder, and verify old + new consumers
 // with and without React installed.
 // Usage: node tests/packed-consumer.mjs [--entries surface,dom,react,inspect] [--tmp <dir>]
-import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { runFrontDoorCheck } from "./front-door.mjs"
 
 const argv = process.argv.slice(2)
 function flag(name, fallback = null) {
@@ -154,28 +154,11 @@ console.log("Without React: imported " + ${JSON.stringify(nonReactSpecs)}.join("
     run(process.execPath, ["check-all.mjs"], withReactDir)
     console.log("With React: consumer.mts + consumer-surface.mts + consumer-v05.mts typecheck & run passed; all entries imported")
 
-    // 4. README first-step check: execute the first js block verbatim in a fresh empty directory
-    const readmeText = readFileSync(join(rootDir, "README.md"), "utf8")
-    const installMatch = readmeText.match(/^npm install https:\/\/codeload\.github\.com\/phil8-li\/open-genui-protocol\/tar\.gz\/[0-9a-f]{40} react react-dom$/m)
-    assert.ok(installMatch, "README.md install line must include the pinned tarball address and `react react-dom`")
-    const jsBlockMatch = readmeText.match(/^```js\b.*\n([\s\S]*?)^```/m)
-    assert.ok(jsBlockMatch, "README.md must include a runnable first-step `js` block")
-
-    const readmeDir = join(workDir, "readme-first-step")
-    mkdirSync(readmeDir, { recursive: true })
-    writeFileSync(join(readmeDir, "package.json"), JSON.stringify({ name: "readme-first-step", private: true, type: "module" }))
-    run("npm", ["install", "--offline", "--no-audit", "--no-fund", tgzPath], readmeDir)
-    const readmeNm = join(readmeDir, "node_modules")
-    for (const dep of ["react", "react-dom", "scheduler"]) {
-      if (existsSync(join(rootDir, "node_modules", dep))) copyPkg(dep, readmeNm)
-    }
-    writeFileSync(join(readmeDir, "card.mjs"), jsBlockMatch[1])
-    const cardHtml = run(process.execPath, ["card.mjs"], readmeDir)
-    assert.equal((cardHtml.match(/<table\b/g) ?? []).length, 1, "README first-step must render exactly one <table>")
-    assert.equal((cardHtml.match(/aria-sort="none"/g) ?? []).length, 2, "README first-step must render two sortable columns")
-    assert.equal((cardHtml.match(/<tr\s+data-row-id="/g) ?? []).length, 3, "README first-step must render three data rows")
-    assert.ok(cardHtml.includes("Tram 4") && cardHtml.includes("Bus 9") && cardHtml.includes("Ferry"), "README first-step must render all three routes")
-    console.log("README first-step card.mjs: ran verbatim in empty directory against packed tarball (1 table, 2 sortable cols, 3 rows)")
+    // 4. README front-door check against the actual pinned commit in a fresh empty directory
+    const fd = runFrontDoorCheck({ rootDir, workParent: workDir })
+    console.log(
+      `README front-door (${fd.live ? "live" : "offline"}): ${fd.commit.slice(0, 7)} passed (${fd.entryCount} entries, card.html ${fd.cardBytes} bytes)`,
+    )
   }
 } finally {
   rmSync(workDir, { recursive: true, force: true })
